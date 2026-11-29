@@ -287,6 +287,7 @@ public class BookingService {
 
     @Transactional
     public Order cancelAtKiosk(UUID orderId) {
+        if (isLaundry(orderId)) return laundry.cancelAtKiosk(orderId);
         Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
         if (o.getChannel() != Order.Channel.KIOSK) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đặt trước hủy trên app");
         return cancel(o, "Hủy tại kiosk");

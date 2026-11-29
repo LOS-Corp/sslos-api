@@ -117,7 +117,7 @@ public class LaundryPhotoService {
         events.record(o.getId(), "LAUNDRY_CONDITION_NOTED", o.getStatus(), o.getStatus(), data);
         if (note != null) {
             Instant now = clock.instant();
-            notifications.enqueue(Notification.Type.LAUNDRY_CONDITION_NOTED, o.getId(), o.getCustomerId(), null,
+            notifications.enqueue(Notification.Type.LAUNDRY_CONDITION_NOTED, o.getId(), o.getCustomerId(), o.getGuestPhone(),
                     "Tình trạng đồ gửi giặt", "Đơn " + o.getCode() + ": " + note, null,
                     "laundry-condition:" + o.getId() + ":" + now.toEpochMilli());
         }

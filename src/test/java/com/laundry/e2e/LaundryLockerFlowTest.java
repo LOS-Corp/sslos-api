@@ -74,7 +74,7 @@ class LaundryLockerFlowTest {
 
         lockerCode = "L" + run;
         lockerId = api.post("/api/admin/lockers", Api.bearer(owner), Map.of("code", lockerCode, "name", "Tủ E2E",
-                "compartments", 4)).path("id").asString();
+                "compartments", 8)).path("id").asString();
         byte[] mac = new byte[6];
         new Random().nextBytes(mac);
         board = new FakeBoard("ESP-" + HexFormat.of().withUpperCase().formatHex(mac), "LOCKER");
@@ -232,6 +232,173 @@ class LaundryLockerFlowTest {
             rs.next();
             assertThat(rs.getInt(1)).as("ngăn còn giữ").isZero();
         }
+    }
+
+    /**
+     * Khách vãng lai gửi giặt hộ ngay tại kiosk: nhập SĐT, trả mức tối thiểu, tiền về thì ngăn tự mở; nhận / mở lại
+     * ngăn bằng mã đơn + 4 số cuối SĐT. Hủy tại kiosk khi chưa trả thì nhả ngăn.
+     */
+    @Test
+    void walkInAtKioskOpensCompartmentWhenPaid() throws Exception {
+        String guest = "09" + String.format("%08d", Long.parseLong(run) + 31);
+        JsonNode booked = api.post("/api/kiosk/laundry", kiosk(), Map.of("phone", guest, "express", false,
+                "ironingRequested", false, "note", "Gửi tại kiosk"));
+        String id = booked.path("order").path("id").asString();
+        String code = booked.path("order").path("code").asString();
+        assertThat(booked.path("order").path("channel").asString()).isEqualTo("KIOSK");
+        assertThat(booked.path("order").path("status").asString()).isEqualTo("HOLD");
+        assertThat(booked.path("payment").path("amount").asLong()).isEqualTo(60000);
+        assertThat(booked.path("compartment").asString()).startsWith(lockerCode);
+        socket.subscribe("/topic/orders/" + id, collect(orderTopic));
+
+        long opensBefore = dropOffOpens();
+        api.post("/api/dev/payments/" + booked.path("payment").path("id").asString() + "/simulate", null, Map.of());
+        await(() -> dropOffOpens() == opensBefore + 1, "ngăn tự mở khi tiền về");
+        JsonNode kioskView = api.get("/api/kiosk/orders/" + id, kiosk());
+        assertThat(kioskView.path("status").asString()).isEqualTo("CONFIRMED");
+        board.closeCompartment(board.lastOpen("DROP_OFF"), true);
+        await(() -> "DROPPED_OFF".equals(api.get("/api/staff/laundry-jobs/" + id, Api.bearer(owner))
+                .path("laundry").path("stage").asString()), "DROPPED_OFF");
+
+        // Không có vé QR: mở lại ngăn bằng mã đơn + 4 số cuối SĐT đã nhập; sai số thì không tìm thấy.
+        String last4 = guest.substring(guest.length() - 4);
+        JsonNode reopen = api.post("/api/kiosk/locker/scan", kiosk(), Map.of("orderCode", code, "phoneLast4", last4));
+        assertThat(reopen.path("outcome").asString()).isEqualTo("OPENED");
+        try {
+            api.post("/api/kiosk/locker/scan", kiosk(), Map.of("orderCode", code, "phoneLast4", "0000".equals(last4) ? "1111" : "0000"));
+            throw new IllegalStateException("wrong phone should be rejected");
+        } catch (AssertionError expected) {
+            assertThat(api.lastStatus).isEqualTo(404);
+        }
+
+        // Thiếu SĐT: không nhận.
+        try {
+            api.post("/api/kiosk/laundry", kiosk(), Map.of("express", false));
+            throw new IllegalStateException("missing phone should be rejected");
+        } catch (AssertionError expected) {
+            assertThat(api.lastStatus).isEqualTo(400);
+        }
+
+        // Đổi ý khi đang ở màn trả tiền: hủy tại kiosk, ngăn được nhả.
+        long free = api.get("/api/public/laundry", null).path("freeCompartments").asLong();
+        JsonNode second = api.post("/api/kiosk/laundry", kiosk(), Map.of("phone", guest));
+        assertThat(api.get("/api/public/laundry", null).path("freeCompartments").asLong()).isEqualTo(free - 1);
+        JsonNode cancelled = api.post("/api/kiosk/orders/" + second.path("order").path("id").asString() + "/cancel",
+                kiosk(), null);
+        assertThat(cancelled.path("status").asString()).isEqualTo("CANCELLED");
+        assertThat(api.get("/api/public/laundry", null).path("freeCompartments").asLong()).isEqualTo(free);
+    }
+
+    /** SĐT nhập ở kiosk trùng tài khoản: đơn gắn vào tài khoản, khách thấy đơn (và vé) trong app. */
+    @Test
+    void kioskBookingLinksToExistingAccountByPhone() throws Exception {
+        String phone = "+846" + String.format("%08d", Long.parseLong(run));
+        JsonNode booked = api.post("/api/kiosk/laundry", kiosk(), Map.of("phone", phone));
+        String id = booked.path("order").path("id").asString();
+        assertThat(order(id).path("code").asString()).isEqualTo(booked.path("order").path("code").asString());
+        api.post("/api/kiosk/orders/" + id + "/cancel", kiosk(), null);
+    }
+
+    /**
+     * Công tắc cửa không ghi nhận (bo báo opened=false, như đơn 7LRM4B): đơn không tự sang bước sau. Khách xác nhận trên
+     * kiosk; nhân viên tiếp nhận, lấy đồ, cân, giặt, sấy, ủi (khách chọn), gấp, cất tủ, nhắc khách; khách xác nhận đã lấy.
+     */
+    @Test
+    void doorSensorMissedCustomerConfirmsAtKioskThenFullWorkflow() throws Exception {
+        String guest = "09" + String.format("%08d", Long.parseLong(run) + 57);
+        JsonNode booked = api.post("/api/kiosk/laundry", kiosk(), Map.of("phone", guest, "ironingRequested", true));
+        String id = booked.path("order").path("id").asString();
+        long opens = dropOffOpens();
+        api.post("/api/dev/payments/" + booked.path("payment").path("id").asString() + "/simulate", null, Map.of());
+        await(() -> dropOffOpens() == opens + 1, "ngăn tự mở khi tiền về");
+        board.closeCompartment(board.lastOpen("DROP_OFF"), false);   // cảm biến không thấy cửa mở
+        Thread.sleep(500);
+        assertThat(staffStage(id)).isEqualTo("AWAITING_DROP_OFF");
+
+        // Chưa ghi nhận gửi đồ thì nhân viên không mở ngăn lấy đồ được.
+        try {
+            api.post("/api/staff/laundry-jobs/" + id + "/collect", Api.bearer(owner), Map.of());
+            throw new IllegalStateException("collect before drop-off should be rejected");
+        } catch (AssertionError expected) {
+            assertThat(api.lastStatus).isEqualTo(409);
+        }
+        JsonNode confirmed = api.post("/api/kiosk/locker/confirm", kiosk(), Map.of("orderId", id, "purpose", "DROP_OFF"));
+        assertThat(confirmed.path("laundry").path("stage").asString()).isEqualTo("DROPPED_OFF");
+
+        JsonNode accepted = api.post("/api/staff/laundry-jobs/" + id + "/accept", Api.bearer(owner), null);
+        assertThat(accepted.path("laundry").path("acceptedByName").asString()).isEqualTo("Owner Locker E2E");
+        api.post("/api/staff/laundry-jobs/" + id + "/collect", Api.bearer(owner), Map.of());
+        await(() -> board.lastOpen("STAFF_COLLECT") != null, "OPEN STAFF_COLLECT");
+        api.post("/api/staff/laundry-jobs/" + id + "/receive", Api.bearer(owner), null);   // tủ không báo: xác nhận tay
+        assertThat(staffStage(id)).isEqualTo("RECEIVED");
+        api.post("/api/staff/laundry-jobs/" + id + "/quote", Api.bearer(owner), Map.of("measuredWeightKg", 3.2));
+        for (String step : List.of("WASHING", "DRYING", "IRONING", "FOLDING")) {
+            JsonNode r = api.post("/api/staff/laundry-jobs/" + id + "/progress", Api.bearer(owner), Map.of("step", step));
+            assertThat(r.path("laundry").path("processingStep").asString()).isEqualTo(step);
+        }
+        try {
+            api.post("/api/staff/laundry-jobs/" + id + "/progress", Api.bearer(owner), Map.of("step", "WASHING"));
+            throw new IllegalStateException("going back should be rejected");
+        } catch (AssertionError expected) {
+            assertThat(api.lastStatus).isEqualTo(409);
+        }
+        api.post("/api/staff/laundry-jobs/" + id + "/return", Api.bearer(owner), Map.of());
+        await(() -> board.lastOpen("STAFF_RETURN") != null, "OPEN STAFF_RETURN");
+        api.post("/api/staff/laundry-jobs/" + id + "/ready", Api.bearer(owner), null);
+        assertThat(staffStage(id)).isEqualTo("READY");
+        api.post("/api/staff/laundry-jobs/" + id + "/remind", Api.bearer(owner), null);
+        try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
+            var rs = c.createStatement().executeQuery("select count(*) from notifications where order_id = '" + id
+                    + "' and type = 'LAUNDRY_READY' and phone is not null");
+            rs.next();
+            assertThat(rs.getInt(1)).as("khách vãng lai nhận báo đồ xong qua SĐT").isGreaterThanOrEqualTo(2);
+        }
+
+        // Khách nhận đồ: trả nốt (3,2 kg tính 3,5 kg = 70.000 đ, đã trả 60.000 đ) rồi ngăn mở, xác nhận đã lấy.
+        String last4 = guest.substring(guest.length() - 4);
+        String code = booked.path("order").path("code").asString();
+        JsonNode pay = api.post("/api/kiosk/locker/scan", kiosk(), Map.of("orderCode", code, "phoneLast4", last4));
+        assertThat(pay.path("outcome").asString()).isEqualTo("PAYMENT_REQUIRED");
+        api.post("/api/dev/payments/" + pay.path("payment").path("id").asString() + "/simulate", null, Map.of());
+        await(() -> board.lastOpen("PICKUP") != null, "OPEN PICKUP");
+        JsonNode done = api.post("/api/kiosk/locker/confirm", kiosk(), Map.of("orderId", id, "purpose", "PICK_UP"));
+        assertThat(done.path("laundry").path("stage").asString()).isEqualTo("PICKED_UP");
+        assertThat(done.path("status").asString()).isEqualTo("COMPLETED");
+    }
+
+    /** Nhân viên xác nhận khách đã gửi đồ khi tủ không ghi nhận (bắt buộc lý do); không chọn ủi thì không có bước ủi. */
+    @Test
+    void staffConfirmsDropOffWhenLockerMissedIt() throws Exception {
+        JsonNode booked = api.post("/api/kiosk/laundry", kiosk(), Map.of("phone", "09" + String.format("%08d", Long.parseLong(run) + 71)));
+        String id = booked.path("order").path("id").asString();
+        api.post("/api/dev/payments/" + booked.path("payment").path("id").asString() + "/simulate", null, Map.of());
+        await(() -> "CONFIRMED".equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("status").asString()), "CONFIRMED");
+        try {
+            api.post("/api/staff/laundry-jobs/" + id + "/dropped-off", Api.bearer(owner), Map.of("reason", ""));
+            throw new IllegalStateException("reason required");
+        } catch (AssertionError expected) {
+            assertThat(api.lastStatus).isEqualTo(400);
+        }
+        api.post("/api/staff/laundry-jobs/" + id + "/dropped-off", Api.bearer(owner),
+                Map.of("reason", "Công tắc cửa ngăn không nhận, đã kiểm tra có đồ"));
+        assertThat(staffStage(id)).isEqualTo("DROPPED_OFF");
+        api.post("/api/staff/laundry-jobs/" + id + "/receive", Api.bearer(owner), null);
+        api.post("/api/staff/laundry-jobs/" + id + "/quote", Api.bearer(owner), Map.of("measuredWeightKg", 3));
+        try {
+            api.post("/api/staff/laundry-jobs/" + id + "/progress", Api.bearer(owner), Map.of("step", "IRONING"));
+            throw new IllegalStateException("ironing not requested");
+        } catch (AssertionError expected) {
+            assertThat(api.lastStatus).isEqualTo(400);
+        }
+    }
+
+    static String staffStage(String id) throws Exception {
+        return api.get("/api/staff/laundry-jobs/" + id, Api.bearer(owner)).path("laundry").path("stage").asString();
+    }
+
+    static long dropOffOpens() {
+        return board.commands.stream().filter(c -> "OPEN".equals(c.path("type").asString())
+                && "DROP_OFF".equals(c.path("purpose").asString())).count();
     }
 
     /** Đặt rồi hủy khi chưa gửi đồ: ngăn được nhả, tủ có tin realtime. */

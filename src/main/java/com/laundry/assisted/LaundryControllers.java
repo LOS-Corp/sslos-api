@@ -123,6 +123,35 @@ public final class LaundryControllers {
         public record ScanBody(String ticketToken, String orderCode, String phoneLast4) {
         }
 
+        public record ConfirmBody(@NotNull UUID orderId, @NotNull LockerAssignment.Purpose purpose) {
+        }
+
+        @PostMapping("/api/kiosk/locker/confirm")
+        @Operation(summary = "Khách bấm trên kiosk: đã bỏ đồ và đóng cửa (DROP_OFF) / đã lấy đồ và đóng cửa (PICK_UP), "
+                + "trong 15 phút sau khi ngăn mở; không phụ thuộc cảm biến cửa của tủ")
+        public OrderViews.OrderView confirm(@Valid @RequestBody ConfirmBody body) {
+            laundry.confirmAtKiosk(body.orderId(), body.purpose());
+            return views.view(laundry.order(body.orderId()), false);
+        }
+
+        public record BookBody(@NotBlank @Size(max = 20) String phone, boolean express, boolean ironingRequested,
+                               @Size(max = 500) String note) {
+        }
+
+        /** {@code compartment}: ngăn sẽ tự mở khi tiền về. */
+        public record BookingView(OrderViews.OrderView order, OrderViews.IntentView payment, String compartment) {
+        }
+
+        @PostMapping("/api/kiosk/laundry")
+        @ResponseStatus(HttpStatus.CREATED)
+        @Operation(summary = "Gửi giặt hộ ngay tại kiosk: SĐT bắt buộc (nhận đồ bằng mã đơn + 4 số cuối), giữ một ngăn, "
+                + "QR trả mức tối thiểu trong 5 phút; tiền về thì ngăn tự mở để bỏ đồ")
+        public BookingView book(@Valid @RequestBody BookBody body) {
+            LaundryService.KioskBooking b = laundry.createAtKiosk(Actor.kiosk().id(), body.phone(), body.express(),
+                    body.ironingRequested(), body.note());
+            return new BookingView(views.view(b.order(), false), OrderViews.IntentView.of(b.intent()), b.compartment());
+        }
+
         public record ScanView(LaundryService.LockerOutcome outcome, String message, LockerAssignment.Purpose purpose,
                                String compartment, Instant until, OrderViews.OrderView order,
                                OrderViews.IntentView payment) {
@@ -148,6 +177,7 @@ public final class LaundryControllers {
     @Tag(name = "Nhân viên · Giặt hộ")
     public static class StaffLaundryController {
         private final LaundryService laundry;
+        private final LockerAssignmentRepository assignments;
         private final LaundryJobRepository jobs;
         private final LaundryViews laundryViews;
         private final OrderRepository orders;
@@ -157,6 +187,8 @@ public final class LaundryControllers {
 
         /** Đồ đã gửi mà chưa ai lấy quá lâu thì nhắc nhân viên. */
         static final Duration COLLECT_ATTENTION = Duration.ofMinutes(60);
+        /** Ngăn gửi đồ đã mở mà quá chừng này chưa ghi nhận khách bỏ đồ. */
+        static final Duration OPENED_ATTENTION = Duration.ofMinutes(3);
 
         public record ReasonBody(@Size(max = 500) String reason) {
         }
@@ -205,6 +237,16 @@ public final class LaundryControllers {
         public List<AttentionItem> attention() {
             Instant now = clock.instant();
             List<AttentionItem> out = new ArrayList<>();
+            // Đã mở ngăn gửi đồ mà tủ chưa ghi nhận khách bỏ đồ (công tắc cửa lỗi, khách chưa xác nhận).
+            for (LaundryJob j : jobs.findByStageIn(EnumSet.of(LaundryJob.Stage.AWAITING_DROP_OFF))) {
+                assignments.findFirstByOrderIdAndPurposeAndActiveTrue(j.getOrderId(), LockerAssignment.Purpose.DROP_OFF)
+                        .filter(a -> a.getOpenCount() > 0 && a.getLastOpenedAt() != null
+                                && a.getLastOpenedAt().plus(OPENED_ATTENTION).isBefore(now))
+                        .ifPresent(a -> out.add(new AttentionItem(j.getOrderId(),
+                                orders.findById(j.getOrderId()).map(Order::getCode).orElse("?"), j.getStage(),
+                                "Đã mở ngăn nhưng tủ chưa ghi nhận khách bỏ đồ: kiểm tra ngăn rồi xác nhận",
+                                a.getLastOpenedAt())));
+            }
             for (LaundryJob j : jobs.findByStageIn(EnumSet.of(LaundryJob.Stage.DROPPED_OFF, LaundryJob.Stage.RECEIVED,
                     LaundryJob.Stage.QUOTED, LaundryJob.Stage.PROCESSING, LaundryJob.Stage.READY))) {
                 String code = orders.findById(j.getOrderId()).map(Order::getCode).orElse("?");
@@ -235,6 +277,27 @@ public final class LaundryControllers {
         public OpenedView collect(@PathVariable UUID orderId, @Valid @RequestBody(required = false) ReasonBody body) {
             LaundryService.Opened r = laundry.collect(orderId, body == null ? null : body.reason());
             return new OpenedView(r.compartment(), r.commandId(), job(orderId));
+        }
+
+        @PostMapping("/api/staff/laundry-jobs/{orderId}/accept")
+        @Operation(summary = "Nhân viên tiếp nhận đơn (khách đã gửi đồ vào tủ)")
+        public JobView accept(@PathVariable UUID orderId) {
+            laundry.accept(orderId);
+            return job(orderId);
+        }
+
+        @PostMapping("/api/staff/laundry-jobs/{orderId}/dropped-off")
+        @Operation(summary = "Xác nhận khách đã bỏ đồ vào ngăn khi tủ không ghi nhận (công tắc cửa lỗi), bắt buộc lý do")
+        public JobView droppedOff(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
+            laundry.confirmDroppedOff(orderId, body.reason());
+            return job(orderId);
+        }
+
+        @PostMapping("/api/staff/laundry-jobs/{orderId}/remind")
+        @Operation(summary = "Nhắc lại khách tới nhận đồ (đồ đã cất vào tủ)")
+        public JobView remind(@PathVariable UUID orderId) {
+            laundry.remindPickUp(orderId);
+            return job(orderId);
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/receive")

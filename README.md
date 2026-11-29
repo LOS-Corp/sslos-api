@@ -20,7 +20,7 @@ Chạy backend ngoài docker (postgres + emqx vẫn trong docker): `./run-be.ps1
 | EMQX dashboard | 18083 (chỉ localhost) | |
 | PostgreSQL | 5432 (chỉ localhost) | |
 
-Chưa có khóa payOS: đặt `PAYMENT_SIMULATION_ENABLED=true`, rồi xác nhận tiền về bằng `POST /api/dev/payments/{intentId}/simulate`.
+Giả lập thanh toán: để trống `PAYMENT_GATEWAY` (hoặc đặt `PAYMENT_SIMULATION_ENABLED=true`, hoặc chưa có khóa của cổng), rồi xác nhận tiền về bằng `POST /api/dev/payments/{intentId}/simulate` (kiosk có nút "Giả lập: đã thanh toán"). Backend ghi cảnh báo `[PAYMENT] ... GIẢ LẬP` lúc khởi động.
 
 ## Cấu trúc
 

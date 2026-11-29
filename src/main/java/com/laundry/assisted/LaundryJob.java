@@ -49,7 +49,8 @@ public class LaundryJob extends AssignedIdEntity<UUID> {
     }
 
     /** Bước đang làm trong giai đoạn {@link Stage#PROCESSING}. */
-    public enum Step { WASHING, DRYING, FOLDING }
+    /** Thứ tự các bước làm; IRONING (ủi) chỉ khi khách chọn ủi. */
+    public enum Step { WASHING, DRYING, IRONING, FOLDING }
 
     @Id
     private UUID orderId;
@@ -64,6 +65,9 @@ public class LaundryJob extends AssignedIdEntity<UUID> {
     private Instant droppedOffAt;
     private Instant receivedAt;
     private UUID receivedBy;
+    /** Nhân viên nhận xử lý đơn (bước tiếp nhận). */
+    private UUID acceptedBy;
+    private Instant acceptedAt;
     private BigDecimal measuredWeightKg;
     private BigDecimal billableWeightKg;
     private long pricePerKg;

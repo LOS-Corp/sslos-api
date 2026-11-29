@@ -105,9 +105,44 @@ public class LaundryService {
     // Khách đặt và trả tiền
     // ==================================================================================
 
-    /** Khách đặt giặt hộ: giữ một ngăn tủ cho giờ gửi đồ, giữ chỗ 5 phút để trả tiền mức tối thiểu. */
+    /** Khách đặt giặt hộ trên app / web: giữ một ngăn tủ cho giờ gửi đồ, giữ chỗ 5 phút để trả mức tối thiểu. */
     @Transactional
     public Order create(UUID customerId, Instant dropOffAt, boolean express, boolean ironingRequested, String note) {
+        return book(customerId, null, null, dropOffAt, express, ironingRequested, note);
+    }
+
+    public record KioskBooking(Order order, PaymentIntent intent, String compartment) {
+    }
+
+    /**
+     * Gửi giặt hộ ngay tại kiosk (khách không cần app): số điện thoại bắt buộc (nhận đồ bằng mã đơn + 4 số cuối, cửa hàng
+     * liên hệ khi cân); trùng SĐT một tài khoản thì đơn gắn vào tài khoản đó. Giữ một ngăn, QR trả mức tối thiểu trong
+     * 5 phút; tiền về thì ngăn tự mở để khách bỏ đồ.
+     */
+    @Transactional
+    public KioskBooking createAtKiosk(UUID kioskId, String rawPhone, boolean express, boolean ironingRequested,
+                                      String note) {
+        if (rawPhone == null || rawPhone.isBlank()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Nhập số điện thoại để nhận đồ và để cửa hàng báo giá");
+        }
+        String phone;
+        try {
+            phone = Phones.normalize(rawPhone);
+        } catch (RuntimeException e) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số điện thoại không hợp lệ");
+        }
+        UUID customerId = users.findByPhone(phone).map(u -> u.getId()).orElse(null);
+        Order o = book(customerId, kioskId, phone, null, express, ironingRequested, note);
+        PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.LAUNDRY_MINIMUM, o.getDepositAmount(), false,
+                o.getHoldExpiresAt());
+        String compartment = assignments.findFirstByOrderIdAndPurposeAndActiveTrue(o.getId(), LockerAssignment.Purpose.DROP_OFF)
+                .map(a -> allocator.place(a.getCompartmentId()).label()).orElse(null);
+        return new KioskBooking(o, intent, compartment);
+    }
+
+    /** {@code kioskId} khác null: đơn đặt ngay tại kiosk (khách vãng lai, {@code guestPhone}). */
+    private Order book(UUID customerId, UUID kioskId, String guestPhone, Instant dropOffAt, boolean express,
+                       boolean ironingRequested, String note) {
         support.lockSchedule();
         StoreSettings s = store.settings();
         if (!s.isLaundryServiceEnabled()) throw new BusinessException(ErrorCode.SERVICE_DISABLED);
@@ -121,7 +156,7 @@ public class LaundryService {
             throw new BusinessException(ErrorCode.ADVANCE_LIMIT,
                     "Chỉ đặt trước tối đa " + s.getMaxAdvanceBookingHours() + " giờ");
         }
-        users.findById(customerId).filter(u -> u.bookingBanned(now)).ifPresent(u -> {
+        if (customerId != null) users.findById(customerId).filter(u -> u.bookingBanned(now)).ifPresent(u -> {
             throw new BusinessException(ErrorCode.BOOKING_BANNED, ErrorCode.BOOKING_BANNED.message(),
                     Map.of("until", u.getBookingBannedUntil().toString()));
         });
@@ -138,10 +173,12 @@ public class LaundryService {
         } while (orders.existsByCode(code));
         o.setCode(code);
         o.setQrTokenHash(QrCodes.hash(qr.orderToken(o.getId())));
-        o.setChannel(Order.Channel.APP);
+        o.setChannel(kioskId != null ? Order.Channel.KIOSK : Order.Channel.APP);
         o.setService(Order.Service.LAUNDRY);
         o.setStatus(Order.Status.HOLD);
         o.setCustomerId(customerId);
+        o.setKioskId(kioskId);
+        o.setGuestPhone(guestPhone);
         o.setScheduledStartAt(t);
         o.setHoldExpiresAt(now.plus(PAY_WINDOW));
         o.setCheckinOpensAt(t);
@@ -161,7 +198,7 @@ public class LaundryService {
         j.setMinimumAmount(minimum);
         jobs.saveAndFlush(j);
         LockerAssignment a = allocator.assign(o.getId(), LockerAssignment.Purpose.DROP_OFF, t, t, deadline);
-        events.record(o.getId(), "CREATED", null, Order.Status.HOLD, Map.of("channel", "APP", "service", "LAUNDRY",
+        events.record(o.getId(), "CREATED", null, Order.Status.HOLD, Map.of("channel", o.getChannel().name(), "service", "LAUNDRY",
                 "dropOffAt", t.toString(), "express", express, "minimum", minimum,
                 "compartment", allocator.place(a.getCompartmentId()).label()));
         return o;
@@ -208,6 +245,19 @@ public class LaundryService {
             Optional<LockerAssignment> ticket = assignments.findFirstByOrderIdAndPurposeAndActiveTrue(o.getId(),
                     LockerAssignment.Purpose.DROP_OFF);
             String where = ticket.map(a -> " Ngăn " + allocator.place(a.getCompartmentId()).label() + ".").orElse("");
+            if (o.getChannel() == Order.Channel.KIOSK && ticket.isPresent()) {
+                // Đặt ngay tại kiosk: khách đang đứng trước tủ, tiền về thì mở ngăn gửi đồ luôn.
+                try {
+                    open(ticket.get(), OPEN_DROP_OFF, DeviceCommand.Source.KIOSK, o.getKioskId(), null);
+                } catch (DeviceNotConnectedException ex) {
+                    events.record(o.getId(), "LOCKER_OPEN_FAILED", o.getStatus(), o.getStatus(),
+                            Map.of("problem", ex.getMessage()));
+                }
+                notifications.order(o, Notification.Type.ORDER_CONFIRMED, "Đã nhận đơn giặt hộ",
+                        "Đơn " + o.getCode() + ":" + where + " Bỏ đồ vào ngăn rồi đóng cửa. Nhận đồ tại kiosk bằng mã đơn "
+                                + "và 4 số cuối điện thoại.", null);
+                return;
+            }
             notifications.order(o, Notification.Type.ORDER_CONFIRMED, "Đặt giặt hộ thành công",
                     "Đơn " + o.getCode() + ": mời bạn quét vé gửi đồ tại kiosk từ " + hhmm(o.getScheduledStartAt())
                             + " đến " + hhmm(j.getDropOffDeadlineAt()) + "." + where, null);
@@ -266,6 +316,25 @@ public class LaundryService {
             close(o, j, Order.CancellationKind.LATE, refundable - forfeit, forfeit, Refund.Reason.LATE_CANCEL_EXCESS,
                     Order.Status.CANCELLED, "Khách hủy muộn", null);
         }
+        return o;
+    }
+
+    /**
+     * Khách đổi ý ngay tại kiosk khi chưa bỏ đồ vào ngăn (đơn đặt tại kiosk): chưa trả thì hủy giữ chỗ, đã trả thì
+     * hoàn 100% (chưa dùng dịch vụ).
+     */
+    @Transactional
+    public Order cancelAtKiosk(UUID orderId) {
+        Order o = orders.lock(orderId).filter(x -> x.getService() == Order.Service.LAUNDRY)
+                .orElseThrow(() -> BusinessException.notFound("đơn giặt hộ"));
+        LaundryJob j = jobs.lock(orderId).orElseThrow();
+        if (o.getChannel() != Order.Channel.KIOSK) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đặt trước hủy trên app");
+        if (!o.isOpen()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đã kết thúc");
+        if (j.getStage() != LaundryJob.Stage.AWAITING_DROP_OFF) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Đồ đã gửi vào tủ, mời gặp nhân viên");
+        }
+        close(o, j, Order.CancellationKind.FREE, refundable(o), 0, Refund.Reason.FREE_CANCEL, Order.Status.CANCELLED,
+                "Hủy tại kiosk", null);
         return o;
     }
 
@@ -426,8 +495,9 @@ public class LaundryService {
         Order o = orders.findByCode(orderCode.trim().toUpperCase())
                 .filter(x -> x.getService() == Order.Service.LAUNDRY)
                 .orElseThrow(() -> BusinessException.notFound("đơn giặt hộ"));
-        String phone = o.getCustomerId() == null ? null
-                : users.findById(o.getCustomerId()).map(u -> u.getPhone()).orElse(null);
+        // Khách có tài khoản: SĐT của tài khoản; khách vãng lai đặt tại kiosk: SĐT đã nhập lúc đặt.
+        String phone = o.getCustomerId() == null ? o.getGuestPhone()
+                : users.findById(o.getCustomerId()).map(u -> u.getPhone()).orElse(o.getGuestPhone());
         if (phone == null || !Phones.lastFour(phone).equals(phoneLast4)) throw BusinessException.notFound("đơn giặt hộ");
         LaundryJob j = jobs.findById(o.getId()).orElseThrow();
         LockerAssignment.Purpose purpose = j.getStage() == LaundryJob.Stage.READY
@@ -488,9 +558,14 @@ public class LaundryService {
     public Opened collect(UUID orderId, String reason) {
         Order o = lockOpen(orderId);
         LaundryJob j = jobs.lock(orderId).orElseThrow();
-        if (j.getStage() != LaundryJob.Stage.DROPPED_OFF && j.getStage() != LaundryJob.Stage.AWAITING_DROP_OFF) {
+        if (j.getStage() == LaundryJob.Stage.AWAITING_DROP_OFF) {
+            throw new BusinessException(ErrorCode.ORDER_STATE,
+                    "Chưa ghi nhận khách bỏ đồ: xác nhận khách đã gửi đồ trước khi mở ngăn lấy đồ");
+        }
+        if (j.getStage() != LaundryJob.Stage.DROPPED_OFF) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Đồ không còn ở ngăn gửi đồ");
         }
+        acceptIfFree(o, j);
         LockerAssignment a = activeTicket(o, LockerAssignment.Purpose.DROP_OFF);
         return staffOpen(a, OPEN_STAFF_COLLECT, reason == null || reason.isBlank() ? COLLECT_REASON : reason);
     }
@@ -500,12 +575,104 @@ public class LaundryService {
     public LaundryJob receive(UUID orderId) {
         Order o = lockOpen(orderId);
         LaundryJob j = jobs.lock(orderId).orElseThrow();
-        if (j.getStage() != LaundryJob.Stage.DROPPED_OFF && j.getStage() != LaundryJob.Stage.AWAITING_DROP_OFF) {
+        if (j.getStage() != LaundryJob.Stage.DROPPED_OFF) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn không ở bước chờ lấy đồ");
         }
+        acceptIfFree(o, j);
         markReceived(o, j, Actor.userId());
         return j;
     }
+
+    @Transactional(readOnly = true)
+    public Order order(UUID orderId) {
+        return orders.findById(orderId).filter(x -> x.getService() == Order.Service.LAUNDRY)
+                .orElseThrow(() -> BusinessException.notFound("đơn giặt hộ"));
+    }
+
+    /** Nhân viên tiếp nhận đơn: đồ đã ở trong tủ, người này chịu trách nhiệm lấy đồ, cân và giặt. */
+    @Transactional
+    public LaundryJob accept(UUID orderId) {
+        Order o = lockOpen(orderId);
+        LaundryJob j = jobs.lock(orderId).orElseThrow();
+        if (j.getStage() != LaundryJob.Stage.DROPPED_OFF) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ tiếp nhận khi khách đã gửi đồ vào tủ");
+        }
+        UUID me = Actor.userId();
+        if (j.getAcceptedBy() != null && !j.getAcceptedBy().equals(me)) {
+            String who = users.findById(j.getAcceptedBy()).map(u -> u.getFullName()).orElse("nhân viên khác");
+            throw new BusinessException(ErrorCode.CONFLICT, "Đơn đã được " + who + " tiếp nhận");
+        }
+        acceptIfFree(o, j);
+        return j;
+    }
+
+    private void acceptIfFree(Order o, LaundryJob j) {
+        if (j.getAcceptedBy() != null) return;
+        j.setAcceptedBy(Actor.userId());
+        j.setAcceptedAt(clock.instant());
+        events.record(o.getId(), "LAUNDRY_ACCEPTED", o.getStatus(), o.getStatus(), Map.of());
+    }
+
+    /**
+     * Nhân viên xác nhận khách đã bỏ đồ vào ngăn (tủ không ghi nhận, vd. công tắc cửa lỗi): đơn sang bước chờ tiếp nhận.
+     * Bắt buộc lý do, ghi audit.
+     */
+    @Transactional
+    public LaundryJob confirmDroppedOff(UUID orderId, String rawReason) {
+        String reason = Reasons.require(rawReason);
+        Order o = lockOpen(orderId);
+        LaundryJob j = jobs.lock(orderId).orElseThrow();
+        if (j.getStage() != LaundryJob.Stage.AWAITING_DROP_OFF || o.getStatus() == Order.Status.HOLD) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn chưa thanh toán hoặc đã ghi nhận gửi đồ");
+        }
+        LockerAssignment a = activeTicket(o, LockerAssignment.Purpose.DROP_OFF);
+        events.record(o.getId(), "STAFF_CONFIRMED_DROP_OFF", o.getStatus(), o.getStatus(), Map.of("reason", reason));
+        markDroppedOff(o, j, a);
+        audit.user("LAUNDRY_DROP_OFF_CONFIRMED", "order", orderId.toString(), reason, null, Map.of("code", o.getCode()));
+        return j;
+    }
+
+    /** Thời gian sau lần mở ngăn mà khách còn xác nhận được tại kiosk. */
+    static final Duration CONFIRM_WINDOW = Duration.ofMinutes(15);
+
+    /**
+     * Khách xác nhận tại kiosk "đã bỏ đồ và đóng cửa" / "đã lấy đồ và đóng cửa" ngay sau khi ngăn mở (không phụ thuộc
+     * cảm biến cửa của tủ). Chỉ trong {@link #CONFIRM_WINDOW} sau lần mở ngăn đó.
+     */
+    @Transactional
+    public LaundryJob confirmAtKiosk(UUID orderId, LockerAssignment.Purpose purpose) {
+        Order o = lockOpen(orderId);
+        LaundryJob j = jobs.lock(orderId).orElseThrow();
+        LockerAssignment a = assignments.findFirstByOrderIdAndPurposeAndActiveTrue(orderId, purpose)
+                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_STATE, "Đơn không có ngăn tủ đang mở cho bước này"));
+        Instant now = clock.instant();
+        if (a.getLastOpenedAt() == null || a.getLastOpenedAt().plus(CONFIRM_WINDOW).isBefore(now)) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Ngăn chưa được mở gần đây, mời quét lại vé");
+        }
+        if (purpose == LockerAssignment.Purpose.DROP_OFF) {
+            if (j.getStage() == LaundryJob.Stage.AWAITING_DROP_OFF) {
+                events.record(o.getId(), "CUSTOMER_CONFIRMED_DROP_OFF", o.getStatus(), o.getStatus(), Map.of());
+                markDroppedOff(o, j, a);
+            }
+        } else if (j.getStage() == LaundryJob.Stage.READY) {
+            if (!o.fullyPaid()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn còn chưa thanh toán đủ");
+            events.record(o.getId(), "CUSTOMER_CONFIRMED_PICK_UP", o.getStatus(), o.getStatus(), Map.of());
+            markPickedUp(o, j);
+        }
+        return j;
+    }
+
+    /** Nhắc lại khách tới nhận đồ (đồ đã cất vào tủ). */
+    @Transactional
+    public LaundryJob remindPickUp(UUID orderId) {
+        Order o = lockOpen(orderId);
+        LaundryJob j = jobs.lock(orderId).orElseThrow();
+        if (j.getStage() != LaundryJob.Stage.READY) throw new BusinessException(ErrorCode.ORDER_STATE, "Đồ chưa cất vào tủ");
+        notifyReady(o, j, "laundry-ready:" + o.getId() + ":" + clock.instant().toEpochMilli());
+        events.record(o.getId(), "LAUNDRY_REMINDED", o.getStatus(), o.getStatus(), Map.of());
+        return j;
+    }
+
 
     public record QuoteItem(UUID priceItemId, BigDecimal quantity) {
     }
@@ -576,7 +743,7 @@ public class LaundryService {
         events.record(o.getId(), "LAUNDRY_QUOTED", o.getStatus(), o.getStatus(), Map.of("weightKg", measuredWeightKg,
                 "billableKg", q.billableWeightKg(), "amount", q.amount()));
         long remaining = o.remainingAmount();
-        notifications.enqueue(Notification.Type.LAUNDRY_QUOTED, o.getId(), o.getCustomerId(), null,
+        notifications.enqueue(Notification.Type.LAUNDRY_QUOTED, o.getId(), o.getCustomerId(), o.getGuestPhone(),
                 "Đã cân đồ giặt hộ", "Đơn " + o.getCode() + ": " + q.billableWeightKg().stripTrailingZeros().toPlainString()
                         + " kg, tổng " + Money.format(q.amount())
                         + (remaining > 0 ? ". Còn phải trả " + Money.format(remaining) + " trước khi nhận đồ." : "."),
@@ -591,6 +758,12 @@ public class LaundryService {
         LaundryJob j = jobs.lock(orderId).orElseThrow();
         if (j.getStage() != LaundryJob.Stage.QUOTED && j.getStage() != LaundryJob.Stage.PROCESSING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Báo giá trước khi bắt đầu giặt");
+        }
+        if (step == LaundryJob.Step.IRONING && !j.isIroningRequested()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khách không chọn ủi");
+        }
+        if (j.getProcessingStep() != null && step.ordinal() < j.getProcessingStep().ordinal()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Không quay lại bước trước");
         }
         j.setStage(LaundryJob.Stage.PROCESSING);
         j.setProcessingStep(step);
@@ -730,7 +903,7 @@ public class LaundryService {
             o.setCheckedInAt(now);
             setStatus(o, Order.Status.IN_PROGRESS, "LAUNDRY_DROPPED_OFF");
         }
-        notifications.enqueue(Notification.Type.LAUNDRY_DROPPED_OFF, o.getId(), o.getCustomerId(), null,
+        notifications.enqueue(Notification.Type.LAUNDRY_DROPPED_OFF, o.getId(), o.getCustomerId(), o.getGuestPhone(),
                 "Đã nhận đồ gửi", "Đơn " + o.getCode() + ": đồ đã vào ngăn " + allocator.place(a.getCompartmentId()).label()
                         + ". Cửa hàng sẽ cân và báo giá.", null, "laundry-drop:" + o.getId());
     }
@@ -763,14 +936,21 @@ public class LaundryService {
         j.setReadyAt(now);
         j.setFreeStorageUntil(now.plus(Duration.ofHours(s.getLaundryFreeStorageHours())));
         events.record(o.getId(), "LAUNDRY_READY", o.getStatus(), o.getStatus(), Map.of());
+        notifyReady(o, j, "laundry-ready:" + o.getId());
+    }
+
+    /** Báo khách đồ đã xong (khách vãng lai ở kiosk nhận qua số điện thoại đã nhập). */
+    private void notifyReady(Order o, LaundryJob j, String dedupeKey) {
         long remaining = o.remainingAmount();
         String where = assignments.findFirstByOrderIdAndPurposeAndActiveTrue(o.getId(), LockerAssignment.Purpose.PICK_UP)
                 .map(a -> " ở ngăn " + allocator.place(a.getCompartmentId()).label()).orElse("");
-        notifications.enqueue(Notification.Type.LAUNDRY_READY, o.getId(), o.getCustomerId(), null, "Đồ giặt hộ đã xong",
-                "Đơn " + o.getCode() + " đã sẵn sàng" + where + ". "
+        String how = o.getCustomerId() != null ? "quét vé nhận đồ tại kiosk"
+                : "chọn Giặt hộ qua tủ trên kiosk, nhập mã đơn và 4 số cuối điện thoại";
+        notifications.enqueue(Notification.Type.LAUNDRY_READY, o.getId(), o.getCustomerId(), o.getGuestPhone(),
+                "Đồ giặt hộ đã xong", "Đơn " + o.getCode() + " đã sẵn sàng" + where + ". "
                         + (remaining > 0 ? "Trả nốt " + Money.format(remaining) + " rồi " : "")
-                        + "quét vé nhận đồ tại kiosk. Lưu miễn phí tới " + hhmm(j.getFreeStorageUntil()) + ".",
-                null, "laundry-ready:" + o.getId());
+                        + how + ". Lưu miễn phí tới " + hhmm(j.getFreeStorageUntil()) + ".",
+                null, dedupeKey);
     }
 
     private void markPickedUp(Order o, LaundryJob j) {

@@ -22,6 +22,7 @@ public class LaundryViews {
     private final QrCodes qr;
     private final JdbcTemplate jdbc;
     private final com.laundry.attachment.AttachmentService attachments;
+    private final com.laundry.user.UserRepository users;
 
     public record ItemView(String type, String description, BigDecimal quantity, long unitPrice, long amount) {
     }
@@ -34,8 +35,10 @@ public class LaundryViews {
     }
 
     /** Vé locker. {@code ticketToken} (nội dung QR) chỉ trả cho chủ đơn. */
+    /** {@code openCount} / {@code lastOpenedAt}: ngăn đã được mở bao nhiêu lần, lần gần nhất lúc nào. */
     public record TicketView(UUID id, LockerAssignment.Purpose purpose, String compartment, Instant validFrom,
-                             Instant validUntil, boolean active, Instant usedAt, String ticketToken) {
+                             Instant validUntil, boolean active, Instant usedAt, String ticketToken, int openCount,
+                             Instant lastOpenedAt) {
     }
 
     public record LaundryView(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express,
@@ -45,6 +48,7 @@ public class LaundryViews {
                               long minimumAmount, Long quotedAmount, Instant dueAt, Instant readyAt,
                               Instant freeStorageUntil, long storageFeeAmount, Instant pickedUpAt,
                               Instant complaintDeadlineAt, String staffNote, String conditionNote,
+                              Instant acceptedAt, String acceptedByName,
                               List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos) {
     }
 
@@ -64,14 +68,17 @@ public class LaundryViews {
         List<TicketView> tickets = assignments.findByOrderIdOrderByCreatedAt(orderId).stream()
                 .map(a -> new TicketView(a.getId(), a.getPurpose(), allocator.place(a.getCompartmentId()).label(),
                         a.getValidFrom(), a.getValidUntil(), a.isActive(), a.getUsedAt(),
-                        withTickets && a.isActive() ? qr.lockerTicketToken(a.getId()) : null))
+                        withTickets && a.isActive() ? qr.lockerTicketToken(a.getId()) : null, a.getOpenCount(),
+                        a.getLastOpenedAt()))
                 .toList();
         return new LaundryView(j.getStage(), j.getProcessingStep(), j.isExpress(), j.isIroningRequested(),
                 j.getCustomerNote(), j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(),
                 j.getMeasuredWeightKg(), j.getBillableWeightKg(), j.getPricePerKg(), j.getExpressSurchargePercent(),
                 j.getMinimumAmount(), j.getQuotedAmount(), j.getDueAt(), j.getReadyAt(), j.getFreeStorageUntil(),
                 j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
-                withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), items, tickets, photos(orderId));
+                withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),
+                j.getAcceptedBy() == null ? null : users.findById(j.getAcceptedBy()).map(u -> u.getFullName()).orElse(null),
+                items, tickets, photos(orderId));
     }
 
     private List<PhotoView> photos(UUID orderId) {

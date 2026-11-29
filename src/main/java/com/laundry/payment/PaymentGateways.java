@@ -1,5 +1,6 @@
 package com.laundry.payment;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -10,10 +11,12 @@ import java.util.Locale;
 
 /**
  * Các cổng thanh toán của cửa hàng: cổng nào có đủ khóa trong .env thì bật, khách chọn được trên web / kiosk.
- * app.payment.gateway (payos | sepay) là cổng mặc định khi tạo phiếu. Không cổng nào có khóa, hoặc bật
- * PAYMENT_SIMULATION_ENABLED, thì chạy giả lập (QR giả, xác nhận bằng POST /api/dev/payments/{id}/simulate).
+ * app.payment.gateway (payos | sepay) là cổng mặc định khi tạo phiếu. Chạy giả lập (QR giả, xác nhận bằng
+ * POST /api/dev/payments/{id}/simulate) khi: PAYMENT_GATEWAY để trống / không có, bật PAYMENT_SIMULATION_ENABLED,
+ * hoặc cổng chưa có khóa.
  */
 @Component
+@Slf4j
 public class PaymentGateways {
 
     /** Kết quả tạo phiếu ở cổng: link trang thanh toán và (payOS) chuỗi VietQR. */
@@ -26,13 +29,21 @@ public class PaymentGateways {
     private final boolean simulationEnabled;
 
     public PaymentGateways(PayOsGateway payos, SePayGateway sepay,
-                           @Value("${app.payment.gateway:payos}") String gateway,
+                           @Value("${app.payment.gateway:}") String gateway,
                            @Value("${app.payment.simulation-enabled:false}") boolean simulationEnabled) {
         this.payos = payos;
         this.sepay = sepay;
-        this.preferred = "sepay".equals(gateway == null ? "" : gateway.trim().toLowerCase(Locale.ROOT))
-                ? PaymentIntent.Gateway.SEPAY : PaymentIntent.Gateway.PAYOS;
-        this.simulationEnabled = simulationEnabled;
+        String name = gateway == null ? "" : gateway.trim().toLowerCase(Locale.ROOT);
+        this.preferred = "sepay".equals(name) ? PaymentIntent.Gateway.SEPAY : PaymentIntent.Gateway.PAYOS;
+        // Không chọn cổng: luôn giả lập, kể cả khi .env có khóa thật (không tạo thanh toán thật ngoài ý muốn).
+        this.simulationEnabled = simulationEnabled || name.isEmpty();
+        if (name.isEmpty()) {
+            log.warn("[PAYMENT] PAYMENT_GATEWAY trống: chạy GIẢ LẬP thanh toán (POST /api/dev/payments/{id}/simulate)");
+        } else if (this.simulationEnabled) {
+            log.warn("[PAYMENT] PAYMENT_SIMULATION_ENABLED=true: chạy GIẢ LẬP thanh toán cho mọi cổng");
+        } else if (!configured(preferred)) {
+            log.warn("[PAYMENT] Cổng {} chưa đủ khóa: chạy GIẢ LẬP cho cổng này", preferred);
+        }
     }
 
     private boolean configured(PaymentIntent.Gateway g) {
