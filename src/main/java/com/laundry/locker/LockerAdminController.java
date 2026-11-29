@@ -13,7 +13,10 @@ import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
+import com.laundry.security.Actor;
+import com.laundry.security.Role;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -22,6 +25,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
@@ -37,6 +42,9 @@ public class LockerAdminController {
     public record CreateLocker(@NotBlank @Pattern(regexp = "^[A-Z0-9-]{1,10}$") String code,
                                @Size(max = 120) String name,
                                @Min(1) @Max(24) int compartments) {
+    }
+
+    public record SyncCompartments(@Min(1) @Max(24) int count, @Size(max = 500) String reason) {
     }
 
     public record CompartmentView(UUID id, int no, String adminStatus, Boolean doorClosed, Boolean unlocked,
@@ -69,6 +77,34 @@ public class LockerAdminController {
         }).toList());
         audit.user("LOCKER_CREATED", "locker", l.getId().toString(), "Thêm tủ " + l.getCode(), null,
                 Map.of("compartments", body.compartments()));
+        return view(l);
+    }
+
+    /**
+     * Tạo các ngăn còn thiếu từ 1 tới {@code count} (khớp số cửa thật của tủ); không bao giờ xóa ngăn đã có.
+     * Chủ cửa hàng và Quản trị viên; Nhân viên chỉ xem và mở ngăn.
+     */
+    @PostMapping({"/api/staff/lockers/{id}/compartments", "/api/admin/lockers/{id}/compartments"})
+    @Transactional
+    public LockerView syncCompartments(@PathVariable UUID id, @Valid @RequestBody SyncCompartments body) {
+        Actor.User user = Actor.user();
+        if (!user.has(Role.OWNER) && !user.has(Role.ADMIN)) throw new BusinessException(ErrorCode.FORBIDDEN);
+        Locker l = lockers.findById(id).orElseThrow(() -> BusinessException.notFound("tủ locker"));
+        Set<Integer> existing = compartments.findByLockerIdOrderByCompartmentNo(id).stream()
+                .map(LockerCompartment::getCompartmentNo).collect(Collectors.toSet());
+        List<Integer> added = IntStream.rangeClosed(1, body.count()).filter(no -> !existing.contains(no)).boxed().toList();
+        if (!added.isEmpty()) {
+            compartments.saveAll(added.stream().map(no -> {
+                LockerCompartment c = new LockerCompartment();
+                c.setLockerId(id);
+                c.setCompartmentNo(no);
+                return c;
+            }).toList());
+            compartments.flush();
+            audit.user("LOCKER_COMPARTMENTS_ADDED", "locker", id.toString(),
+                    body.reason() == null || body.reason().isBlank() ? "Thêm ngăn cho tủ " + l.getCode() : body.reason().strip(),
+                    Map.of("compartments", existing.size()), Map.of("added", added));
+        }
         return view(l);
     }
 

@@ -52,6 +52,16 @@ public class GlobalExceptionHandler {
         return build(ErrorCode.BAD_REQUEST, "Yêu cầu không đúng định dạng", Map.of(), Map.of(), request);
     }
 
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    ResponseEntity<ApiError> tooLarge(Exception e, HttpServletRequest request) {
+        return build(ErrorCode.VALIDATION_FAILED, "Tệp lớn hơn 10 MB", Map.of(), Map.of(), request);
+    }
+
+    @ExceptionHandler(org.springframework.web.multipart.support.MissingServletRequestPartException.class)
+    ResponseEntity<ApiError> missingPart(Exception e, HttpServletRequest request) {
+        return build(ErrorCode.BAD_REQUEST, "Thiếu tệp tải lên", Map.of(), Map.of(), request);
+    }
+
     @ExceptionHandler({AccessDeniedException.class, AuthorizationDeniedException.class})
     ResponseEntity<ApiError> denied(Exception e, HttpServletRequest request) {
         return build(ErrorCode.FORBIDDEN, ErrorCode.FORBIDDEN.message(), Map.of(), Map.of(), request);

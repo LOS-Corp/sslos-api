@@ -25,7 +25,7 @@ public class MachineCatalogService {
     private final NamedParameterJdbcTemplate jdbc;
     private final AuditService audit;
 
-    /** machineType: WASHER / DRYER, null = dùng cho cả hai. deviceCount > 0 thì không xóa được. */
+    /** machineType: WASHER / DRYER / LOCKER (tủ đồ), null = chưa rõ. deviceCount > 0 thì không xóa được. */
     public record ModelView(UUID id, UUID brandId, String name, String machineType, int deviceCount) {
     }
 
@@ -149,7 +149,9 @@ public class MachineCatalogService {
     private static String type(String raw) {
         if (raw == null || raw.isBlank()) return null;
         String t = raw.trim().toUpperCase();
-        if (!t.equals("WASHER") && !t.equals("DRYER")) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Loại máy là WASHER hoặc DRYER");
+        if (!t.equals("WASHER") && !t.equals("DRYER") && !t.equals("LOCKER")) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Loại máy là WASHER, DRYER hoặc LOCKER");
+        }
         return t;
     }
 

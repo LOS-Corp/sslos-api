@@ -168,6 +168,21 @@ public final class FakeBoard implements AutoCloseable {
         up("auth", b);
     }
 
+    /** Tủ: lệnh OPEN gần nhất có {@code purpose} (đang chờ khách / nhân viên đóng cửa). */
+    JsonNode lastOpen(String purpose) {
+        for (int i = commands.size() - 1; i >= 0; i--) {
+            JsonNode c = commands.get(i);
+            if ("OPEN".equals(c.path("type").asString()) && purpose.equals(c.path("purpose").asString())) return c;
+        }
+        return null;
+    }
+
+    /** Tủ: cửa ngăn được đóng lại sau lệnh OPEN (như firmware sslos-iot/locker: COMPARTMENT_CLOSED). */
+    void closeCompartment(JsonNode open, boolean opened) throws Exception {
+        up("auth", identity().put("type", "COMPARTMENT_CLOSED").put("accessId", open.path("accessId").asString())
+                .put("compartment", open.path("compartment").asInt()).put("opened", opened));
+    }
+
     /** Máy chạy xong chu kỳ. */
     void complete() throws Exception {
         up("status", identity().put("status", "AVAILABLE").put("phase", "COMPLETED").put("running", false)

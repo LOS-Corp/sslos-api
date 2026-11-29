@@ -127,15 +127,15 @@ public class StoreService {
         return s;
     }
 
-    /** Cờ bật/tắt trong store_settings → mã dịch vụ (orders.service hoặc service_jobs.service). */
+    /** Cờ bật/tắt trong store_settings → mã dịch vụ (orders.service). */
     static final Map<String, String> SERVICE_FLAGS = Map.of(
             "washEnabled", "WASH", "dryEnabled", "DRY", "washDryEnabled", "WASH_DRY",
-            "laundryServiceEnabled", "LAUNDRY", "ironingEnabled", "IRON", "washDryIronEnabled", "WASH_DRY_IRON");
+            "laundryServiceEnabled", "LAUNDRY");
 
     /**
      * Ảnh hưởng nếu tắt một dịch vụ. inUse: khách đang dùng ngay lúc này (máy đã kích hoạt / đang chạy / chờ lấy đồ;
-     * đồ tại quầy đã nhận hoặc đang làm) — có thì không cho tắt. upcoming: đơn đã đặt chưa tới giờ, đồ tại quầy đã xong
-     * chờ khách lấy — vẫn được phục vụ sau khi tắt, chỉ để cảnh báo.
+     * đồ giặt hộ đang ở cửa hàng hoặc trong tủ) — có thì không cho tắt. upcoming: đơn đã đặt chưa tới giờ, đơn giặt hộ
+     * chờ khách gửi đồ — vẫn được phục vụ sau khi tắt, chỉ để cảnh báo.
      */
     @Transactional(readOnly = true)
     public StoreDtos.ServiceImpact serviceImpact(String service) {
@@ -144,16 +144,23 @@ public class StoreService {
         java.sql.Timestamp now = java.sql.Timestamp.from(clock.instant().minusSeconds(3600));
         List<StoreDtos.ImpactItem> inUse;
         List<StoreDtos.ImpactItem> upcoming;
-        if (service.equals("IRON") || service.equals("WASH_DRY_IRON")) {
+        if (service.equals("LAUNDRY")) {
             inUse = jdbc.query("""
-                    select code, status, due_at from service_jobs
-                    where service = ? and status in ('RECEIVED', 'PROCESSING') order by due_at
-                    """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1),
-                    rs.getString(2).equals("RECEIVED") ? "Đã nhận đồ" : "Đang làm", rs.getTimestamp(3).toInstant()), service);
+                    select o.code, j.stage, coalesce(j.dropped_off_at, o.scheduled_start_at) from laundry_jobs j
+                    join orders o on o.id = j.order_id
+                    where j.stage in ('DROPPED_OFF', 'RECEIVED', 'QUOTED', 'PROCESSING', 'READY')
+                    order by 3
+                    """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1), switch (rs.getString(2)) {
+                case "DROPPED_OFF" -> "Đồ đã gửi vào tủ";
+                case "READY" -> "Xong, chờ khách lấy";
+                default -> "Đang giặt";
+            }, rs.getTimestamp(3).toInstant()));
             upcoming = jdbc.query("""
-                    select code, due_at from service_jobs where service = ? and status = 'READY' order by due_at
-                    """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1), "Xong, chờ khách lấy",
-                    rs.getTimestamp(2).toInstant()), service);
+                    select o.code, o.status, o.scheduled_start_at from laundry_jobs j join orders o on o.id = j.order_id
+                    where j.stage = 'AWAITING_DROP_OFF' and o.status in ('HOLD', 'CONFIRMED')
+                    order by o.scheduled_start_at limit 500
+                    """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1),
+                    rs.getString(2).equals("HOLD") ? "Đang thanh toán" : "Chờ gửi đồ", rs.getTimestamp(3).toInstant()));
         } else {
             inUse = jdbc.query("""
                     select o.code, min(l.status), o.scheduled_start_at from orders o join order_legs l on l.order_id = o.id
@@ -284,8 +291,7 @@ public class StoreService {
                 readiness().ready(), cal.isOpen(clock.instant()), hours(StoreHour.Kind.OPEN), upcomingClosures(),
                 s.getMaxAdvanceBookingHours(), s.getDepositPercent(), s.getGraceMinutes(), s.getEarlyCheckinMinutes(),
                 s.getStartWindowMinutes(), s.getFreeCancelBeforeMinutes(), s.getFreeCancelAfterBookingMinutes(),
-                s.getKioskMaxWaitMinutes(), s.isIroningEnabled(), s.isWashDryIronEnabled(),
-                s.getIroningPricePerKg(), s.getWashDryIronPricePerKg());
+                s.getKioskMaxWaitMinutes());
     }
 
     /**

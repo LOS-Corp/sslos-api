@@ -85,7 +85,11 @@ public class DeviceAssetService {
         String deviceType = jdbc.queryForObject("select device_type from devices where id = :id", Map.of("id", deviceId), String.class);
         if (model.machineType() != null && !model.machineType().equals(deviceType)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Model " + model.name() + " dành cho "
-                    + ("DRYER".equals(model.machineType()) ? "máy sấy" : "máy giặt") + ", không khớp loại bo");
+                    + switch (model.machineType()) {
+                        case "DRYER" -> "máy sấy";
+                        case "LOCKER" -> "tủ đồ";
+                        default -> "máy giặt";
+                    } + ", không khớp loại thiết bị");
         }
         String specs = input.technicalSpecs() == null || input.technicalSpecs().isBlank() ? null : input.technicalSpecs().trim();
         jdbc.update("""

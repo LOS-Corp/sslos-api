@@ -28,6 +28,7 @@ public class BookingSupport {
     private final OrderLegRepository legs;
     private final ObjectMapper mapper;
     private final EntityManager em;
+    private final com.laundry.realtime.RealtimePublisher realtime;
     private final Clock clock;
 
     /**
@@ -78,6 +79,7 @@ public class BookingSupport {
                                and r.starts_at < :to and r.ends_at > :from)
                 """, new MapSqlParameterSource("machine", machineId).addValue("now", Timestamp.from(clock.instant()))
                 .addValue("from", Timestamp.from(from)).addValue("to", Timestamp.from(to)));
+        realtime.machineChanged(machineId, "HOLDS_RELEASED");
     }
 
     /** Giữ máy [start, end); đã kiểm trống trước (dưới khóa lịch). */
@@ -91,6 +93,7 @@ public class BookingSupport {
         r.setKind(MachineReservation.Kind.ORDER_LEG);
         r.setStartsAt(start);
         r.setEndsAt(end);
+        realtime.machineChanged(machineId, "RESERVED");
         return reservations.saveAndFlush(r);
     }
 
@@ -110,6 +113,7 @@ public class BookingSupport {
         r.setStartsAt(start);
         r.setEndsAt(end);
         reservations.saveAndFlush(r);
+        realtime.machineChanged(r.getMachineId(), "RESCHEDULED");
     }
 
     /** Như {@link #resize} nhưng chỉ giãn được tới chỗ trống; trả false khi không giãn được. */
@@ -121,6 +125,7 @@ public class BookingSupport {
         r.setStartsAt(start);
         r.setEndsAt(end);
         reservations.saveAndFlush(r);
+        realtime.machineChanged(r.getMachineId(), "RESCHEDULED");
         return true;
     }
 
@@ -128,6 +133,7 @@ public class BookingSupport {
         reservations.findById(leg.getReservationId()).ifPresent(r -> {
             r.setActive(false);
             reservations.saveAndFlush(r);
+            realtime.machineChanged(r.getMachineId(), "RELEASED");
         });
     }
 
@@ -143,6 +149,8 @@ public class BookingSupport {
                        version = version + 1, updated_at = now() where id = :id
                 """, new MapSqlParameterSource("machine", machineId).addValue("start", Timestamp.from(start))
                 .addValue("end", Timestamp.from(end)).addValue("id", r.getId()));
+        realtime.machineChanged(r.getMachineId(), "MOVED_AWAY");
+        realtime.machineChanged(machineId, "MOVED_IN");
         em.refresh(r);
         em.refresh(leg);
     }

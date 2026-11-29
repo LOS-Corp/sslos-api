@@ -211,12 +211,11 @@ public class SystemController {
                        count(*) filter (where status = 'CANCELLED'),
                        count(*) filter (where status = 'NO_SHOW'),
                        count(*) filter (where channel = 'APP' and created_at >= ?),
-                       count(*) filter (where channel = 'KIOSK' and created_at >= ?),
-                       (select count(*) from service_jobs where created_at >= ?)
+                       count(*) filter (where channel = 'KIOSK' and created_at >= ?)
                 from orders where status <> 'EXPIRED'
                 """, (rs, i) -> map("total", rs.getLong(1), "inPeriod", rs.getLong(2), "completed", rs.getLong(3),
                 "open", rs.getLong(4), "cancelled", rs.getLong(5), "noShow", rs.getLong(6), "appInPeriod", rs.getLong(7),
-                "kioskInPeriod", rs.getLong(8), "counterJobsInPeriod", rs.getLong(9)), since, since, since, since);
+                "kioskInPeriod", rs.getLong(8)), since, since, since);
 
         Map<String, Long> money = jdbc.queryForObject("""
                 select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED'),
@@ -224,12 +223,11 @@ public class SystemController {
                        (select count(*) from payments where status = 'CAPTURED' and received_at >= ?),
                        (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ?),
                        (select count(*) from refunds where status = 'PENDING_APPROVAL'),
-                       (select coalesce(sum(amount), 0) from service_jobs where paid_at >= ?),
                        (select coalesce(sum(balance), 0) from wallets)
                 """, (rs, i) -> map("capturedTotalVnd", rs.getLong(1), "capturedInPeriodVnd", rs.getLong(2),
                 "paymentsInPeriod", rs.getLong(3), "refundedInPeriodVnd", rs.getLong(4),
-                "refundsAwaitingApproval", rs.getLong(5), "counterInPeriodVnd", rs.getLong(6),
-                "walletBalanceVnd", rs.getLong(7)), since, since, since, since);
+                "refundsAwaitingApproval", rs.getLong(5),
+                "walletBalanceVnd", rs.getLong(6)), since, since, since);
 
         Map<String, Long> service = jdbc.queryForObject("""
                 select (select count(*) from machines where admin_status <> 'RETIRED'),
@@ -254,12 +252,10 @@ public class SystemController {
                 select d, sum(v) from (
                     select (received_at at time zone ?)::date d, amount v from payments where status = 'CAPTURED' and received_at >= ?
                     union all
-                    select (paid_at at time zone ?)::date, amount from service_jobs where paid_at >= ?
-                    union all
                     select (created_at at time zone ?)::date, -amount from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ?
                 ) x group by d
                 """, rs -> { long[] v = byDay.get(rs.getObject(1, LocalDate.class)); if (v != null) v[1] = rs.getLong(2); },
-                tz, since, tz, since, tz, since);
+                tz, since, tz, since);
         jdbc.query("select (created_at at time zone ?)::date, count(*) from users where created_at >= ? group by 1",
                 rs -> { long[] v = byDay.get(rs.getObject(1, LocalDate.class)); if (v != null) v[2] = rs.getLong(2); }, tz, since);
         List<DayPoint> daily = byDay.entrySet().stream()

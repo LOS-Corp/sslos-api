@@ -17,6 +17,7 @@ public class OrderEventLog {
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
+    private final com.laundry.realtime.RealtimePublisher realtime;
 
     public void record(UUID orderId, String type, Order.Status from, Order.Status to, Map<String, ?> data) {
         String actorType = "SYSTEM";
@@ -34,6 +35,7 @@ public class OrderEventLog {
                 values (?, ?, ?, ?, cast(? as jsonb), ?, ?)
                 """, orderId, type, from == null ? null : from.name(), to == null ? null : to.name(),
                 data == null ? null : mapper.writeValueAsString(data), actorType, actorId);
+        realtime.orderChanged(orderId, type);
     }
 
     public void device(UUID orderId, String type, String deviceId, Map<String, ?> data) {
@@ -41,6 +43,7 @@ public class OrderEventLog {
                 insert into order_events (order_id, event_type, data, actor_type, actor_id)
                 values (?, ?, cast(? as jsonb), 'DEVICE', ?)
                 """, orderId, type, data == null ? null : mapper.writeValueAsString(data), deviceId);
+        realtime.orderChanged(orderId, type);
     }
 
     public record EventView(String type, String fromStatus, String toStatus, String data, String actorType,

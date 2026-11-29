@@ -2,6 +2,8 @@ package com.laundry.attachment;
 
 import com.laundry.common.AssignedIdEntity;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import lombok.Getter;
@@ -21,9 +23,13 @@ public class Attachment extends AssignedIdEntity<UUID> {
     /** LAUNDRY_JOB, FOUND_ITEM, WITHDRAWAL, REFUND, LAUNDRY_CLAIM */
     private String ownerType;
     private UUID ownerId;
-    /** INTAKE_PHOTO, DAMAGE_PHOTO, ITEM_PHOTO, TRANSFER_PROOF, EVIDENCE */
+    /** INTAKE_PHOTO, DAMAGE_PHOTO, ITEM_PHOTO, RETURN_PHOTO, TRANSFER_PROOF, EVIDENCE */
     private String purpose;
+    /** Chú thích ảnh, tùy chọn. */
+    private String note;
     private String storageKey;
+    @Enumerated(EnumType.STRING)
+    private FileStorage.Backend storageBackend = FileStorage.Backend.LOCAL;
     private String contentType;
     private long sizeBytes;
     private String sha256;

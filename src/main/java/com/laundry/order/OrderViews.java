@@ -29,6 +29,7 @@ public class OrderViews {
     private final RefundService refunds;
     private final OrderEventLog events;
     private final QrCodes qr;
+    private final com.laundry.assisted.LaundryViews laundryViews;
 
     public record LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, long priceAmount,
                           int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt,
@@ -65,7 +66,8 @@ public class OrderViews {
                             long refundedAmount, long forfeitedAmount, long remainingAmount, int rescheduleCount,
                             Order.CancellationKind cancellationKind, String cancelReason, Instant createdAt,
                             Instant completedAt, Instant cancelledAt, List<LegView> legs, IntentView pendingPayment,
-                            List<ReceiptView> receipts, List<RefundView> refunds) {
+                            List<ReceiptView> receipts, List<RefundView> refunds,
+                            com.laundry.assisted.LaundryViews.LaundryView laundry) {
     }
 
     /** {@code withQr}: chỉ chủ đơn (app) và kiosk vừa bán (biên nhận) mới thấy mã QR. */
@@ -89,7 +91,8 @@ public class OrderViews {
                 IntentView.of(pending),
                 payments.paymentsOf(o.getId()).stream().map(p -> new ReceiptView(p.getReceiptNo(), p.getMethod(),
                         p.getAmount(), p.getStatus(), p.getRejectReason(), p.getReceivedAt())).toList(),
-                refunds.ofOrder(o.getId()).stream().map(RefundView::of).toList());
+                refunds.ofOrder(o.getId()).stream().map(RefundView::of).toList(),
+                o.getService() == Order.Service.LAUNDRY ? laundryViews.view(o.getId(), withQr, false) : null);
     }
 
     public List<OrderEventLog.EventView> history(UUID orderId) {

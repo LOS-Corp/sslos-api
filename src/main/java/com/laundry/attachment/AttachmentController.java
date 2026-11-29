@@ -3,7 +3,7 @@ package com.laundry.attachment;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
-import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -28,11 +28,12 @@ public class AttachmentController {
 
     private final AttachmentService service;
 
-    public record AttachmentView(UUID id, String ownerType, UUID ownerId, String purpose, String contentType,
-                                 long sizeBytes, Instant createdAt) {
-        public static AttachmentView of(Attachment a) {
-            return new AttachmentView(a.getId(), a.getOwnerType(), a.getOwnerId(), a.getPurpose(), a.getContentType(),
-                    a.getSizeBytes(), a.getCreatedAt());
+    /** {@code url}: đọc trực tiếp ngắn hạn (R2 presigned), {@code null} thì đọc qua API tải xuống. */
+    public record AttachmentView(UUID id, String ownerType, UUID ownerId, String purpose, String note, String contentType,
+                                 long sizeBytes, Instant createdAt, String url) {
+        public static AttachmentView of(Attachment a, String url) {
+            return new AttachmentView(a.getId(), a.getOwnerType(), a.getOwnerId(), a.getPurpose(), a.getNote(),
+                    a.getContentType(), a.getSizeBytes(), a.getCreatedAt(), url);
         }
     }
 
@@ -41,15 +42,21 @@ public class AttachmentController {
     @Operation(summary = "Tải tệp lên (ảnh ≤ 10 MB hoặc PDF) cho một đối tượng")
     public AttachmentView upload(@RequestParam String ownerType, @RequestParam UUID ownerId,
                                  @RequestParam String purpose, @RequestParam MultipartFile file) {
-        return AttachmentView.of(service.store(ownerType, ownerId, purpose, file));
+        Attachment a = service.store(ownerType, ownerId, purpose, file);
+        return AttachmentView.of(a, service.directUrl(a));
     }
 
     @GetMapping("/api/staff/attachments/{id}")
     public ResponseEntity<Resource> download(@PathVariable UUID id) {
-        Attachment a = service.get(id);
+        return stream(service, service.get(id));
+    }
+
+    /** Trả nội dung tệp (đĩa hoặc R2) qua API, đã kiểm quyền ở tầng gọi. */
+    public static ResponseEntity<Resource> stream(AttachmentService service, Attachment a) {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(a.getContentType()))
+                .contentLength(a.getSizeBytes())
                 .header(HttpHeaders.CACHE_CONTROL, "private, max-age=300")
-                .body(new FileSystemResource(service.file(a)));
+                .body(new InputStreamResource(service.open(a)));
     }
 }

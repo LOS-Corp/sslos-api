@@ -33,7 +33,7 @@ import java.util.UUID;
 
 /**
  * Chủ cửa hàng: báo cáo doanh thu, lợi nhuận ước tính, hiệu suất máy; danh sách giao dịch; dự báo nhu cầu theo giờ.
- * Doanh thu = tiền thực nhận (payments CAPTURED, dịch vụ tại quầy đã thu) − tiền đã hoàn. Lợi nhuận ước tính =
+ * Doanh thu = tiền thực nhận (payments CAPTURED) − tiền đã hoàn. Lợi nhuận ước tính =
  * doanh thu − số lượt máy × chi phí một lượt (Chủ cửa hàng nhập trong tham số cửa hàng).
  */
 @RestController
@@ -51,10 +51,10 @@ public class ReportController {
     // Doanh thu, lợi nhuận, hiệu suất
     // ==================================================================================
 
-    public record Totals(long machineRevenueVnd, long counterRevenueVnd, long grossVnd, long refundedVnd, long netVnd,
+    public record Totals(long machineRevenueVnd, long grossVnd, long refundedVnd, long netVnd,
                          long runs, long washRuns, long dryRuns, long estimatedCostVnd, long estimatedProfitVnd,
                          long orders, long completedOrders, long cancelledOrders, long noShowOrders,
-                         long counterJobs, long averageOrderVnd) {
+                         long averageOrderVnd) {
     }
 
     public record DayRow(LocalDate date, long grossVnd, long refundedVnd, long netVnd, long runs, long orders) {
@@ -101,16 +101,13 @@ public class ReportController {
                     select (received_at at time zone ?)::date d, amount gross, 0 refunded from payments
                     where status = 'CAPTURED' and received_at >= ? and received_at < ?
                     union all
-                    select (paid_at at time zone ?)::date, amount, 0 from service_jobs
-                    where paid_at >= ? and paid_at < ? and status <> 'CANCELLED'
-                    union all
                     select (created_at at time zone ?)::date, 0, amount from refunds
                     where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?
                 ) x group by d
                 """, rs -> {
             long[] v = days.get(rs.getObject(1, LocalDate.class));
             if (v != null) { v[0] = rs.getLong(2); v[1] = rs.getLong(3); }
-        }, tz, a, b, tz, a, b, tz, a, b);
+        }, tz, a, b, tz, a, b);
         jdbc.query("""
                 select (started_at at time zone ?)::date, count(*) from order_legs
                 where started_at >= ? and started_at < ? group by 1
@@ -131,10 +128,6 @@ public class ReportController {
         List<ServiceRow> byService = new ArrayList<>(jdbc.query("""
                 select o.service, coalesce(sum(p.amount), 0), count(distinct o.id) from payments p join orders o on o.id = p.order_id
                 where p.status = 'CAPTURED' and p.received_at >= ? and p.received_at < ? group by o.service
-                """, (rs, i) -> new ServiceRow(rs.getString(1), rs.getLong(2), rs.getLong(3)), a, b));
-        byService.addAll(jdbc.query("""
-                select service, coalesce(sum(amount), 0), count(*) from service_jobs
-                where paid_at >= ? and paid_at < ? and status <> 'CANCELLED' group by service
                 """, (rs, i) -> new ServiceRow(rs.getString(1), rs.getLong(2), rs.getLong(3)), a, b));
         byService.sort(Comparator.comparingLong(ServiceRow::revenueVnd).reversed());
 
@@ -176,25 +169,22 @@ public class ReportController {
     private Totals totals(StoreSettings s, Timestamp a, Timestamp b) {
         return jdbc.queryForObject("""
                 select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ? and received_at < ?),
-                       (select coalesce(sum(amount), 0) from service_jobs where paid_at >= ? and paid_at < ? and status <> 'CANCELLED'),
                        (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?),
                        (select count(*) filter (where machine_type = 'WASHER') from order_legs where started_at >= ? and started_at < ?),
                        (select count(*) filter (where machine_type = 'DRYER') from order_legs where started_at >= ? and started_at < ?),
                        (select count(*) from orders where created_at >= ? and created_at < ? and status not in ('HOLD', 'EXPIRED')),
                        (select count(*) from orders where created_at >= ? and created_at < ? and status = 'COMPLETED'),
                        (select count(*) from orders where created_at >= ? and created_at < ? and status = 'CANCELLED'),
-                       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'NO_SHOW'),
-                       (select count(*) from service_jobs where created_at >= ? and created_at < ? and status <> 'CANCELLED')
+                       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'NO_SHOW')
                 """, (rs, i) -> {
-            long machine = rs.getLong(1), counter = rs.getLong(2), refunded = rs.getLong(3);
-            long wash = rs.getLong(4), dry = rs.getLong(5);
-            long gross = machine + counter, net = gross - refunded;
+            long gross = rs.getLong(1), refunded = rs.getLong(2);
+            long wash = rs.getLong(3), dry = rs.getLong(4);
+            long net = gross - refunded;
             long cost = wash * s.getWashCostPerRunVnd() + dry * s.getDryCostPerRunVnd();
-            long orders = rs.getLong(6), jobs = rs.getLong(10);
-            long count = orders + jobs;
-            return new Totals(machine, counter, gross, refunded, net, wash + dry, wash, dry, cost, net - cost, orders,
-                    rs.getLong(7), rs.getLong(8), rs.getLong(9), jobs, count == 0 ? 0 : Math.round(gross / (double) count));
-        }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
+            long orders = rs.getLong(5);
+            return new Totals(gross, gross, refunded, net, wash + dry, wash, dry, cost, net - cost, orders,
+                    rs.getLong(6), rs.getLong(7), rs.getLong(8), orders == 0 ? 0 : Math.round(gross / (double) orders));
+        }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
     }
 
     /** Tổng số phút mở cửa trong khoảng ngày theo khung giờ OPEN (không trừ ngày nghỉ đột xuất). */
@@ -226,11 +216,11 @@ public class ReportController {
     }
 
     public record TransactionPage(PageResponse<TransactionRow> page, long capturedVnd, long rejectedVnd,
-                                  long counterVnd, long refundedVnd) {
+                                  long refundedVnd) {
     }
 
     @GetMapping("/api/owner/payments")
-    @Operation(summary = "Giao dịch thu tiền (payOS, ví, tại quầy) và hoàn tiền trong khoảng ngày; kind=IN|REFUND|ALL")
+    @Operation(summary = "Giao dịch thu tiền (payOS, SePay, ví) và hoàn tiền trong khoảng ngày; kind=IN|REFUND|ALL")
     @Transactional(readOnly = true)
     public TransactionPage payments(@RequestParam(required = false) LocalDate from,
                                     @RequestParam(required = false) LocalDate to,
@@ -252,22 +242,17 @@ public class ReportController {
                 from payments p left join orders o on o.id = p.order_id
                 where p.received_at >= ? and p.received_at < ?
                 union all
-                select 'COUNTER', j.id, j.code, j.code, j.service, j.payment_method,
-                       case when j.status = 'CANCELLED' then 'REFUNDED_AT_COUNTER' else 'CAPTURED' end, j.amount, j.paid_at,
-                       j.customer_name
-                from service_jobs j where j.paid_at >= ? and j.paid_at < ?
-                union all
                 select 'REFUND', r.id, r.reason_code, o.code::text, o.service, r.destination, r.status, r.amount, r.created_at,
                        r.reason_text
                 from refunds r left join orders o on o.id = r.order_id
                 where r.created_at >= ? and r.created_at < ?
                 """;
         String filter = switch (kind.toUpperCase()) {
-            case "IN" -> " where source in ('PAYMENT', 'COUNTER')";
+            case "IN" -> " where source = 'PAYMENT'";
             case "REFUND" -> " where source = 'REFUND'";
             default -> " where true";
         };
-        List<Object> args = new ArrayList<>(List.of(a, b, a, b, a, b));
+        List<Object> args = new ArrayList<>(List.of(a, b, a, b));
         if (q != null && !q.isBlank()) {
             filter += " and (lower(coalesce(reference, '')) like ? or lower(coalesce(order_code, '')) like ? or lower(coalesce(note, '')) like ?)";
             String like = "%" + q.trim().toLowerCase() + "%";
@@ -286,18 +271,17 @@ public class ReportController {
                 (rs, i) -> new TransactionRow(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3),
                         rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getLong(8),
                         rs.getTimestamp(9).toInstant(), rs.getString(10)), pageArgs.toArray());
-        long[] sums = new long[4];
+        long[] sums = new long[3];
         jdbc.query("select source, status, coalesce(sum(amount), 0) from (" + union + ") t group by source, status", rs -> {
             String source = rs.getString(1), status = rs.getString(2);
             long amount = rs.getLong(3);
             if ("PAYMENT".equals(source) && "CAPTURED".equals(status)) sums[0] += amount;
             if ("PAYMENT".equals(source) && "REJECTED".equals(status)) sums[1] += amount;
-            if ("COUNTER".equals(source) && "CAPTURED".equals(status)) sums[2] += amount;
-            if ("REFUND".equals(source) && ("APPROVED".equals(status) || "COMPLETED".equals(status))) sums[3] += amount;
-        }, a, b, a, b, a, b);
+            if ("REFUND".equals(source) && ("APPROVED".equals(status) || "COMPLETED".equals(status))) sums[2] += amount;
+        }, a, b, a, b);
         long totalItems = total == null ? 0 : total;
         return new TransactionPage(new PageResponse<>(rows, Math.max(page, 0), limit, totalItems,
-                (int) Math.ceil(totalItems / (double) limit)), sums[0], sums[1], sums[2], sums[3]);
+                (int) Math.ceil(totalItems / (double) limit)), sums[0], sums[1], sums[2]);
     }
 
     // ==================================================================================

@@ -36,6 +36,7 @@ public class MachineService {
     private final AuditService audit;
     private final ApplicationEventPublisher events;
     private final JdbcTemplate jdbc;
+    private final com.laundry.realtime.RealtimePublisher realtime;
     private final Clock clock;
 
     public Machine get(UUID id) {
@@ -219,6 +220,7 @@ public class MachineService {
         r.setNote(reason);
         r.setCreatedBy(Actor.userId());
         reservations.saveAndFlush(r);
+        realtime.machineChanged(machineId, "MAINTENANCE_SCHEDULED");
         audit.user("MACHINE_MAINTENANCE_SCHEDULED", "machine", machineId.toString(), reason, null,
                 Map.of("startsAt", startsAt.toString(), "endsAt", endsAt.toString()));
         return MaintenanceView.of(r);
@@ -230,6 +232,7 @@ public class MachineService {
                 .filter(x -> x.getMachineId().equals(machineId) && x.getKind() == MachineReservation.Kind.MAINTENANCE)
                 .orElseThrow(() -> BusinessException.notFound("lịch bảo trì"));
         r.setActive(false);
+        realtime.machineChanged(machineId, "MAINTENANCE_CANCELLED");
         audit.user("MACHINE_MAINTENANCE_CANCELLED", "machine", machineId.toString(), Reasons.require(reason),
                 Map.of("startsAt", r.getStartsAt().toString(), "endsAt", r.getEndsAt().toString()), null);
     }

@@ -56,6 +56,8 @@ public class BookingService {
     private final AuditService audit;
     private final QrCodes qr;
     private final com.laundry.user.UserRepository users;
+    private final com.laundry.assisted.LaundryService laundry;
+    private final com.laundry.assisted.LockerAllocator lockers;
     private final Clock clock;
 
     public enum PayOption { DEPOSIT, FULL, BALANCE }
@@ -105,6 +107,7 @@ public class BookingService {
     /** Khách trả tiền giữ chỗ / trả đủ / trả nốt phần còn lại trên app (§7.3, §7.5). */
     @Transactional
     public PaymentIntent pay(UUID customerId, UUID orderId, PayOption option, boolean useWallet) {
+        if (isLaundry(orderId)) return laundry.pay(customerId, orderId, useWallet);
         Order o = lockOwned(customerId, orderId);
         Instant now = clock.instant();
         long amount;
@@ -277,6 +280,7 @@ public class BookingService {
 
     @Transactional
     public Order cancelByCustomer(UUID customerId, UUID orderId) {
+        if (isLaundry(orderId)) return laundry.cancelByCustomer(customerId, orderId);
         Order o = lockOwned(customerId, orderId);
         return cancel(o, "Khách hủy");
     }
@@ -306,6 +310,7 @@ public class BookingService {
     /** Nhân viên hủy: lỗi cửa hàng thì hoàn 100% và không tính vi phạm (§12); nếu không áp như khách hủy. */
     @Transactional
     public Order cancelByStaff(UUID orderId, boolean storeFault, String rawReason) {
+        if (isLaundry(orderId)) return laundry.cancelByStaff(orderId, storeFault, rawReason);
         String reason = Reasons.require(rawReason);
         Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
         if (!o.isOpen()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đã kết thúc");
@@ -418,6 +423,7 @@ public class BookingService {
 
     @Transactional
     public Order reschedule(UUID customerId, UUID orderId, Instant startAt, UUID washerId, UUID dryerId) {
+        if (isLaundry(orderId)) throw new BusinessException(ErrorCode.RESCHEDULE_NOT_ALLOWED, "Đơn giặt hộ không đổi giờ; hủy và đặt lại");
         support.lockSchedule();
         Order o = lockOwned(customerId, orderId);
         OrderPolicy p = support.policy(o);
@@ -482,6 +488,7 @@ public class BookingService {
             }
         }
         payments.cancelPending(o.getId());
+        if (o.getService() == Order.Service.LAUNDRY) lockers.onOrderClosed(o.getId());
         o.setForfeitedAmount(o.getForfeitedAmount() + outcome.forfeit());
         o.setStatus(status);
         o.setCancellationKind(outcome.kind());
@@ -603,6 +610,10 @@ public class BookingService {
             case LAUNDRY -> s.isLaundryServiceEnabled();
         };
         if (!on || service == Order.Service.LAUNDRY) throw new BusinessException(ErrorCode.SERVICE_DISABLED);
+    }
+
+    private boolean isLaundry(UUID orderId) {
+        return orders.findById(orderId).map(o -> o.getService() == Order.Service.LAUNDRY).orElse(false);
     }
 
     private static String label(Machine.Type t) {

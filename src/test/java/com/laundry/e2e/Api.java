@@ -45,6 +45,38 @@ final class Api {
         return r.body().isEmpty() ? JSON.createObjectNode() : JSON.readTree(r.body());
     }
 
+    /** POST multipart/form-data: các trường chữ + một tệp {@code file}. */
+    JsonNode upload(String path, Map<String, String> headers, Map<String, String> fields, String fileName,
+                    String contentType, byte[] content) throws Exception {
+        String boundary = "e2e" + System.nanoTime();
+        var out = new java.io.ByteArrayOutputStream();
+        for (var f : fields.entrySet()) {
+            out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.getKey() + "\"\r\n\r\n"
+                    + f.getValue() + "\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" + fileName
+                + "\"\r\nContent-Type: " + contentType + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        out.write(content);
+        out.write(("\r\n--" + boundary + "--\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path))
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray()));
+        if (headers != null) headers.forEach(b::header);
+        HttpResponse<String> r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        lastStatus = r.statusCode();
+        if (r.statusCode() / 100 != 2) throw new AssertionError("UPLOAD " + path + " -> " + r.statusCode() + " " + r.body());
+        return JSON.readTree(r.body());
+    }
+
+    /** GET nội dung nhị phân; trả {@code null} và ghi {@link #lastStatus} khi không phải 200. */
+    byte[] bytes(String url, Map<String, String> headers) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url.startsWith("http") ? url : base + url)).GET();
+        if (headers != null) headers.forEach(b::header);
+        HttpResponse<byte[]> r = http.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
+        lastStatus = r.statusCode();
+        return r.statusCode() == 200 ? r.body() : null;
+    }
+
     static Map<String, String> bearer(String token) {
         return Map.of("Authorization", "Bearer " + token);
     }

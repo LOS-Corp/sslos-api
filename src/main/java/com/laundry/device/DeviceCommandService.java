@@ -5,6 +5,7 @@ import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.device.link.DeviceFrame;
 import com.laundry.device.link.DeviceLinkHub;
+import com.laundry.common.AfterCommit;
 import com.laundry.device.link.DeviceNotConnectedException;
 import com.laundry.audit.AuditService;
 import com.laundry.locker.Locker;
@@ -85,6 +86,12 @@ public class DeviceCommandService {
                 .map(d -> hub.isConnected(d.getId())).orElse(false);
     }
 
+    /** Bo của tủ locker đã gắn và đang kết nối. */
+    public boolean isLockerOnline(UUID lockerId) {
+        return devices.findByLockerId(lockerId).filter(d -> d.getLinkState() == Device.LinkState.BOUND)
+                .map(d -> hub.isConnected(d.getId())).orElse(false);
+    }
+
     /**
      * Lưu và gửi lệnh. {@code commandId} = id dòng device_commands (trừ khi {@code fields} đã có).
      * Ném {@link DeviceNotConnectedException} khi bo không online (dòng lệnh vẫn được lưu với FAILED).
@@ -110,17 +117,26 @@ public class DeviceCommandService {
         if (spec.source() == DeviceCommand.Source.STAFF) c.setRequestedBy(Actor.userId());
         c.setAttempts(1);
         Instant now = clock.instant();
-        try {
-            hub.send(target.deviceId(), DeviceFrame.COMMAND, json);
-            c.setStatus(DeviceCommand.Status.SENT);
-            c.setSentAt(now);
-            commands.save(c);
-            return c;
-        } catch (DeviceNotConnectedException e) {
+        if (!hub.isConnected(target.deviceId())) {
             c.setStatus(DeviceCommand.Status.FAILED);
             commands.save(c);
-            throw e;
+            throw new DeviceNotConnectedException("Thiết bị " + target.deviceId() + " đang mất kết nối");
         }
+        c.setStatus(DeviceCommand.Status.SENT);
+        c.setSentAt(now);
+        commands.save(c);
+        // Đẩy xuống bo sau khi commit: bo trả ack / auth gần như ngay, gửi trong transaction thì bên xử lý ack có thể
+        // chưa thấy dòng lệnh và trạng thái nghiệp vụ đi kèm (vd. phần sấy thêm đã trả) và bỏ qua ack; transaction
+        // rollback thì bo cũng không chạy lệnh. Mất kết nối đúng lúc này: lệnh SENT không có ack, timeoutStale xử lý.
+        String deviceId = target.deviceId();
+        AfterCommit.run(() -> {
+            try {
+                hub.send(deviceId, DeviceFrame.COMMAND, json);
+            } catch (DeviceNotConnectedException e) {
+                log.warn("[CMD] {} for {} lost after commit: {}", spec.type(), deviceId, e.getMessage());
+            }
+        });
+        return c;
     }
 
     /** Như {@link #send} nhưng không ném lỗi khi bo offline; trả false. */

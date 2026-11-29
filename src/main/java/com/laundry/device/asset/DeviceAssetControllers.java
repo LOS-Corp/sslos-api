@@ -33,7 +33,7 @@ public final class DeviceAssetControllers {
         public record NameBody(@NotBlank @Size(max = 80) String name) {
         }
 
-        /** machineType: WASHER / DRYER, null = dùng cho cả hai. */
+        /** machineType: WASHER / DRYER / LOCKER (tủ đồ), null = chưa rõ. */
         public record ModelBody(@NotBlank @Size(max = 80) String name, String machineType) {
         }
 

@@ -81,6 +81,8 @@ public class SecurityConfig {
                         // Trang khách mở để chuyển sang SePay (link trong phiếu thu, mở trên trình duyệt / điện thoại).
                         .requestMatchers(HttpMethod.GET, "/api/payments/sepay/checkout/*").permitAll()
                         .requestMatchers("/api/dev/**").permitAll()
+                        // Bắt tay WebSocket: xác thực JWT ở frame STOMP CONNECT (RealtimeConfig).
+                        .requestMatchers("/ws", "/ws/**").permitAll()
                         .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**",
                                 "/actuator/health").permitAll()
                         .requestMatchers("/api/kiosk/**").hasRole("KIOSK")

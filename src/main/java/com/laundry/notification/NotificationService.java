@@ -92,7 +92,7 @@ public class NotificationService {
         String where = switch (r.getDestination()) {
             case WALLET -> "vào ví";
             case BANK_TRANSFER -> "về tài khoản đã chuyển (trong 1 ngày làm việc)";
-            case COUNTER -> "tại quầy (mang theo biên nhận)";
+            case COUNTER -> "tại cửa hàng (gặp nhân viên, mang theo biên nhận)";
         };
         enqueue(Notification.Type.REFUND_ISSUED, r.getOrderId(), r.getRecipientUserId(), guestPhone(r.getOrderId()),
                 "Hoàn tiền", "Hoàn " + Money.format(r.getAmount()) + " " + where + ".", null, "refund:" + r.getId());

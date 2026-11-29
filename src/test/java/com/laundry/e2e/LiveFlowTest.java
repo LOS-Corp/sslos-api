@@ -223,7 +223,12 @@ class LiveFlowTest {
     @Test
     @Order(5)
     void advanceQuotaKeepsMachinesForWalkIns() throws Exception {
-        Instant start = Instant.now().plus(10, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MINUTES);
+        // 10:00 sáng (giờ cửa hàng) sau ít nhất 7 giờ nữa: không đụng khung của các test trên và luôn kịp xong
+        // trước giờ đóng 23:59 (now + 10h chạy sau 13:00 sẽ rơi vào sát giờ đóng).
+        java.time.ZoneId zone = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
+        java.time.ZonedDateTime morning = java.time.ZonedDateTime.now(zone).toLocalDate().atTime(10, 0).atZone(zone);
+        while (morning.toInstant().isBefore(Instant.now().plus(7, ChronoUnit.HOURS))) morning = morning.plusDays(1);
+        Instant start = morning.toInstant();
         JsonNode avail = api.get("/api/public/availability?service=WASH&start=" + start, null);
         long washers = 0;
         for (JsonNode w : avail.path("washers")) if (w.path("available").asBoolean()) washers++;

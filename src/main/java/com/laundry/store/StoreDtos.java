@@ -56,11 +56,6 @@ public final class StoreDtos {
             @Min(0) Integer laundryCompensationMultiplier,
             @Min(0) Integer laundryComplaintWindowHours,
             @Min(0) Long staffRefundLimitVnd,
-            Boolean ironingEnabled, Boolean washDryIronEnabled,
-            @Min(1000) Long ironingPricePerKg,
-            @Min(1000) Long washDryIronPricePerKg,
-            @DecimalMin("0.1") BigDecimal counterMinWeightKg,
-            @Min(1) @Max(168) Integer counterTurnaroundHours,
             @Min(0) Long washCostPerRunVnd,
             @Min(0) Long dryCostPerRunVnd,
             @NotBlank String reason) {
@@ -119,8 +114,6 @@ public final class StoreDtos {
                               List<HourView> openingHours, List<ClosureView> upcomingClosures,
                               int maxAdvanceBookingHours, int depositPercent, int graceMinutes,
                               int earlyCheckinMinutes, int startWindowMinutes, int freeCancelBeforeMinutes,
-                              int freeCancelAfterBookingMinutes, int kioskMaxWaitMinutes,
-                              boolean ironingEnabled, boolean washDryIronEnabled,
-                              long ironingPricePerKg, long washDryIronPricePerKg) {
+                              int freeCancelAfterBookingMinutes, int kioskMaxWaitMinutes) {
     }
 }
