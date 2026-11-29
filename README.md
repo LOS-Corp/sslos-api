@@ -74,15 +74,27 @@ com.laundry
 
 Chứng chỉ TLS của broker sinh một lần vào volume `sslos_emqx_certs`; bo ghim SHA-256 ở lần nối đầu, **đừng xóa volume này**.
 
+## Ảnh và chứng từ (Cloudflare R2)
+
+Mặc định tệp lưu trên đĩa máy chủ (`STORAGE_TYPE=local`, thư mục `APP_UPLOAD_DIR`). Lưu trên R2:
+
+1. Cloudflare dashboard → R2 → tạo bucket, để **riêng tư** (không bật public access, không cần CORS: tải lên đi qua backend).
+2. R2 → Manage API tokens → tạo token quyền **Object Read & Write** cho đúng bucket đó.
+3. Trong `.env`: `STORAGE_TYPE=r2`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (tùy chọn `R2_KEY_PREFIX`, `R2_ENDPOINT`).
+
+Thiếu biến thì backend dừng ngay lúc khởi động. Web / app đọc ảnh bằng URL presigned 10 phút (`url` trong view) hoặc qua API đã kiểm quyền. Tệp lưu trước khi chuyển sang R2 vẫn đọc từ đĩa (cột `attachments.storage_backend`). Mỗi tệp tối đa 10 MB.
+
 ## Test
 
 ```bash
 ./mvnw test                                   # unit + khởi động context trên PostgreSQL trống (SPRING_DATASOURCE_URL)
-LIVE_E2E=true E2E_API=http://localhost:8080 ./mvnw test -Dtest=LiveFlowTest
+LIVE_E2E=true E2E_API=http://localhost:8080 ./mvnw test -Dtest=LiveFlowTest,LaundryLockerFlowTest
 ```
 
 `LiveFlowTest` chạy trên backend + EMQX thật với bo mạch giả (`FakeBoard`, đúng giao thức firmware): đăng ký thiết bị, đặt giặt + sấy, trả 20% rồi trả nốt ở kiosk, vòng START, máy sấy tự kích hoạt, mua thêm phút sấy, đặt ngay + hủy hoàn tiền, ví, hạn mức đặt trước. Backend cần `PAYMENT_SIMULATION_ENABLED=true`.
 
+`LaundryLockerFlowTest`: giặt hộ qua tủ với bo tủ giả (gửi đồ, nhân viên lấy / cân / giặt / cất trả, khách trả nốt và nhận đồ), ảnh và tình trạng đồ, kiosk nghe realtime `/ws`.
+
 ## Chưa làm
 
-Giặt hộ qua locker (vé QR mở ô tại kiosk), đồ bỏ quên, báo cáo. Schema đã có sẵn (`laundry_jobs`, `locker_assignments`, `found_items`...).
+Đồ bỏ quên. Schema đã có sẵn (`found_items`).
