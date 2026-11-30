@@ -64,6 +64,9 @@ public class MachineRunService {
         if (e.machineId() == null) return;
         JsonNode b = e.body();
         UUID authorizationId = uuid(b.path("authorizationId").asString(null));
+        // Quyền chạy không gắn chặng đơn tự phục vụ (giặt hộ do nhân viên chạy máy): LaundryMachineService xử lý.
+        if (commands.find(authorizationId).filter(c -> "AUTHORIZE_START".equals(c.getCommandType())
+                && c.getOrderLegId() == null).isPresent()) return;
         switch (e.type()) {
             case "START_REQUEST" -> startRequest(e, authorizationId, b);
             case "STARTED" -> started(e, authorizationId);

@@ -60,7 +60,7 @@ public class LaundryPhotoService {
     @Transactional
     public Attachment addPhoto(UUID orderId, String purpose, String note, MultipartFile file) {
         Order o = laundryOrder(orderId);
-        LaundryJob j = jobs.lock(orderId).orElseThrow();
+        LaundryJob j = jobs.locked(orderId);
         if (!PURPOSES.contains(purpose)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Loại ảnh không hợp lệ");
         }
@@ -100,7 +100,7 @@ public class LaundryPhotoService {
     @Transactional
     public LaundryJob setCondition(UUID orderId, String rawNote) {
         Order o = laundryOrder(orderId);
-        LaundryJob j = jobs.lock(orderId).orElseThrow();
+        LaundryJob j = jobs.locked(orderId);
         if (!CONDITION_EDITABLE.contains(j.getStage())) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ ghi tình trạng đồ sau khi lấy đồ và trước khi khách nhận");
         }

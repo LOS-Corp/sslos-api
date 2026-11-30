@@ -25,7 +25,8 @@ import java.util.UUID;
 @Setter
 public class MachineReservation extends AssignedIdEntity<UUID> {
 
-    public enum Kind { ORDER_LEG, MAINTENANCE }
+    /** LAUNDRY_JOB: giữ máy cho một lượt chạy của đơn giặt hộ (nhân viên chạy máy). */
+    public enum Kind { ORDER_LEG, MAINTENANCE, LAUNDRY_JOB }
 
     @Id
     private UUID id = UUID.randomUUID();

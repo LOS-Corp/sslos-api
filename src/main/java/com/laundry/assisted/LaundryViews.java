@@ -23,6 +23,8 @@ public class LaundryViews {
     private final JdbcTemplate jdbc;
     private final com.laundry.attachment.AttachmentService attachments;
     private final com.laundry.user.UserRepository users;
+    private final LaundryMachineRunRepository runs;
+    private final com.laundry.machine.MachineRepository machines;
 
     public record ItemView(String type, String description, BigDecimal quantity, long unitPrice, long amount) {
     }
@@ -41,6 +43,12 @@ public class LaundryViews {
                              Instant lastOpenedAt) {
     }
 
+    /** Một lần chạy máy giặt / sấy thật của đơn. {@code authorizedUntil}: hạn bấm START khi còn AUTHORIZED. */
+    public record MachineRunView(UUID id, LaundryJob.Step step, UUID machineId, String machineCode, String machineName,
+                                 BigDecimal capacityKg, LaundryMachineRun.Status status, int cycleMinutes, Instant authorizedUntil,
+                                 Instant startedAt, Instant expectedEndAt, Instant finishedAt, String failureReason) {
+    }
+
     public record LaundryView(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express,
                               boolean ironingRequested, String customerNote, Instant dropOffDeadlineAt,
                               Instant droppedOffAt, Instant receivedAt, BigDecimal measuredWeightKg,
@@ -49,7 +57,8 @@ public class LaundryViews {
                               Instant freeStorageUntil, long storageFeeAmount, Instant pickedUpAt,
                               Instant complaintDeadlineAt, String staffNote, String conditionNote,
                               Instant acceptedAt, String acceptedByName,
-                              List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos) {
+                              List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos,
+                              List<MachineRunView> machineRuns) {
     }
 
     /**
@@ -78,7 +87,16 @@ public class LaundryViews {
                 j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
                 withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),
                 j.getAcceptedBy() == null ? null : users.findById(j.getAcceptedBy()).map(u -> u.getFullName()).orElse(null),
-                items, tickets, photos(orderId));
+                items, tickets, photos(orderId), machineRuns(orderId));
+    }
+
+    private List<MachineRunView> machineRuns(UUID orderId) {
+        return runs.findByOrderIdOrderByCreatedAt(orderId).stream().map(r -> {
+            var m = machines.findById(r.getMachineId()).orElse(null);
+            return new MachineRunView(r.getId(), r.getStep(), r.getMachineId(), m == null ? "?" : m.getCode(),
+                    m == null ? null : m.getDisplayName(), m == null ? null : m.getCapacityKg(), r.getStatus(), r.getCycleMinutes(), r.getAuthorizedUntil(),
+                    r.getStartedAt(), r.getExpectedEndAt(), r.getFinishedAt(), r.getFailureReason());
+        }).toList();
     }
 
     private List<PhotoView> photos(UUID orderId) {

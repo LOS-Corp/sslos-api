@@ -21,6 +21,8 @@ public class LaundryJobs {
 
     private final LaundryJobRepository jobs;
     private final LaundryService laundry;
+    private final LaundryMachineRunRepository machineRuns;
+    private final LaundryMachineService machines;
     private final Clock clock;
 
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
@@ -28,6 +30,7 @@ public class LaundryJobs {
         Instant now = clock.instant();
         each("drop-off", jobs.dropOffOverdue(now), laundry::dropOffExpired);
         each("storage", jobs.storageCharged(now), laundry::chargeStorage);
+        each("machine-start", machineRuns.authorizationExpired(now), machines::expireAuthorization);
     }
 
     private static void each(String job, List<UUID> ids, Consumer<UUID> action) {

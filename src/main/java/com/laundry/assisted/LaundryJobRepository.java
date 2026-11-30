@@ -19,6 +19,13 @@ public interface LaundryJobRepository extends JpaRepository<LaundryJob, UUID> {
     @Query("select j from LaundryJob j where j.orderId = :orderId")
     Optional<LaundryJob> lock(UUID orderId);
 
+    /** Như {@link #lock} nhưng thiếu dòng laundry_jobs (dữ liệu bị xóa tay...) thì báo lỗi nghiệp vụ, không ném 500. */
+    default LaundryJob locked(UUID orderId) {
+        return lock(orderId).orElseThrow(() -> new com.laundry.common.error.BusinessException(
+                com.laundry.common.error.ErrorCode.ORDER_STATE,
+                "Đơn giặt hộ thiếu dữ liệu xử lý (không có dòng laundry_jobs): kiểm tra lại dữ liệu trong cơ sở dữ liệu"));
+    }
+
     Page<LaundryJob> findByStageInOrderByCreatedAtDesc(Collection<LaundryJob.Stage> stages, Pageable pageable);
 
     Page<LaundryJob> findAllByOrderByCreatedAtDesc(Pageable pageable);

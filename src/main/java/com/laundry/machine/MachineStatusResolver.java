@@ -56,6 +56,13 @@ public class MachineStatusResolver {
             String status = rs.getString(2);
             legs.merge(id, status, (a, b) -> rank(a) >= rank(b) ? a : b);
         });
+        // Giặt hộ: nhân viên chạy máy (AUTHORIZED = chờ bấm START).
+        jdbc.query("""
+                select machine_id, case status when 'AUTHORIZED' then 'ACTIVATED' else status end from laundry_machine_runs
+                where machine_id in (:ids) and status in ('AUTHORIZED', 'RUNNING')
+                """, p, rs -> {
+            legs.merge(rs.getObject(1, UUID.class), rs.getString(2), (a, b) -> rank(a) >= rank(b) ? a : b);
+        });
 
         Map<UUID, Object[]> reservations = new HashMap<>();
         jdbc.query("""

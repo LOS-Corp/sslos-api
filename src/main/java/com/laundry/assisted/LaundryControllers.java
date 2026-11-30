@@ -177,6 +177,7 @@ public final class LaundryControllers {
     @Tag(name = "Nhân viên · Giặt hộ")
     public static class StaffLaundryController {
         private final LaundryService laundry;
+        private final LaundryMachineService machineRuns;
         private final LockerAssignmentRepository assignments;
         private final LaundryJobRepository jobs;
         private final LaundryViews laundryViews;
@@ -320,6 +321,40 @@ public final class LaundryControllers {
         @Operation(summary = "Cập nhật bước: WASHING (đang giặt), DRYING (đang sấy), FOLDING (đang gấp)")
         public JobView progress(@PathVariable UUID orderId, @Valid @RequestBody ProgressBody body) {
             laundry.progress(orderId, body.step());
+            return job(orderId);
+        }
+
+        public record MachineRunBody(@NotNull LaundryJob.Step step, @NotNull UUID machineId) {
+        }
+
+        @GetMapping("/api/staff/laundry-jobs/{orderId}/machines")
+        @Operation(summary = "Máy chọn được cho bước giặt (máy giặt) / sấy (máy sấy) của đơn, kèm lý do máy không dùng được")
+        public List<LaundryMachineService.MachineOption> machines(@PathVariable UUID orderId,
+                                                                  @RequestParam LaundryJob.Step step) {
+            find(orderId);
+            return machineRuns.options(orderId, step);
+        }
+
+        @PostMapping("/api/staff/laundry-jobs/{orderId}/machine-runs")
+        @Operation(summary = "Chạy máy thật cho bước giặt / sấy: giữ máy và mở quyền chạy 10 phút; nhân viên bỏ đồ vào rồi "
+                + "bấm START trên máy. Đồ nhiều hơn sức chứa thì gọi nhiều lần với các máy khác nhau (mỗi máy một mẻ)")
+        public JobView startMachine(@PathVariable UUID orderId, @Valid @RequestBody MachineRunBody body) {
+            machineRuns.start(orderId, body.step(), body.machineId());
+            return job(orderId);
+        }
+
+        @PostMapping("/api/staff/laundry-jobs/{orderId}/machine-runs/{runId}/cancel")
+        @Operation(summary = "Hủy một lượt chạy máy đang mở (thu hồi quyền chạy / dừng máy), bắt buộc lý do")
+        public JobView cancelMachine(@PathVariable UUID orderId, @PathVariable UUID runId,
+                                     @Valid @RequestBody RequiredReasonBody body) {
+            machineRuns.cancel(orderId, runId, body.reason());
+            return job(orderId);
+        }
+
+        @PostMapping("/api/staff/laundry-jobs/{orderId}/machine-runs/{runId}/done")
+        @Operation(summary = "Hoàn thành một mẻ đang chạy: tắt máy (STOP) nếu máy còn kết nối và ghi nhận mẻ đã xong")
+        public JobView machineDone(@PathVariable UUID orderId, @PathVariable UUID runId) {
+            machineRuns.confirmDone(orderId, runId);
             return job(orderId);
         }
 
