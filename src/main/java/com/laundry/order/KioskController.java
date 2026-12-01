@@ -43,6 +43,7 @@ public class KioskController {
     private final OrderLegRepository legs;
     private final DryerTimePackRepository packs;
     private final OrderViews views;
+    private final MachineSwitchService switcher;
 
     public record WalkInBody(@NotNull Order.Service service, UUID washerId, UUID dryerId, @Size(max = 16) String phone) {
     }
@@ -71,6 +72,37 @@ public class KioskController {
     }
 
     public record ExtensionView(UUID extensionId, int minutes, long price, OrderViews.IntentView payment) {
+    }
+
+    public record LegSwitchBody(@NotNull UUID machineId, @NotNull MachineSwitch.Reason reason) {
+    }
+
+    /** Kết quả đổi máy ở kiosk: {@code payment} có khi phải trả phần chênh (đổi sang máy lớn hơn) qua QR. */
+    public record LegSwitchView(OrderViews.OrderView order, MachineSwitch.Status status, long priceDiff,
+                                OrderViews.IntentView payment) {
+    }
+
+    @GetMapping("/orders/{id}/legs/{legNo}/switch-options")
+    @Operation(summary = "Khách đổi máy ở kiosk: máy đổi sang được (BROKEN: cùng giá hoặc rẻ hơn; UPSIZE: lớn hơn)")
+    public List<MachineSwitchService.Option> legSwitchOptions(@PathVariable UUID id, @PathVariable int legNo,
+                                                              @RequestParam MachineSwitch.Reason reason) {
+        return switcher.options(id, legNo, reason, new MachineSwitchService.Requester(null, Actor.kiosk().id()));
+    }
+
+    @PostMapping("/orders/{id}/legs/{legNo}/switch")
+    @Operation(summary = "Khách đổi máy ở kiosk: máy hư đổi miễn phí; máy lớn hơn trả phần chênh qua QR rồi mới chuyển")
+    public LegSwitchView switchLeg(@PathVariable UUID id, @PathVariable int legNo,
+                                   @Valid @RequestBody LegSwitchBody body) {
+        MachineSwitchService.Result r = switcher.change(id, legNo, body.machineId(), body.reason(), false,
+                new MachineSwitchService.Requester(null, Actor.kiosk().id()));
+        return new LegSwitchView(views.view(r.order(), false), r.change().getStatus(), r.change().getPriceDiff(),
+                OrderViews.IntentView.of(r.intent()));
+    }
+
+    @PostMapping("/orders/{id}/legs/{legNo}/refund")
+    @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách chọn hoàn 100% giá lượt đó ở kiosk")
+    public OrderViews.OrderView refundInterruptedLeg(@PathVariable UUID id, @PathVariable int legNo) {
+        return views.view(switcher.refundInterrupted(id, legNo, new MachineSwitchService.Requester(null, Actor.kiosk().id())), false);
     }
 
     @GetMapping("/machines")

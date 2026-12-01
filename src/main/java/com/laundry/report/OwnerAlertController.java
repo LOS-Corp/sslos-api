@@ -112,13 +112,14 @@ public class OwnerAlertController {
                     "MACHINE", s.machineId(), s.suggestedStart()));
         }
 
-        // Báo lỗi của khách chưa xử lý xong.
+        // Yêu cầu của khách gửi chủ cửa hàng (hoàn tiền, giặt hộ, dịch vụ) chưa xử lý xong.
         jdbc.query("""
                 select id, category, description, created_at from issue_reports
-                where status in ('OPEN', 'IN_PROGRESS') order by created_at
+                where status in ('OPEN', 'IN_PROGRESS') and target = 'STORE' order by created_at
                 """, (RowCallbackHandler) rs -> out.add(new Alert("CUSTOMER_ISSUE",
-                "MACHINE_ERROR".equals(rs.getString(2)) ? Severity.HIGH : Severity.MEDIUM,
-                "Khách báo lỗi (" + rs.getString(2) + ")", truncate(rs.getString(3)), "ISSUE",
+                "REFUND".equals(rs.getString(2)) ? Severity.HIGH : Severity.MEDIUM,
+                "REFUND".equals(rs.getString(2)) ? "Khách yêu cầu hoàn tiền" : "Yêu cầu của khách (" + rs.getString(2) + ")",
+                truncate(rs.getString(3)), "ISSUE",
                 rs.getObject(1, UUID.class), ts(rs.getTimestamp(4)))));
 
         // Tủ locker mất kết nối / ngăn ngừng dùng.

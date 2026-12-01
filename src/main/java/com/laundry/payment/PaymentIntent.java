@@ -22,7 +22,7 @@ import java.util.UUID;
 @Setter
 public class PaymentIntent extends AssignedIdEntity<UUID> {
 
-    public enum Purpose { DEPOSIT, FULL, BALANCE, DRYER_EXTENSION, LAUNDRY_MINIMUM, LAUNDRY_BALANCE, STORAGE_FEE }
+    public enum Purpose { DEPOSIT, FULL, BALANCE, DRYER_EXTENSION, LAUNDRY_MINIMUM, LAUNDRY_BALANCE, STORAGE_FEE, MACHINE_UPGRADE }
 
     public enum Status { PENDING, PAID, EXPIRED, CANCELLED, FAILED }
 

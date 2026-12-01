@@ -14,6 +14,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Hai cách xác thực:
@@ -44,10 +45,13 @@ public class AuthFilter extends OncePerRequestFilter {
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(user, null, authorities));
             });
-        } else if (kioskKey != null && !kioskKey.isBlank()) {
-            kioskAuth.authenticate(kioskKey.trim()).ifPresent(kiosk -> SecurityContextHolder.getContext()
-                    .setAuthentication(new UsernamePasswordAuthenticationToken(kiosk, null,
-                            List.of(new SimpleGrantedAuthority("ROLE_KIOSK")))));
+        } else {
+            boolean hasKey = kioskKey != null && !kioskKey.isBlank();
+            // Có khóa thì dùng khóa; không khóa (hoặc khóa cũ) mà đang tắt chế độ bắt buộc khóa: kiosk dùng chung.
+            Optional<Actor.Kiosk> kiosk = hasKey ? kioskAuth.authenticate(kioskKey.trim()) : Optional.empty();
+            if (kiosk.isEmpty() && request.getRequestURI().startsWith("/api/kiosk/")) kiosk = kioskAuth.openKiosk();
+            kiosk.ifPresent(k -> SecurityContextHolder.getContext().setAuthentication(
+                    new UsernamePasswordAuthenticationToken(k, null, List.of(new SimpleGrantedAuthority("ROLE_KIOSK")))));
         }
         chain.doFilter(request, response);
     }

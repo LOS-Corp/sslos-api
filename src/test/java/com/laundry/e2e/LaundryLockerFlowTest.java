@@ -88,8 +88,7 @@ class LaundryLockerFlowTest {
                 Map.of("lockerId", lockerId, "reason", "E2E gắn bo tủ"));
         await(() -> "BOUND".equals(board.linkState), "locker BOUND");
 
-        kioskKey = api.post("/api/admin/kiosks", Api.bearer(owner), Map.of("code", "LK" + run, "name", "Kiosk tủ E2E"))
-                .path("apiKey").asString();
+        kioskKey = api.createPairedKiosk(owner, "LK" + run, "Kiosk tủ E2E");
         String cEmail = "lkhach" + run + "@e2e.local";
         api.post("/api/auth/register", null, Map.of("fullName", "Khach Locker E2E", "email", cEmail,
                 "phone", "+846" + String.format("%08d", Long.parseLong(run)), "password", "Khach1234"));

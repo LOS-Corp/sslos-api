@@ -39,14 +39,15 @@ public class AdminKioskController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Tạo kiosk; khóa X-Kiosk-Key chỉ trả một lần, cài vào kiosk ngay")
-    public KioskAuthService.KioskWithKey create(@Valid @RequestBody CreateKiosk body) {
+    @Operation(summary = "Tạo kiosk (chưa có khóa); ghép bằng mã 6 số hiện trên màn hình kiosk để kiosk nhận khóa")
+    public KioskAuthService.KioskView create(@Valid @RequestBody CreateKiosk body) {
         return service.create(body.code().trim(), body.name().trim());
     }
 
-    @PostMapping("/{id}/rotate-key")
-    public KioskAuthService.KioskWithKey rotate(@PathVariable UUID id, @Valid @RequestBody ReasonBody body) {
-        return service.rotateKey(id, body.reason());
+    @PostMapping("/{id}/revoke-key")
+    @Operation(summary = "Thu hồi khóa kiosk: máy kiosk bị từ chối ngay và về màn ghép; sau đó mới ghép lại được")
+    public KioskAuthService.KioskView revoke(@PathVariable UUID id, @Valid @RequestBody ReasonBody body) {
+        return service.revokeKey(id, body.reason());
     }
 
     @PostMapping("/{id}/disable")

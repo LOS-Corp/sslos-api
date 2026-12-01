@@ -73,8 +73,7 @@ class LiveFlowTest {
         dryerBoard = board("DRYER", dryer, "D" + run);
         washer2Board = board("WASHER", washer2, "X" + run);
 
-        kioskKey = api.post("/api/admin/kiosks", Api.bearer(owner), Map.of("code", "K" + run, "name", "Kiosk E2E"))
-                .path("apiKey").asString();
+        kioskKey = api.createPairedKiosk(owner, "K" + run, "Kiosk E2E");
         String cEmail = "khach" + run + "@e2e.local";
         api.post("/api/auth/register", null, Map.of("fullName", "Khach E2E", "email", cEmail,
                 "phone", "+848" + String.format("%08d", Long.parseLong(run)), "password", "Khach1234"));
@@ -241,6 +240,58 @@ class LiveFlowTest {
         }
     }
 
+    /**
+     * Ghép kiosk bằng mã 6 số: kiosk xin mã, Quản trị viên duyệt, kiosk nhận khóa đúng một lần và dùng được ngay. Kiosk đang
+     * có khóa không ghép lại được; thu hồi khóa thì máy kiosk bị từ chối và ghép lại được.
+     */
+    @Test
+    @Order(6)
+    void kioskPairsWithShortCode() throws Exception {
+        JsonNode created = api.post("/api/admin/kiosks", Api.bearer(owner), Map.of("code", "P" + run, "name", "Kiosk ghép E2E"));
+        String kioskId = created.path("id").asString();
+        assertThat(created.path("paired").asBoolean()).isFalse();
+
+        JsonNode started = api.send("POST", "/api/public/kiosk-pairings", null, Map.of(), 201);
+        String pairingId = started.path("pairingId").asString();
+        String code = started.path("code").asString();
+        String pollToken = started.path("pollToken").asString();
+        assertThat(code).matches("[0-9]{6}");
+
+        Map<String, String> poll = Map.of("pollToken", pollToken);
+        assertThat(api.post("/api/public/kiosk-pairings/" + pairingId + "/status", null, poll).path("status").asString())
+                .isEqualTo("PENDING");
+        // Sai poll token: không lộ gì.
+        api.send("POST", "/api/public/kiosk-pairings/" + pairingId + "/status", null, Map.of("pollToken", "sai"), 404);
+        // Sai mã: không cấp khóa.
+        String wrong = code.equals("000000") ? "000001" : "000000";
+        api.send("POST", "/api/admin/kiosks/" + kioskId + "/pair", Api.bearer(owner), Map.of("code", wrong, "reason", "E2E ghép"), 404);
+
+        api.post("/api/admin/kiosks/" + kioskId + "/pair", Api.bearer(owner), Map.of("code", code, "reason", "E2E ghép"));
+        JsonNode approved = api.post("/api/public/kiosk-pairings/" + pairingId + "/status", null, poll);
+        assertThat(approved.path("status").asString()).isEqualTo("APPROVED");
+        assertThat(approved.path("kioskCode").asString()).isEqualTo("P" + run);
+        String newKey = approved.path("apiKey").asString();
+        assertThat(newKey).startsWith("kio_");
+
+        api.get("/api/kiosk/machines?service=WASH", Map.of("X-Kiosk-Key", newKey));
+        // Khóa chỉ trả một lần; mã đã dùng không duyệt lại được.
+        JsonNode again = api.post("/api/public/kiosk-pairings/" + pairingId + "/status", null, poll);
+        assertThat(again.path("status").asString()).isEqualTo("CLAIMED");
+        assertThat(again.path("apiKey").isNull() || again.path("apiKey").isMissingNode()).isTrue();
+        api.send("POST", "/api/admin/kiosks/" + kioskId + "/pair", Api.bearer(owner), Map.of("code", code, "reason", "E2E ghép"), 404);
+
+        // Kiosk đang có khóa: mã mới cũng không ghép được (không ai lấy mất kiosk đang chạy).
+        JsonNode second = api.send("POST", "/api/public/kiosk-pairings", null, Map.of(), 201);
+        api.send("POST", "/api/admin/kiosks/" + kioskId + "/pair", Api.bearer(owner),
+                Map.of("code", second.path("code").asString(), "reason", "E2E ghép"), 409);
+        // Thu hồi: máy kiosk bị từ chối (khi bắt buộc khóa), rồi ghép lại được bằng mã mới.
+        api.post("/api/admin/kiosks/" + kioskId + "/revoke-key", Api.bearer(owner), Map.of("reason", "E2E thu hồi"));
+        if (api.get("/api/public/kiosk-config", null).path("keyRequired").asBoolean()) {
+            api.send("GET", "/api/kiosk/machines?service=WASH", Map.of("X-Kiosk-Key", newKey), null, 401);
+        }
+        api.post("/api/admin/kiosks/" + kioskId + "/pair", Api.bearer(owner), Map.of("code", second.path("code").asString(), "reason", "E2E ghép lại"));
+    }
+
     // ---- helpers ----
 
     /** {@code hour}:00 giờ cửa hàng gần nhất mà cách bây giờ ít nhất {@code minHoursAhead} giờ. */
@@ -252,8 +303,12 @@ class LiveFlowTest {
     }
 
     static String machine(String code, String type, long price) throws Exception {
+        return machine(code, type, price, 10);
+    }
+
+    static String machine(String code, String type, long price, int capacityKg) throws Exception {
         String id = api.post("/api/owner/machines", Api.bearer(owner), Map.of("code", code, "type", type,
-                "capacityKg", 10, "cycleMinutes", 30, "displayOrder", 1)).path("id").asString();
+                "capacityKg", capacityKg, "cycleMinutes", 30, "displayOrder", 1)).path("id").asString();
         api.put("/api/owner/machines/" + id + "/price", Api.bearer(owner), Map.of("priceVnd", price, "reason", "E2E giá"));
         return id;
     }
@@ -284,6 +339,48 @@ class LiveFlowTest {
         assertThat(active.path("deploymentStatus").asString()).isEqualTo("ACTIVE");
         assertThat(active.path("deviceId").asString()).isEqualTo(b.deviceId);
         return b;
+    }
+
+    /**
+     * Khách tự đổi máy ở kiosk: máy hư đổi miễn phí sang máy cùng giá (không được lên máy đắt hơn) và tạo ticket cho máy
+     * cũ; muốn máy lớn hơn thì trả phần chênh qua QR, tiền về mới chuyển.
+     */
+    @Test
+    @Order(7)
+    void customerSwitchesMachineAtKiosk() throws Exception {
+        String same = machine("S" + run, "WASHER", 30000);
+        String big = machine("B" + run, "WASHER", 45000, 15);
+        board("WASHER", same, "S" + run);
+        board("WASHER", big, "B" + run);
+
+        JsonNode w = api.post("/api/kiosk/walk-in", kiosk(), Map.of("service", "WASH", "washerId", washer2));
+        String id = w.path("order").path("id").asString();
+        api.post("/api/dev/payments/" + w.path("payment").path("id").asString() + "/simulate", null, Map.of());
+        await(() -> "IN_PROGRESS".equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("status").asString()), "walk-in paid");
+
+        JsonNode broken = api.get("/api/kiosk/orders/" + id + "/legs/1/switch-options?reason=BROKEN", kiosk());
+        assertThat(broken.toString()).contains("S" + run).doesNotContain("B" + run);
+        JsonNode moved = api.post("/api/kiosk/orders/" + id + "/legs/1/switch", kiosk(), Map.of("machineId", same, "reason", "BROKEN"));
+        assertThat(moved.path("status").asString()).isEqualTo("APPLIED");
+        assertThat(moved.path("order").path("legs").get(0).path("machineCode").asString()).isEqualTo("S" + run);
+        // Máy hư: không được đổi lên máy đắt hơn.
+        api.send("POST", "/api/kiosk/orders/" + id + "/legs/1/switch", kiosk(), Map.of("machineId", big, "reason", "BROKEN"), 409);
+        // Máy hư là vấn đề kỹ thuật: ticket tới Quản trị viên.
+        JsonNode issues = api.get("/api/admin/tickets", Api.bearer(owner));
+        assertThat(issues.toString()).contains("X" + run).contains("Khách tại kiosk");
+
+        JsonNode upsize = api.get("/api/kiosk/orders/" + id + "/legs/1/switch-options?reason=UPSIZE", kiosk());
+        assertThat(upsize.get(0).path("code").asString()).isEqualTo("B" + run);
+        assertThat(upsize.get(0).path("priceDiff").asLong()).isEqualTo(15000);
+        JsonNode pending = api.post("/api/kiosk/orders/" + id + "/legs/1/switch", kiosk(), Map.of("machineId", big, "reason", "UPSIZE"));
+        assertThat(pending.path("status").asString()).isEqualTo("PENDING_PAYMENT");
+        assertThat(pending.path("payment").path("amount").asLong()).isEqualTo(15000);
+        assertThat(pending.path("order").path("legs").get(0).path("machineCode").asString()).isEqualTo("S" + run);
+        api.post("/api/dev/payments/" + pending.path("payment").path("id").asString() + "/simulate", null, Map.of());
+        await(() -> ("B" + run).equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("legs").get(0).path("machineCode").asString()),
+                "upsized after payment");
+        assertThat(api.get("/api/kiosk/orders/" + id, kiosk()).path("totalAmount").asLong()).isEqualTo(45000);
+        api.post("/api/kiosk/orders/" + id + "/cancel", kiosk(), null);
     }
 
     static Map<String, String> kiosk() {

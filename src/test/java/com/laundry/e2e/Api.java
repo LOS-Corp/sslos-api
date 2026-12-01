@@ -77,6 +77,16 @@ final class Api {
         return r.statusCode() == 200 ? r.body() : null;
     }
 
+    /** Tạo kiosk rồi ghép bằng mã 6 số như kiosk thật; trả khóa kiosk nhận được. */
+    String createPairedKiosk(String adminToken, String code, String name) throws Exception {
+        String kioskId = post("/api/admin/kiosks", bearer(adminToken), Map.of("code", code, "name", name)).path("id").asString();
+        JsonNode started = send("POST", "/api/public/kiosk-pairings", null, Map.of(), 201);
+        post("/api/admin/kiosks/" + kioskId + "/pair", bearer(adminToken),
+                Map.of("code", started.path("code").asString(), "reason", "E2E ghép kiosk"));
+        return post("/api/public/kiosk-pairings/" + started.path("pairingId").asString() + "/status", null,
+                Map.of("pollToken", started.path("pollToken").asString())).path("apiKey").asString();
+    }
+
     static Map<String, String> bearer(String token) {
         return Map.of("Authorization", "Bearer " + token);
     }

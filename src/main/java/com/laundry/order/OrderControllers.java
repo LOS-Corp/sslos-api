@@ -72,6 +72,7 @@ public final class OrderControllers {
         private final AvailabilityService availability;
         private final OrderLegRepository legs;
         private final DryerExtensionService extensions;
+        private final MachineSwitchService switcher;
         private final OrderRepository orders;
         private final OrderViews views;
 
@@ -91,6 +92,14 @@ public final class OrderControllers {
         }
 
         public record ExtensionView(UUID extensionId, int minutes, long price, OrderViews.IntentView payment) {
+        }
+
+        public record SwitchBody(@NotNull UUID machineId, @NotNull MachineSwitch.Reason reason, boolean useWallet) {
+        }
+
+        /** Kết quả đổi máy: {@code payment} có khi phải trả phần chênh (đổi sang máy lớn hơn). */
+        public record SwitchView(OrderViews.OrderView order, MachineSwitch.Status status, long priceDiff,
+                                 OrderViews.IntentView payment) {
         }
 
         @PostMapping("/api/orders")
@@ -160,6 +169,28 @@ public final class OrderControllers {
                     body.packId(), body.useWallet(), Actor.userId());
             return new ExtensionView(p.extension().getId(), p.extension().getMinutes(), p.extension().getPriceAmount(),
                     OrderViews.IntentView.of(p.intent()));
+        }
+
+        @GetMapping("/api/orders/{id}/legs/{legNo}/switch-options")
+        @Operation(summary = "Máy đổi sang được cho lượt chưa chạy: BROKEN (máy hư, cùng giá hoặc rẻ hơn) / UPSIZE (máy lớn hơn)")
+        public List<MachineSwitchService.Option> switchOptions(@PathVariable UUID id, @PathVariable int legNo,
+                                                               @RequestParam MachineSwitch.Reason reason) {
+            return switcher.options(id, legNo, reason, new MachineSwitchService.Requester(Actor.userId(), null));
+        }
+
+        @PostMapping("/api/orders/{id}/legs/{legNo}/switch")
+        @Operation(summary = "Khách tự đổi máy: máy hư đổi miễn phí; máy lớn hơn trả phần chênh rồi mới chuyển")
+        public SwitchView switchMachine(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody SwitchBody body) {
+            MachineSwitchService.Result r = switcher.change(id, legNo, body.machineId(), body.reason(), body.useWallet(),
+                    new MachineSwitchService.Requester(Actor.userId(), null));
+            return new SwitchView(views.view(r.order(), true), r.change().getStatus(), r.change().getPriceDiff(),
+                    OrderViews.IntentView.of(r.intent()));
+        }
+
+        @PostMapping("/api/orders/{id}/legs/{legNo}/refund")
+        @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách chọn hoàn 100% giá lượt đó (thay vì chạy lại)")
+        public OrderViews.OrderView refundInterrupted(@PathVariable UUID id, @PathVariable int legNo) {
+            return views.view(switcher.refundInterrupted(id, legNo, new MachineSwitchService.Requester(Actor.userId(), null)), true);
         }
 
         @GetMapping("/api/orders/{id}/history")

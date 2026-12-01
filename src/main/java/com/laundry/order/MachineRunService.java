@@ -255,6 +255,9 @@ public class MachineRunService {
         leg.setStatus(OrderLeg.Status.INTERRUPTED);
         leg.setInterruptionReason("Máy báo lỗi: " + error);
         leg.setFinishedAt(clock.instant());
+        // Máy đã dừng: nhả khoảng giữ máy ngay, không giữ tới hết giờ dự kiến. Chạy lại (khách / nhân viên) đặt khoảng
+        // mới trên máy khác; máy này sửa xong (self-test đạt, đưa vào hoạt động lại) là nhận khách được ngay.
+        support.release(leg);
         Machine m = machines.lock(leg.getMachineId()).orElseThrow();
         if (m.getAdminStatus() == Machine.AdminStatus.ACTIVE) {
             m.setAdminStatus(Machine.AdminStatus.ERROR);
