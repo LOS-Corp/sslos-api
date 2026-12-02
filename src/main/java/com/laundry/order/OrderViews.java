@@ -29,12 +29,16 @@ public class OrderViews {
     private final RefundService refunds;
     private final OrderEventLog events;
     private final QrCodes qr;
+    private final BookingSupport support;
+    private final FoundItemService foundItems;
     private final com.laundry.assisted.LaundryViews laundryViews;
 
     public record LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, long priceAmount,
                           int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt,
                           Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt,
-                          Instant finishedAt, int extraMinutes, String interruptionReason) {
+                          Instant finishedAt, int extraMinutes, String interruptionReason,
+                          /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
+                          Instant unloadDeadlineAt) {
     }
 
     public record IntentView(UUID id, PaymentIntent.Purpose purpose, long amount, long walletAmount, long gatewayAmount,
@@ -67,15 +71,33 @@ public class OrderViews {
                             Order.CancellationKind cancellationKind, String cancelReason, Instant createdAt,
                             Instant completedAt, Instant cancelledAt, List<LegView> legs, IntentView pendingPayment,
                             List<ReceiptView> receipts, List<RefundView> refunds,
-                            com.laundry.assisted.LaundryViews.LaundryView laundry) {
+                            com.laundry.assisted.LaundryViews.LaundryView laundry,
+                            /** Mã trang theo dõi đơn trên điện thoại (cùng điều kiện với qrToken). */
+                            String trackToken,
+                            /** Đồ khách để quên trong máy, nhân viên đang giữ hoặc đã trả (không gồm đồ đã thanh lý). */
+                            List<FoundItemService.CustomerView> foundItems) {
     }
 
     /** {@code withQr}: chỉ chủ đơn (app) và kiosk vừa bán (biên nhận) mới thấy mã QR. */
     @Transactional(readOnly = true)
     public OrderView view(Order o, boolean withQr) {
+        return view(o, withQr, withQr);
+    }
+
+    /**
+     * Cho kiosk: không có mã check-in nhưng có mã trang theo dõi (khách quét để theo dõi trên điện thoại; mã này chỉ xem và
+     * báo "đã lấy đồ", không mở được máy).
+     */
+    @Transactional(readOnly = true)
+    public OrderView kiosk(Order o) {
+        return view(o, false, true);
+    }
+
+    private OrderView view(Order o, boolean withQr, boolean withTrack) {
         List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
         Map<UUID, String> codes = machines.findAllById(ls.stream().map(OrderLeg::getMachineId).toList()).stream()
                 .collect(Collectors.toMap(Machine::getId, Machine::getCode));
+        int unloadMinutes = support.policy(o).unloadMinutes();
         PaymentIntent pending = payments.intentsOf(o.getId()).stream()
                 .filter(i -> i.getStatus() == PaymentIntent.Status.PENDING).reduce((a, b) -> b).orElse(null);
         return new OrderView(o.getId(), o.getCode(), withQr ? qr.orderToken(o.getId()) : null, o.getChannel(),
@@ -87,12 +109,19 @@ public class OrderViews {
                         codes.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
                         l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
                         l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
-                        l.getInterruptionReason())).toList(),
+                        l.getInterruptionReason(), unloadDeadline(l, unloadMinutes))).toList(),
                 IntentView.of(pending),
                 payments.paymentsOf(o.getId()).stream().map(p -> new ReceiptView(p.getReceiptNo(), p.getMethod(),
                         p.getAmount(), p.getStatus(), p.getRejectReason(), p.getReceivedAt())).toList(),
                 refunds.ofOrder(o.getId()).stream().map(RefundView::of).toList(),
-                o.getService() == Order.Service.LAUNDRY ? laundryViews.view(o.getId(), withQr, false) : null);
+                o.getService() == Order.Service.LAUNDRY ? laundryViews.view(o.getId(), withQr, false) : null,
+                withTrack && o.getService() != Order.Service.LAUNDRY ? qr.trackToken(o.getId()) : null,
+                o.getService() == Order.Service.LAUNDRY ? List.of() : foundItems.ofOrder(o.getId()));
+    }
+
+    static Instant unloadDeadline(OrderLeg l, int unloadMinutes) {
+        return l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD && l.getFinishedAt() != null
+                ? l.getFinishedAt().plusSeconds(unloadMinutes * 60L) : null;
     }
 
     public List<OrderEventLog.EventView> history(UUID orderId) {

@@ -52,12 +52,12 @@ public class OrderJobs {
         each("offline", offline.candidates(now), offline::reassign);
     }
 
-    /** Hết thời gian lấy đồ: chặng xong. Theo tham số của từng đơn nên lọc lại trong service. */
+    /** Hết thời gian lấy đồ: chặng xong, nhắn khách chưa bấm "Đã lấy hết đồ". Theo tham số của từng đơn nên lọc lại trong service. */
     @Scheduled(fixedDelay = 30_000, initialDelay = 25_000)
     public void unload() {
         Instant now = clock.instant();
         each("unload", legs.unloadOver(now.minus(Duration.ofMinutes(1))).stream()
-                .filter(l -> unloadDue(l, now)).map(OrderLeg::getId).toList(), runs::completeUnload);
+                .filter(l -> unloadDue(l, now)).map(OrderLeg::getId).toList(), runs::unloadTimedOut);
     }
 
     private boolean unloadDue(OrderLeg leg, Instant now) {

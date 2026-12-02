@@ -60,7 +60,7 @@ public class LockerAdminController {
         return lockers.findAll().stream().map(this::view).toList();
     }
 
-    @PostMapping({"/api/admin/lockers", "/api/owner/lockers"})
+    @PostMapping("/api/owner/lockers")
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public LockerView create(@Valid @RequestBody CreateLocker body) {
@@ -82,13 +82,13 @@ public class LockerAdminController {
 
     /**
      * Tạo các ngăn còn thiếu từ 1 tới {@code count} (khớp số cửa thật của tủ); không bao giờ xóa ngăn đã có.
-     * Chủ cửa hàng và Quản trị viên; Nhân viên chỉ xem và mở ngăn.
+     * Chỉ chủ cửa hàng (setup tủ); Nhân viên chỉ xem và mở ngăn; Quản trị viên không đụng vào tủ.
      */
-    @PostMapping({"/api/staff/lockers/{id}/compartments", "/api/admin/lockers/{id}/compartments"})
+    @PostMapping("/api/staff/lockers/{id}/compartments")
     @Transactional
     public LockerView syncCompartments(@PathVariable UUID id, @Valid @RequestBody SyncCompartments body) {
         Actor.User user = Actor.user();
-        if (!user.has(Role.OWNER) && !user.has(Role.ADMIN)) throw new BusinessException(ErrorCode.FORBIDDEN);
+        if (!user.has(Role.OWNER)) throw new BusinessException(ErrorCode.FORBIDDEN);
         Locker l = lockers.findById(id).orElseThrow(() -> BusinessException.notFound("tủ locker"));
         Set<Integer> existing = compartments.findByLockerIdOrderByCompartmentNo(id).stream()
                 .map(LockerCompartment::getCompartmentNo).collect(Collectors.toSet());

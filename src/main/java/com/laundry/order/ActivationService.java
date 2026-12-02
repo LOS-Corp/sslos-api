@@ -27,8 +27,11 @@ import java.util.UUID;
 @Slf4j
 public class ActivationService {
 
-    /** Máy giặt GA25: chương trình mặc định (vắt 2 phút, đảo 8 s nghỉ 10 s). */
-    static final int SPIN_SECONDS = 120, DRUM_RUN_SECONDS = 8, DRUM_PAUSE_SECONDS = 10;
+    /**
+     * Máy giặt GA25 khi firmware chạy theo thời gian backend gửi (FIRMWARE_PROGRAM=false): vắt 2 phút, quay 6 s nghỉ 12 s
+     * (nghỉ đủ để lồng dừng hẳn trước khi đảo chiều). Firmware wifi-6.3.0 mặc định tự chạy chương trình 3 phút của nó.
+     */
+    static final int SPIN_SECONDS = 120, DRUM_RUN_SECONDS = 6, DRUM_PAUSE_SECONDS = 12;
 
     private final DeviceCommandService commands;
     private final MachineRepository machines;

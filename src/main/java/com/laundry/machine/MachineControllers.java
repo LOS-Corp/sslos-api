@@ -57,14 +57,14 @@ public final class MachineControllers {
             return service.view(id);
         }
 
-        /** Quản trị viên và Chủ cửa hàng thêm máy giặt, máy sấy. */
-        @PostMapping({"/api/admin/machines", "/api/owner/machines"})
+        /** Chỉ Chủ cửa hàng thêm máy và sửa thông số (việc setup cửa hàng); Quản trị viên chỉ xem. */
+        @PostMapping("/api/owner/machines")
         @ResponseStatus(HttpStatus.CREATED)
         public MachineView create(@Valid @RequestBody MachineDtos.CreateMachine body) {
             return service.create(body);
         }
 
-        @PutMapping({"/api/admin/machines/{id}", "/api/owner/machines/{id}"})
+        @PutMapping("/api/owner/machines/{id}")
         public MachineView update(@PathVariable UUID id, @Valid @RequestBody MachineDtos.UpdateMachine body) {
             return service.update(id, body);
         }

@@ -90,7 +90,11 @@ public final class DeviceControllers {
         public record ReplaceBody(@NotBlank @Pattern(regexp = DeviceIds.REGEX) String replacementId, @NotBlank String reason) {
         }
 
-        /** Chủ cửa hàng xem (chỉ đọc) bo của cửa hàng: kết nối, phần mềm, máy/tủ đang gắn. Duyệt/gắn/thu hồi chỉ Admin. */
+        /**
+         * Chủ cửa hàng setup và vận hành cửa hàng: thêm máy, tủ đồ, gắn / gỡ / thay thiết bị (/api/owner/devices/{id}/...,
+         * máy thì qua MachineDeploymentController /pairing), nhận bàn giao (commission). Quản trị viên không đụng vào máy,
+         * tủ (kể cả self-test): duyệt thiết bị mới, thu hồi, quên, đặt lại Wi-Fi.
+         */
         @GetMapping({"/api/admin/devices", "/api/owner/devices"})
         public List<DeviceAdminService.DeviceView> list() {
             return service.list();
@@ -107,17 +111,21 @@ public final class DeviceControllers {
             return assets.approve(id, body.fingerprint(), body.asset());
         }
 
-        @PostMapping("/api/admin/devices/{id}/bind")
+        /** Gắn thiết bị là việc setup cửa hàng: chỉ chủ cửa hàng. Quản trị viên thay thiết bị hỏng qua /replace. */
+        @PostMapping("/api/owner/devices/{id}/bind")
+        @Operation(summary = "Chủ cửa hàng gắn thiết bị đã duyệt vào máy (đúng loại) hoặc tủ đồ")
         public DeviceAdminService.DeviceView bind(@PathVariable String id, @Valid @RequestBody BindBody body) {
             return service.bind(id, body.machineId(), body.lockerId(), body.reason());
         }
 
-        @PostMapping("/api/admin/devices/{id}/unbind")
+        /** Gỡ thiết bị khỏi máy / tủ: việc của chủ cửa hàng (Quản trị viên không đụng vào máy, tủ). */
+        @PostMapping("/api/owner/devices/{id}/unbind")
         public DeviceAdminService.DeviceView unbind(@PathVariable String id, @Valid @RequestBody ReasonBody body) {
             return service.unbind(id, body.reason());
         }
 
-        @PostMapping("/api/admin/devices/{id}/replace")
+        /** Thay thiết bị hỏng của máy / tủ bằng thiết bị dự phòng đã duyệt: việc của chủ cửa hàng. */
+        @PostMapping("/api/owner/devices/{id}/replace")
         @Operation(summary = "Thay thiết bị đang gắn bằng thiết bị dự phòng đã duyệt, cùng loại; máy/tủ giữ nguyên; từ chối khi máy có khách")
         public DeviceAdminService.DeviceView replace(@PathVariable String id, @Valid @RequestBody ReplaceBody body) {
             return service.replace(id, body.replacementId(), body.reason());
@@ -125,7 +133,7 @@ public final class DeviceControllers {
 
         @PostMapping("/api/admin/devices/{id}/revoke")
         public DeviceAdminService.DeviceView revoke(@PathVariable String id, @Valid @RequestBody ReasonBody body) {
-            return service.revoke(id, body.reason());
+            return service.revokeUnbound(id, body.reason());
         }
 
         @DeleteMapping("/api/admin/devices/{id}")

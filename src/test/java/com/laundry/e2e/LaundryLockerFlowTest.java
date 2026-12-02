@@ -73,7 +73,7 @@ class LaundryLockerFlowTest {
                 "category", "PER_KG", "unitPrice", 20000, "displayOrder", 0, "reason", "E2E giá giặt hộ"));
 
         lockerCode = "L" + run;
-        lockerId = api.post("/api/admin/lockers", Api.bearer(owner), Map.of("code", lockerCode, "name", "Tủ E2E",
+        lockerId = api.post("/api/owner/lockers", Api.bearer(owner), Map.of("code", lockerCode, "name", "Tủ E2E",
                 "compartments", 8)).path("id").asString();
         byte[] mac = new byte[6];
         new Random().nextBytes(mac);
@@ -84,7 +84,7 @@ class LaundryLockerFlowTest {
         JsonNode dev = api.get("/api/admin/devices/" + board.deviceId, Api.bearer(owner));
         api.post("/api/admin/devices/" + board.deviceId + "/approve", Api.bearer(owner),
                 Map.of("fingerprint", dev.path("keyFingerprint").asString()));
-        api.post("/api/admin/devices/" + board.deviceId + "/bind", Api.bearer(owner),
+        api.post("/api/owner/devices/" + board.deviceId + "/bind", Api.bearer(owner),
                 Map.of("lockerId", lockerId, "reason", "E2E gắn bo tủ"));
         await(() -> "BOUND".equals(board.linkState), "locker BOUND");
 

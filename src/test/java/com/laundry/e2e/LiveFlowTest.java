@@ -157,6 +157,24 @@ class LiveFlowTest {
         assertThat(order.path("paidAmount").asLong()).isEqualTo(63000);
         assertThat(order.path("totalAmount").asLong()).isEqualTo(63000);
         assertThat(order.path("receipts").size()).isEqualTo(3);
+
+        // Tự phục vụ: máy chạy xong không bị khóa chờ nhân viên. Khách lấy đồ xong bấm "Đã lấy hết đồ": lượt kết thúc
+        // ngay, máy nhường cho khách sau.
+        assertThat(machineView(washer).path("displayStatus").asString()).isEqualTo("AWAITING_UNLOAD");
+        assertThat(legNode(id, 1).hasNonNull("unloadDeadlineAt")).isTrue();
+        api.send("POST", "/api/orders/" + id + "/unloaded", Api.bearer(customer), Map.of(), 204);
+        assertThat(leg(id, 0)).isEqualTo("DONE");
+        assertThat(leg(id, 1)).isEqualTo("DONE");
+        assertThat(machineView(washer).path("displayStatus").asString()).isEqualTo("READY");
+        assertThat(api.get("/api/orders/" + id, Api.bearer(customer)).path("status").asString()).isEqualTo("COMPLETED");
+        api.send("POST", "/api/orders/" + id + "/unloaded", Api.bearer(customer), Map.of(), 409);
+    }
+
+    static JsonNode machineView(String machineId) throws Exception {
+        for (JsonNode m : api.get("/api/public/machines", null)) {
+            if (m.path("id").asString().equals(machineId)) return m;
+        }
+        throw new AssertionError("không thấy máy " + machineId);
     }
 
     /** Đặt ngay tại kiosk, máy rảnh ngay: trả 100% thì máy được kích hoạt luôn; hủy trước khi chạy hoàn 100%. */
@@ -324,7 +342,7 @@ class LiveFlowTest {
         JsonNode dev = api.get("/api/admin/devices/" + b.deviceId, Api.bearer(owner));
         api.post("/api/admin/devices/" + b.deviceId + "/approve", Api.bearer(owner),
                 Map.of("fingerprint", dev.path("keyFingerprint").asString()));
-        api.post("/api/admin/devices/" + b.deviceId + "/bind", Api.bearer(owner),
+        api.post("/api/owner/devices/" + b.deviceId + "/bind", Api.bearer(owner),
                 Map.of("machineId", machineId, "reason", "E2E gắn bo"));
         await(() -> "BOUND".equals(b.linkState), b.deviceId + " BOUND");
         // Lắp đặt: gắn bo -> bấm self-test (bo giả đạt ngay) -> đưa vào hoạt động; chưa ACTIVE thì máy không bán.
@@ -381,6 +399,111 @@ class LiveFlowTest {
                 "upsized after payment");
         assertThat(api.get("/api/kiosk/orders/" + id, kiosk()).path("totalAmount").asLong()).isEqualTo(45000);
         api.post("/api/kiosk/orders/" + id + "/cancel", kiosk(), null);
+    }
+
+    /**
+     * Đồ bỏ quên, như tiệm tự phục vụ có nhân viên trực: máy chạy xong không khóa. Khách vãng lai theo dõi đơn trên điện
+     * thoại bằng mã trên kiosk (không lộ thanh toán). Khách không lấy đồ, khách sau gọi nhân viên: nhân viên lấy đồ ra, chọn
+     * đơn dùng máy gần nhất, ghi nhận; lượt lấy đồ kết thúc ngay (máy nhường khách sau), khách thấy đồ đang được giữ và hạn
+     * nhận. Chưa tới hạn thì không thanh lý được; khách tới nhận thì nhân viên trả.
+     */
+    @Test
+    @Order(8)
+    void staffStoresLeftItemsAndReturnsThem() throws Exception {
+        JsonNode option = kioskOption(washer2);
+        assertThat(option.path("availableNow").asBoolean()).isTrue();
+
+        JsonNode w = api.post("/api/kiosk/walk-in", kiosk(), Map.of("service", "WASH", "washerId", washer2,
+                "phone", "0912345678"));
+        String id = w.path("order").path("id").asString();
+        String code = w.path("order").path("code").asString();
+        String track = w.path("order").path("trackToken").asString();
+        assertThat(track).startsWith("T");
+        String auth = washer2Board.authorizationId;
+        api.post("/api/dev/payments/" + w.path("payment").path("id").asString() + "/simulate", null, Map.of());
+        await(() -> !java.util.Objects.equals(washer2Board.authorizationId, auth), "walk-in activated");
+
+        JsonNode tracked = api.get("/api/public/track/" + id + "/" + track, null);
+        assertThat(tracked.path("legs").get(0).path("status").asString()).isEqualTo("ACTIVATED");
+        assertThat(tracked.has("paidAmount")).isFalse();
+        api.send("GET", "/api/public/track/" + id + "/" + w.path("order").path("qrToken").asString(), null, null, 404);
+
+        washer2Board.pressStart();
+        await(() -> kioskLeg(id).equals("RUNNING"), "walk-in RUNNING");
+        washer2Board.complete();
+        await(() -> kioskLeg(id).equals("AWAITING_UNLOAD"), "walk-in finished");
+        assertThat(machineView(washer2).path("displayStatus").asString()).isEqualTo("AWAITING_UNLOAD");
+
+        // Nhân viên lấy đồ ra: đơn vừa dùng máy được gợi ý đầu tiên.
+        JsonNode candidates = api.get("/api/staff/found-items/candidates?machineId=" + washer2, Api.bearer(owner));
+        assertThat(candidates.get(0).path("orderId").asString()).isEqualTo(id);
+        assertThat(candidates.get(0).path("phoneLast4").asString()).isEqualTo("5678");
+        JsonNode item = api.post("/api/staff/found-items", Api.bearer(owner), Map.of("machineId", washer2,
+                "orderId", id, "items", List.of(Map.of("category", "TOWEL", "quantity", 2),
+                        Map.of("category", "CLOTHES", "quantity", 1), Map.of("category", "PERSONAL", "quantity", 1)),
+                "note", "áo khoác xanh, ví đen", "storageLocation", "Kệ A"));
+        assertThat(item.path("description").asString())
+                .isEqualTo("Quần áo (1), Khăn (2), Vật dụng cá nhân (1) — áo khoác xanh, ví đen");
+        assertThat(item.path("valuables").asBoolean()).isTrue();
+        String itemId = item.path("id").asString();
+        assertThat(item.path("status").asString()).isEqualTo("STORED");
+        assertThat(item.path("orderCode").asString()).isEqualTo(code);
+        assertThat(item.path("disposeDue").asBoolean()).isFalse();
+
+        // Lượt lấy đồ kết thúc ngay, máy nhường khách sau; khách thấy đồ đang được giữ (không lộ chỗ cất).
+        assertThat(kioskLeg(id)).isEqualTo("DONE");
+        assertThat(machineView(washer2).path("displayStatus").asString()).isEqualTo("READY");
+        JsonNode found = api.get("/api/public/track/" + id + "/" + track, null).path("foundItems");
+        assertThat(found.size()).isEqualTo(1);
+        assertThat(found.get(0).path("status").asString()).isEqualTo("STORED");
+        assertThat(found.get(0).has("storageLocation")).isFalse();
+        assertThat(api.get("/api/kiosk/orders/" + id, kiosk()).path("foundItems").size()).isEqualTo(1);
+        assertThat(api.get("/api/staff/found-items", Api.bearer(owner)).toString()).contains(itemId);
+        // Đơn đã xong: quét vé tại kiosk thấy đồ đang giữ (chỉ để xem, không mở máy).
+        String ticket = w.path("order").path("qrToken").asString();
+        assertThat(api.get("/api/kiosk/orders/" + id, kiosk()).path("status").asString()).isEqualTo("COMPLETED");
+        JsonNode scanned = api.post("/api/kiosk/scan", kiosk(), Map.of("qrToken", ticket));
+        assertThat(scanned.path("outcome").asString()).isEqualTo("FOUND_ITEMS");
+        assertThat(scanned.path("order").path("foundItems").get(0).path("description").asString()).startsWith("Quần áo (1)");
+        assertThat(scanned.path("order").path("foundItems").get(0).has("feePerDay")).isFalse();
+
+        // Ghi nhận sai máy: đơn không dùng máy đó.
+        api.send("POST", "/api/staff/found-items", Api.bearer(owner), Map.of("machineId", dryer, "orderId", id,
+                "note", "Khăn"), 400);
+        // Không chọn loại đồ và không ghi chú.
+        api.send("POST", "/api/staff/found-items", Api.bearer(owner), Map.of("machineId", washer2, "items", List.of()), 400);
+        // Chưa tới hạn thanh lý.
+        api.send("POST", "/api/staff/found-items/" + itemId + "/dispose", Api.bearer(owner),
+                Map.of("method", "DONATED"), 409);
+
+        JsonNode returned = api.post("/api/staff/found-items/" + itemId + "/return", Api.bearer(owner),
+                Map.of("note", "Khách đưa mã đơn"));
+        assertThat(returned.path("status").asString()).isEqualTo("RETURNED");
+        api.send("POST", "/api/staff/found-items/" + itemId + "/return", Api.bearer(owner), Map.of(), 409);
+        // Đã nhận đồ: vé của đơn đã xong lại báo hết hiệu lực như thường.
+        api.send("POST", "/api/kiosk/scan", kiosk(), Map.of("qrToken", ticket), 409);
+        assertThat(api.get("/api/staff/found-items", Api.bearer(owner)).toString()).doesNotContain(itemId);
+        assertThat(api.get("/api/public/track/" + id + "/" + track, null).path("foundItems").get(0).path("status")
+                .asString()).isEqualTo("RETURNED");
+    }
+
+    static String kioskLeg(String orderId) {
+        try {
+            return api.get("/api/kiosk/orders/" + orderId, kiosk()).path("legs").get(0).path("status").asString();
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    static JsonNode kioskOption(String machineId) throws Exception {
+        for (JsonNode o : api.get("/api/kiosk/machines?service=WASH", kiosk())) {
+            if (o.path("machineId").asString().equals(machineId)) return o;
+        }
+        throw new AssertionError("kiosk không liệt kê máy " + machineId);
+    }
+
+    static JsonNode legNode(String orderId, int index) throws Exception {
+        return api.get("/api/orders/" + orderId, Api.bearer(customer)).path("legs").get(index);
     }
 
     static Map<String, String> kiosk() {

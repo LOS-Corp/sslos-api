@@ -86,18 +86,25 @@ public class SecurityConfig {
                         .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**",
                                 "/actuator/health").permitAll()
                         .requestMatchers("/api/kiosk/**").hasRole("KIOSK")
-                        // Lắp đặt máy (MachineDeploymentController): web quản lý gọi /api/admin cho cả chủ cửa hàng.
-                        .requestMatchers("/api/admin/machines/*/provisioning", "/api/admin/machines/*/pairing",
-                                "/api/admin/machines/*/self-test", "/api/admin/machines/*/commission",
-                                "/api/admin/machines/*/maintenance", "/api/admin/machines/*/unpair")
+                        // Lắp đặt máy (MachineDeploymentController, web quản lý gọi /api/admin cho cả chủ cửa hàng).
+                        // Quản trị viên không đụng vào máy / tủ: chỉ xem trạng thái lắp đặt.
+                        .requestMatchers(HttpMethod.GET, "/api/admin/machines/*/provisioning")
                         .hasAnyRole(Role.ADMIN.name(), Role.OWNER.name())
+                        // Gắn thiết bị, self-test tại máy, đưa vào hoạt động, bảo trì, gỡ: chỉ chủ cửa hàng.
+                        .requestMatchers("/api/admin/machines/*/pairing", "/api/admin/machines/*/self-test",
+                                "/api/admin/machines/*/commission",
+                                "/api/admin/machines/*/maintenance", "/api/admin/machines/*/unpair")
+                        .hasRole(Role.OWNER.name())
                         .requestMatchers("/api/admin/**").hasRole(Role.ADMIN.name())
-                        // Máy (giá, gói sấy thêm, lịch bảo trì, profile giá): Quản trị viên làm được như chủ cửa hàng.
-                        .requestMatchers("/api/owner/machines/**").hasAnyRole(Role.OWNER.name(), Role.ADMIN.name())
+                        // Giá bán (giá riêng, gắn profile giá, gói sấy thêm) là việc kinh doanh: chỉ chủ cửa hàng
+                        // (tài liệu đăng ký: Owner đặt giá). Quản trị viên chỉ xem giá.
+                        .requestMatchers("/api/owner/machines/*/price", "/api/owner/machines/*/price-profile",
+                                "/api/owner/machines/*/time-packs", "/api/owner/machines/*/time-packs/**")
+                        .hasRole(Role.OWNER.name())
+                        // Máy, tủ đồ (thêm, thông số, bảo trì, gắn / gỡ / thay thiết bị) là của chủ cửa hàng; gửi lệnh,
+                        // đổi trạng thái máy, mở ô tủ: nhân viên và chủ cửa hàng (/api/staff). Quản trị viên chỉ xem
+                        // (GET /api/admin/machines, /api/admin/lockers) và chạy self-test.
                         .requestMatchers("/api/owner/**").hasRole(Role.OWNER.name())
-                        // Gửi lệnh / đổi trạng thái máy: thêm Quản trị viên (trang Chi tiết máy).
-                        .requestMatchers("/api/staff/machines/*/commands", "/api/staff/machines/*/status")
-                        .hasAnyRole(Role.STAFF.name(), Role.OWNER.name(), Role.ADMIN.name())
                         .requestMatchers("/api/staff/**").hasAnyRole(Role.STAFF.name(), Role.OWNER.name())
                         .requestMatchers("/api/**").hasAnyRole(Role.CUSTOMER.name(), Role.STAFF.name(),
                                 Role.OWNER.name(), Role.ADMIN.name())

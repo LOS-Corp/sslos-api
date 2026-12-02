@@ -75,6 +75,7 @@ public final class OrderControllers {
         private final MachineSwitchService switcher;
         private final OrderRepository orders;
         private final OrderViews views;
+        private final MachineRunService runs;
 
         public record CreateBody(@NotNull Order.Service service, @NotNull Instant startAt, UUID washerId, UUID dryerId) {
         }
@@ -191,6 +192,13 @@ public final class OrderControllers {
         @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách chọn hoàn 100% giá lượt đó (thay vì chạy lại)")
         public OrderViews.OrderView refundInterrupted(@PathVariable UUID id, @PathVariable int legNo) {
             return views.view(switcher.refundInterrupted(id, legNo, new MachineSwitchService.Requester(Actor.userId(), null)), true);
+        }
+
+        @PostMapping("/api/orders/{id}/unloaded")
+        @ResponseStatus(HttpStatus.NO_CONTENT)
+        @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": kết thúc phần lấy đồ sớm, máy nhường ngay cho khách sau")
+        public void unloaded(@PathVariable UUID id) {
+            runs.unloadedByCustomer(owned(id).getId());
         }
 
         @GetMapping("/api/orders/{id}/history")

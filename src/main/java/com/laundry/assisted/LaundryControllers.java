@@ -412,7 +412,7 @@ public final class LaundryControllers {
         public record OpenedView(String compartment, UUID commandId) {
         }
 
-        @PostMapping({"/api/staff/lockers/{lockerId}/compartments/{no}/open", "/api/admin/lockers/{lockerId}/compartments/{no}/open"})
+        @PostMapping("/api/staff/lockers/{lockerId}/compartments/{no}/open")
         @Operation(summary = "Mở một ngăn: COLLECT (lấy đồ khách gửi), RETURN (cất đồ vào ngăn trả đồ), INSPECT (kiểm tra, "
                 + "bắt buộc lý do). Gửi lệnh OPEN xuống tủ; đơn chỉ chuyển bước khi tủ báo đã mở rồi đóng cửa")
         public OpenedView open(@PathVariable UUID lockerId, @PathVariable int no, @Valid @RequestBody OpenBody body) {

@@ -2,6 +2,8 @@ package com.laundry.order;
 
 import com.laundry.audit.AuditService;
 import com.laundry.common.Money;
+import com.laundry.common.error.BusinessException;
+import com.laundry.common.error.ErrorCode;
 import com.laundry.device.DeviceCommand;
 import com.laundry.device.DeviceCommandService;
 import com.laundry.device.DeviceEvents;
@@ -38,6 +40,9 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Slf4j
 public class MachineRunService {
+
+    /** Nhắc "sắp hết giờ lấy đồ" trước bao nhiêu phút. */
+    static final int UNLOAD_REMIND_BEFORE_MINUTES = 3;
 
     private static final Set<String> IDLE_PHASES = Set.of("IDLE", "AVAILABLE");
 
@@ -210,6 +215,15 @@ public class MachineRunService {
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
         notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
                 "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.unloadMinutes() + " phút.", null);
+        // Khách thường ra ngoài trong lúc máy chạy: nhắc lần nữa trước khi hết giờ lấy đồ (máy giặt của đơn giặt + sấy
+        // thì đã có nhắc chuyển đồ sang máy sấy).
+        Instant unloadEnd = now.plus(Duration.ofMinutes(p.unloadMinutes()));
+        if (!washerOfCombo(o, leg) && p.unloadMinutes() > UNLOAD_REMIND_BEFORE_MINUTES) {
+            notifications.order(o, Notification.Type.UNLOAD_ENDING, "Sắp hết giờ lấy đồ",
+                    "Còn " + UNLOAD_REMIND_BEFORE_MINUTES + " phút để lấy đồ ở máy " + machineCode(leg)
+                            + ". Lấy xong, bấm \"Đã lấy hết đồ\" để nhường máy cho khách sau.",
+                    unloadEnd.minus(Duration.ofMinutes(UNLOAD_REMIND_BEFORE_MINUTES)));
+        }
         events.record(o.getId(), stoppedByCustomer ? "LEG_STOPPED_BY_CUSTOMER" : "LEG_FINISHED", o.getStatus(),
                 o.getStatus(), Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg)));
         if (o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 1) {
@@ -316,6 +330,46 @@ public class MachineRunService {
                 Refund.Reason.DRY_LEG_CANCELLED, "Quá thời gian chuyển đồ sang máy sấy");
     }
 
+    /**
+     * Khách bấm "Đã lấy hết đồ" (kiosk, app, trang theo dõi đơn): kết thúc phần lấy đồ sớm, máy dùng được ngay cho khách
+     * sau (như tiệm tự phục vụ, không chờ nhân viên kiểm tra).
+     */
+    @Transactional
+    public int unloadedByCustomer(UUID orderId) {
+        support.lockSchedule();
+        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        List<OrderLeg> unloading = legs.findByOrderIdOrderByLegNo(o.getId()).stream()
+                .filter(l -> l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD).toList();
+        if (unloading.isEmpty()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Không có máy nào đang chờ bạn lấy đồ");
+        }
+        notifications.cancelUnloadReminders(o.getId());
+        for (OrderLeg leg : unloading) {
+            events.record(o.getId(), "UNLOADED_BY_CUSTOMER", o.getStatus(), o.getStatus(),
+                    Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg)));
+            completeUnload(leg.getId());
+            support.release(leg);
+        }
+        return unloading.size();
+    }
+
+    /**
+     * Hết giờ lấy đồ mà khách chưa bấm "Đã lấy hết đồ": chặng vẫn xong (máy nhận khách sau như thường), khách được nhắn
+     * phòng trường hợp còn ở ngoài: đồ còn trong máy thì nhân viên trực lấy ra cất giữ ({@link FoundItemService}).
+     */
+    @Transactional
+    public void unloadTimedOut(UUID legId) {
+        OrderLeg leg = legs.lock(legId).orElse(null);
+        if (leg == null || leg.getStatus() != OrderLeg.Status.AWAITING_UNLOAD) return;
+        Order o = orders.lock(leg.getOrderId()).orElseThrow();
+        if (!washerOfCombo(o, leg)) {
+            notifications.order(o, Notification.Type.UNLOAD_OVERDUE, "Đã hết giờ lấy đồ",
+                    "Đã hết giờ lấy đồ ở máy " + machineCode(leg) + ". Nếu bạn đã lấy đồ, bỏ qua tin này. Nếu chưa, máy"
+                            + " có thể đã đến lượt khách sau: nhân viên sẽ lấy đồ ra cất giữ, vui lòng quay lại sớm.", null);
+        }
+        completeUnload(legId);
+    }
+
     /** Hết thời gian lấy đồ: chặng xong; mọi chặng xong thì đơn hoàn tất. */
     @Transactional
     public void completeUnload(UUID legId) {
@@ -351,6 +405,11 @@ public class MachineRunService {
     private boolean isLatestAuthorization(OrderLeg leg, UUID authorizationId) {
         return commands.find(authorizationId).map(c -> c.getCreatedAt() == null || leg.getActivatedAt() == null
                 || !c.getCreatedAt().isBefore(leg.getActivatedAt().minusSeconds(2))).orElse(false);
+    }
+
+    /** Máy giặt của đơn giặt + sấy: xong thì khách chuyển đồ sang máy sấy, không phải "lấy đồ về". */
+    private static boolean washerOfCombo(Order o, OrderLeg leg) {
+        return o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 1;
     }
 
     private boolean isComboDryer(OrderLeg leg) {

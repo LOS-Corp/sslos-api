@@ -1,0 +1,81 @@
+package com.laundry.order;
+
+import com.laundry.common.error.BusinessException;
+import com.laundry.machine.Machine;
+import com.laundry.machine.MachineRepository;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * Trang theo dõi đơn trên điện thoại, không cần tài khoản (khách vãng lai quét QR trên kiosk sau khi trả tiền). Như tiệm
+ * tự phục vụ: khách ra ngoài trong lúc máy chạy vẫn biết giờ xong, hạn lấy đồ; lấy xong bấm "Đã lấy hết đồ"; để quên đồ thì
+ * thấy nhân viên đang giữ và hạn nhận. Chỉ lộ những gì cần cho việc đó (không SĐT, không thanh toán).
+ */
+@RestController
+@RequiredArgsConstructor
+@Tag(name = "Công khai · Theo dõi đơn")
+public class TrackController {
+
+    private final OrderRepository orders;
+    private final OrderLegRepository legs;
+    private final MachineRepository machines;
+    private final BookingSupport support;
+    private final QrCodes qr;
+    private final MachineRunService runs;
+    private final FoundItemService foundItems;
+
+    public record TrackLeg(int legNo, Machine.Type machineType, String machineCode, OrderLeg.Status status,
+                           int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt,
+                           Instant finishedAt, Instant unloadDeadlineAt) {
+    }
+
+    public record TrackView(String code, Order.Service service, Order.Status status, Instant scheduledStartAt,
+                            Instant checkinDeadlineAt, List<TrackLeg> legs,
+                            List<FoundItemService.CustomerView> foundItems) {
+    }
+
+    @GetMapping("/api/public/track/{id}/{token}")
+    @Operation(summary = "Theo dõi đơn bằng mã trên kiosk: máy, giờ xong, hạn lấy đồ, đồ bỏ quên đang được giữ")
+    @Transactional(readOnly = true)
+    public TrackView get(@PathVariable UUID id, @PathVariable String token) {
+        return view(order(id, token));
+    }
+
+    @PostMapping("/api/public/track/{id}/{token}/unloaded")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": máy nhường ngay cho khách sau")
+    public void unloaded(@PathVariable UUID id, @PathVariable String token) {
+        runs.unloadedByCustomer(order(id, token).getId());
+    }
+
+    private Order order(UUID id, String token) {
+        if (!qr.validTrackToken(id, token)) throw BusinessException.notFound("đơn");
+        return orders.findById(id).orElseThrow(() -> BusinessException.notFound("đơn"));
+    }
+
+    private TrackView view(Order o) {
+        List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
+        Map<UUID, String> codes = machines.findAllById(ls.stream().map(OrderLeg::getMachineId).toList()).stream()
+                .collect(Collectors.toMap(Machine::getId, Machine::getCode));
+        int unloadMinutes = support.policy(o).unloadMinutes();
+        return new TrackView(o.getCode(), o.getService(), o.getStatus(), o.getScheduledStartAt(),
+                o.getCheckinDeadlineAt(), ls.stream().map(l -> new TrackLeg(l.getLegNo(), l.getMachineType(),
+                codes.get(l.getMachineId()), l.getStatus(), l.getCycleMinutes() + l.getExtraMinutes(),
+                l.getActivationExpiresAt(), l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(),
+                OrderViews.unloadDeadline(l, unloadMinutes))).toList(), foundItems.ofOrder(o.getId()));
+    }
+}

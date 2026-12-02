@@ -23,6 +23,19 @@ public class QrCodes {
         return "O" + Tokens.hmacSha256Hex(secret, "order|" + orderId).substring(0, 31);
     }
 
+    /**
+     * Mã của trang theo dõi đơn (khách vãng lai quét QR trên kiosk, không cần tài khoản): chỉ xem và báo "đã lấy đồ",
+     * khác mã check-in nên lộ đường dẫn cũng không dùng máy được.
+     */
+    public String trackToken(UUID orderId) {
+        return "T" + Tokens.hmacSha256Hex(secret, "track|" + orderId).substring(0, 31);
+    }
+
+    public boolean validTrackToken(UUID orderId, String token) {
+        return token != null && java.security.MessageDigest.isEqual(trackToken(orderId).getBytes(
+                java.nio.charset.StandardCharsets.UTF_8), token.trim().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     public String lockerTicketToken(UUID assignmentId) {
         return "L" + Tokens.hmacSha256Hex(secret, "locker|" + assignmentId).substring(0, 31);
     }

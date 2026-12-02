@@ -87,6 +87,12 @@ public class NotificationService {
                 Notification.Type.REMIND_AT_START, Notification.Type.GRACE_ENDING));
     }
 
+    /** Khách đã lấy đồ: bỏ nhắc "sắp hết giờ lấy đồ" chưa gửi. */
+    @Transactional
+    public void cancelUnloadReminders(UUID orderId) {
+        repository.cancelPending(orderId, List.of(Notification.Type.UNLOAD_ENDING));
+    }
+
     public void refund(Refund r) {
         if (r.getOrderId() == null && r.getRecipientUserId() == null) return;
         String where = switch (r.getDestination()) {
