@@ -65,7 +65,7 @@ public class ActivationService {
     public Result activate(Order order, OrderLeg leg, DeviceCommand.Source source, UUID kioskId, String reason,
                            int windowMinutes) {
         Instant now = clock.instant();
-        Machine m = machines.findById(leg.getMachineId()).orElseThrow();
+        Machine m = machines.findById(leg.getMachineId()).get();
         if (m.getAdminStatus() != Machine.AdminStatus.ACTIVE) {
             return new Result(false, m.getCode(), null, "Máy " + m.getCode() + " đang " + m.getAdminStatus());
         }

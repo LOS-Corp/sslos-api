@@ -11,6 +11,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,7 +25,9 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 public final class OrderControllers {
 
@@ -220,8 +223,15 @@ public final class OrderControllers {
         @GetMapping("/api/orders")
         public PageResponse<OrderViews.OrderView> mine(@RequestParam(defaultValue = "0") int page,
                                                        @RequestParam(defaultValue = "20") int size) {
-            return PageResponse.of(orders.findByCustomerIdOrderByCreatedAtDesc(Actor.userId(),
-                    PageRequest.of(page, Math.min(size, 50))), o -> views.view(o, true));
+            Page<Order> found = orders.findByCustomerIdOrderByCreatedAtDesc(Actor.userId(),
+                    PageRequest.of(page, Math.min(size, 50)));
+            Function<Order, OrderViews.OrderView> toView = new Function<Order, OrderViews.OrderView>() {
+                @Override
+                public OrderViews.OrderView apply(Order o) {
+                    return views.view(o, true);
+                }
+            };
+            return PageResponse.of(found, toView);
         }
 
         @GetMapping("/api/orders/{id}")
@@ -240,7 +250,9 @@ public final class OrderControllers {
         public OrderViews.IntentView switchGateway(@PathVariable UUID id, @PathVariable UUID intentId,
                                                    @Valid @RequestBody GatewayBody body) {
             Order o = owned(id);
-            if (!o.getId().equals(payments.intent(intentId).getOrderId())) throw BusinessException.notFound("phiếu thu");
+            if (!o.getId().equals(payments.intent(intentId).getOrderId())) {
+                throw BusinessException.notFound("phiếu thu");
+            }
             return OrderViews.IntentView.of(payments.switchGateway(intentId, body.getGateway()));
         }
 
@@ -256,10 +268,8 @@ public final class OrderControllers {
                                                                    @RequestParam Instant to) {
             Order o = owned(id);
             List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
-            UUID washer = ls.stream().filter(l -> l.getMachineType() == com.laundry.machine.Machine.Type.WASHER)
-                    .map(OrderLeg::getMachineId).findFirst().orElse(null);
-            UUID dryer = ls.stream().filter(l -> l.getMachineType() == com.laundry.machine.Machine.Type.DRYER)
-                    .map(OrderLeg::getMachineId).findFirst().orElse(null);
+            UUID washer = firstMachineOfType(ls, com.laundry.machine.Machine.Type.WASHER);
+            UUID dryer = firstMachineOfType(ls, com.laundry.machine.Machine.Type.DRYER);
             return availability.suggest(o.getService(), from, to, 4, washer, dryer, o.getId());
         }
 
@@ -313,8 +323,21 @@ public final class OrderControllers {
         }
 
         private Order owned(UUID id) {
-            return orders.findById(id).filter(o -> Actor.userId().equals(o.getCustomerId()))
-                    .orElseThrow(() -> BusinessException.notFound("đơn"));
+            Optional<Order> found = orders.findById(id);
+            if (!found.isPresent() || !Actor.userId().equals(found.get().getCustomerId())) {
+                throw BusinessException.notFound("đơn");
+            }
+            return found.get();
+        }
+
+        /** Máy của chặng đầu tiên thuộc loại type; null nếu đơn không có chặng loại đó. */
+        private static UUID firstMachineOfType(List<OrderLeg> ls, com.laundry.machine.Machine.Type type) {
+            for (OrderLeg l : ls) {
+                if (l.getMachineType() == type) {
+                    return l.getMachineId();
+                }
+            }
+            return null;
         }
     }
 }

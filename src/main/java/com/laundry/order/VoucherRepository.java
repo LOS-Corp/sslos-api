@@ -31,16 +31,14 @@ public interface VoucherRepository extends JpaRepository<Voucher, UUID> {
      * Danh sách cho nhân viên, mới nhất trước. {@code status} null = mọi trạng thái; {@code active} / {@code expired} lọc
      * thêm theo hạn (chỉ có nghĩa với ISSUED). {@code q}: một phần mã giảm giá, hoặc đúng mã đơn đã nhận / đã dùng mã.
      */
-    @Query("""
-            select v from Voucher v
-            where (:status is null or v.status = :status)
-              and (:active = false or v.expiresAt > :now)
-              and (:expired = false or v.expiresAt <= :now)
-              and (:q is null or v.code like concat('%', :q, '%')
-                   or v.sourceOrderId in (select o.id from Order o where o.code = :q)
-                   or v.usedOrderId in (select o.id from Order o where o.code = :q))
-            order by v.issuedAt desc
-            """)
+    @Query("select v from Voucher v\n"
+            + "where (:status is null or v.status = :status)\n"
+            + "  and (:active = false or v.expiresAt > :now)\n"
+            + "  and (:expired = false or v.expiresAt <= :now)\n"
+            + "  and (:q is null or v.code like concat('%', :q, '%')\n"
+            + "       or v.sourceOrderId in (select o.id from Order o where o.code = :q)\n"
+            + "       or v.usedOrderId in (select o.id from Order o where o.code = :q))\n"
+            + "order by v.issuedAt desc\n")
     Page<Voucher> search(Voucher.Status status, boolean active, boolean expired, java.time.Instant now, String q,
                          Pageable pageable);
 }

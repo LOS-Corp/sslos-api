@@ -1,6 +1,7 @@
 package com.laundry.order;
 
 import com.laundry.common.error.BusinessException;
+import com.laundry.machine.DryerTimePack;
 import com.laundry.machine.DryerTimePackRepository;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineDtos;
@@ -27,7 +28,9 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -373,13 +376,27 @@ public class KioskController {
     @Operation(summary = "Quét QR để mua thêm phút sấy: trả đơn và các gói của máy sấy đang chạy")
     public LookupView lookup(@RequestBody ScanBody body) {
         Order o = checkIn.find(body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
-        OrderLeg dryer = legs.findByOrderIdOrderByLegNo(o.getId()).stream()
-                .filter(l -> l.getMachineType() == Machine.Type.DRYER && l.getStatus() == OrderLeg.Status.RUNNING)
-                .findFirst().orElse(null);
-        List<MachineDtos.PackView> list = dryer == null ? List.of()
-                : packs.findByMachineIdAndActiveTrueOrderByMinutesAsc(dryer.getMachineId()).stream()
-                .map(p -> new MachineDtos.PackView(p.getId(), p.getMinutes(), p.getPriceVnd(), p.isActive())).toList();
-        return new LookupView(views.kiosk(o), list, dryer == null ? null : dryer.getLegNo());
+        // Máy sấy đang chạy đầu tiên của đơn (nếu có).
+        OrderLeg dryer = null;
+        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+            if (l.getMachineType() == Machine.Type.DRYER && l.getStatus() == OrderLeg.Status.RUNNING) {
+                dryer = l;
+                break;
+            }
+        }
+        List<MachineDtos.PackView> list;
+        Integer runningDryerLegNo;
+        if (dryer == null) {
+            list = List.of();
+            runningDryerLegNo = null;
+        } else {
+            list = new ArrayList<>();
+            for (DryerTimePack p : packs.findByMachineIdAndActiveTrueOrderByMinutesAsc(dryer.getMachineId())) {
+                list.add(new MachineDtos.PackView(p.getId(), p.getMinutes(), p.getPriceVnd(), p.isActive()));
+            }
+            runningDryerLegNo = dryer.getLegNo();
+        }
+        return new LookupView(views.kiosk(o), list, runningDryerLegNo);
     }
 
     @PostMapping("/orders/{id}/extensions")
@@ -391,7 +408,11 @@ public class KioskController {
     }
 
     private Order find(UUID id) {
-        return orders.findById(id).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        return found.get();
     }
 
     private ScanView view(CheckInService.Result r) {

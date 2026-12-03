@@ -47,7 +47,7 @@ public class CheckoutService {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Xác nhận đã lấy hết đồ và lồng máy đã sạch");
         }
         runs.unloadedByCustomer(orderId);
-        Order o = orders.lock(orderId).orElseThrow();
+        Order o = orders.lock(orderId).get();
         VoucherService.Reward reward = vouchers.rewardCheckout(o);
         return new Result(o, reward.getVoucher(), reward.getReason(), reward.isPrinted());
     }

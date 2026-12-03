@@ -8,6 +8,7 @@ import com.laundry.device.DeviceEvents;
 import com.laundry.machine.DryerTimePack;
 import com.laundry.machine.DryerTimePackRepository;
 import com.laundry.machine.Machine;
+import com.laundry.machine.MachineReservation;
 import com.laundry.payment.PaymentEvents;
 import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
@@ -30,6 +31,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -68,25 +70,38 @@ public class DryerExtensionService {
     @Transactional
     public Purchase purchase(UUID orderId, int legNo, UUID packId, boolean useWallet, UUID customerId) {
         support.lockSchedule();
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
-        if (customerId != null && !customerId.equals(o.getCustomerId())) throw BusinessException.notFound("đơn");
-        OrderLeg leg = legs.findByOrderIdOrderByLegNo(orderId).stream().filter(l -> l.getLegNo() == legNo).findFirst()
-                .flatMap(l -> legs.lock(l.getId())).orElseThrow(() -> BusinessException.notFound("chặng"));
+        Optional<Order> foundOrder = orders.lock(orderId);
+        if (!foundOrder.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = foundOrder.get();
+        if (customerId != null && !customerId.equals(o.getCustomerId())) {
+            throw BusinessException.notFound("đơn");
+        }
+        OrderLeg leg = lockLeg(orderId, legNo);
         if (leg.getMachineType() != Machine.Type.DRYER || leg.getStatus() != OrderLeg.Status.RUNNING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ mua thêm phút khi máy sấy đang chạy");
         }
-        DryerTimePack pack = packs.findById(packId).filter(DryerTimePack::isActive)
-                .filter(p -> p.getMachineId().equals(leg.getMachineId()))
-                .orElseThrow(() -> BusinessException.notFound("gói sấy của máy này"));
+        Optional<DryerTimePack> foundPack = packs.findById(packId);
+        boolean packUsable = foundPack.isPresent() && foundPack.get().isActive()
+                && foundPack.get().getMachineId().equals(leg.getMachineId());
+        if (!packUsable) {
+            throw BusinessException.notFound("gói sấy của máy này");
+        }
+        DryerTimePack pack = foundPack.get();
         OrderPolicy p = support.policy(o);
-        int pending = extensions.findByOrderLegIdOrderByCreatedAt(leg.getId()).stream()
-                .filter(e -> e.getStatus() == DryerExtension.Status.PENDING_PAYMENT || e.getStatus() == DryerExtension.Status.PAID)
-                .mapToInt(DryerExtension::getMinutes).sum();
+        // Tổng phút của các lần mua thêm đang chờ trả / đã trả nhưng chưa áp vào máy.
+        int pending = 0;
+        for (DryerExtension e : extensions.findByOrderLegIdOrderByCreatedAt(leg.getId())) {
+            if (e.getStatus() == DryerExtension.Status.PENDING_PAYMENT || e.getStatus() == DryerExtension.Status.PAID) {
+                pending += e.getMinutes();
+            }
+        }
         if (leg.getExtraMinutes() + pending + pack.getMinutes() > p.getDryerExtensionMaxMinutes()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                     "Mỗi lượt chỉ sấy thêm tối đa " + p.getDryerExtensionMaxMinutes() + " phút");
         }
-        var r = support.reservation(leg);
+        MachineReservation r = support.reservation(leg);
         if (!support.tryResize(leg, r.getStartsAt(), r.getEndsAt().plus(Duration.ofMinutes(pack.getMinutes())))) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy có lượt kế tiếp, không thêm được thời gian");
         }
@@ -99,20 +114,34 @@ public class DryerExtensionService {
         PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.DRYER_EXTENSION, pack.getPriceVnd(), useWallet,
                 clock.instant().plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)));
         ext.setPaymentIntentId(intent.getId());
-        if (intent.getStatus() == PaymentIntent.Status.PAID) paid(ext, o, leg);   // ví trả đủ
+        if (intent.getStatus() == PaymentIntent.Status.PAID) {
+            paid(ext, o, leg);   // ví trả đủ
+        }
         return new Purchase(ext, intent);
     }
 
     @EventListener
     public void onPaid(PaymentEvents.IntentPaid e) {
-        if (e.getPurpose() != PaymentIntent.Purpose.DRYER_EXTENSION) return;
-        extensions.findByPaymentIntentId(e.getIntentId()).filter(x -> x.getStatus() == DryerExtension.Status.PENDING_PAYMENT)
-                .ifPresent(ext -> paid(ext, orders.lock(e.getOrderId()).orElseThrow(),
-                        legs.lock(ext.getOrderLegId()).orElseThrow()));
+        if (e.getPurpose() != PaymentIntent.Purpose.DRYER_EXTENSION) {
+            return;
+        }
+        Optional<DryerExtension> found = extensions.findByPaymentIntentId(e.getIntentId());
+        if (!found.isPresent()) {
+            return;
+        }
+        DryerExtension ext = found.get();
+        if (ext.getStatus() != DryerExtension.Status.PENDING_PAYMENT) {
+            return;
+        }
+        Order o = orders.lock(e.getOrderId()).get();
+        OrderLeg leg = legs.lock(ext.getOrderLegId()).get();
+        paid(ext, o, leg);
     }
 
     private void paid(DryerExtension ext, Order o, OrderLeg leg) {
-        if (ext.getStatus() != DryerExtension.Status.PENDING_PAYMENT) return;
+        if (ext.getStatus() != DryerExtension.Status.PENDING_PAYMENT) {
+            return;
+        }
         ext.setStatus(DryerExtension.Status.PAID);
         o.setTotalAmount(o.getTotalAmount() + ext.getPriceAmount());
         o.setDepositAmount(Math.min(o.getDepositAmount(), o.getTotalAmount()));
@@ -126,52 +155,79 @@ public class DryerExtensionService {
         } catch (RuntimeException ex) {
             log.warn("EXTEND_CYCLE for {} not sent: {}", o.getCode(), ex.getMessage());
         }
-        if (!sent) fail(ext, o, leg, "Máy không nhận lệnh");
-        else events.record(o.getId(), "DRYER_EXTENSION_PAID", o.getStatus(), o.getStatus(), Map.of("minutes", ext.getMinutes()));
+        if (!sent) {
+            fail(ext, o, leg, "Máy không nhận lệnh");
+        } else {
+            events.record(o.getId(), "DRYER_EXTENSION_PAID", o.getStatus(), o.getStatus(),
+                    Map.of("minutes", ext.getMinutes()));
+        }
     }
 
     @EventListener
     @Transactional
     public void onExpired(PaymentEvents.IntentExpired e) {
-        if (e.getPurpose() != PaymentIntent.Purpose.DRYER_EXTENSION) return;
-        extensions.findByPaymentIntentId(e.getIntentId()).filter(x -> x.getStatus() == DryerExtension.Status.PENDING_PAYMENT)
-                .ifPresent(ext -> {
-                    ext.setStatus(DryerExtension.Status.EXPIRED);
-                    giveBack(legs.lock(ext.getOrderLegId()).orElseThrow(), ext.getMinutes());
-                });
+        if (e.getPurpose() != PaymentIntent.Purpose.DRYER_EXTENSION) {
+            return;
+        }
+        Optional<DryerExtension> found = extensions.findByPaymentIntentId(e.getIntentId());
+        if (!found.isPresent()) {
+            return;
+        }
+        DryerExtension ext = found.get();
+        if (ext.getStatus() != DryerExtension.Status.PENDING_PAYMENT) {
+            return;
+        }
+        ext.setStatus(DryerExtension.Status.EXPIRED);
+        OrderLeg leg = legs.lock(ext.getOrderLegId()).get();
+        giveBack(leg, ext.getMinutes());
     }
 
     @EventListener
     public void onAck(DeviceEvents.CommandAck e) {
-        if (e.getCommandId() == null || !"EXTEND_CYCLE".equals(e.getCommand())) return;
-        extensions.findByDeviceCommandId(e.getCommandId()).filter(x -> x.getStatus() == DryerExtension.Status.PAID)
-                .ifPresent(ext -> {
-                    OrderLeg leg = legs.lock(ext.getOrderLegId()).orElseThrow();
-                    Order o = orders.lock(leg.getOrderId()).orElseThrow();
-                    if (e.isSuccess()) {
-                        ext.setStatus(DryerExtension.Status.APPLIED);
-                        ext.setAppliedAt(clock.instant());
-                        leg.setExtraMinutes(leg.getExtraMinutes() + ext.getMinutes());
-                        if (leg.getExpectedEndAt() != null) {
-                            leg.setExpectedEndAt(leg.getExpectedEndAt().plus(Duration.ofMinutes(ext.getMinutes())));
-                        }
-                        events.record(o.getId(), "DRYER_EXTENDED", o.getStatus(), o.getStatus(),
-                                Map.of("minutes", ext.getMinutes()));
-                    } else {
-                        fail(ext, o, leg, "Máy từ chối: " + e.getReason());
-                    }
-                });
+        if (e.getCommandId() == null || !"EXTEND_CYCLE".equals(e.getCommand())) {
+            return;
+        }
+        Optional<DryerExtension> found = extensions.findByDeviceCommandId(e.getCommandId());
+        if (!found.isPresent()) {
+            return;
+        }
+        DryerExtension ext = found.get();
+        if (ext.getStatus() != DryerExtension.Status.PAID) {
+            return;
+        }
+        OrderLeg leg = legs.lock(ext.getOrderLegId()).get();
+        Order o = orders.lock(leg.getOrderId()).get();
+        if (e.isSuccess()) {
+            ext.setStatus(DryerExtension.Status.APPLIED);
+            ext.setAppliedAt(clock.instant());
+            leg.setExtraMinutes(leg.getExtraMinutes() + ext.getMinutes());
+            if (leg.getExpectedEndAt() != null) {
+                leg.setExpectedEndAt(leg.getExpectedEndAt().plus(Duration.ofMinutes(ext.getMinutes())));
+            }
+            events.record(o.getId(), "DRYER_EXTENDED", o.getStatus(), o.getStatus(),
+                    Map.of("minutes", ext.getMinutes()));
+        } else {
+            fail(ext, o, leg, "Máy từ chối: " + e.getReason());
+        }
     }
 
     /** Trả tiền rồi mà quá 1 phút máy không xác nhận: coi như không nhận lệnh. */
     @Transactional
     public void failIfUnconfirmed(UUID extId) {
-        extensions.lock(extId).filter(x -> x.getStatus() == DryerExtension.Status.PAID)
-                .filter(x -> x.getUpdatedAt().isBefore(clock.instant().minusSeconds(60)))
-                .ifPresent(ext -> {
-                    OrderLeg leg = legs.lock(ext.getOrderLegId()).orElseThrow();
-                    fail(ext, orders.lock(leg.getOrderId()).orElseThrow(), leg, "Máy không xác nhận");
-                });
+        Optional<DryerExtension> found = extensions.lock(extId);
+        if (!found.isPresent()) {
+            return;
+        }
+        DryerExtension ext = found.get();
+        if (ext.getStatus() != DryerExtension.Status.PAID) {
+            return;
+        }
+        if (!ext.getUpdatedAt().isBefore(clock.instant().minusSeconds(60))) {
+            return;
+        }
+        OrderLeg leg = legs.lock(ext.getOrderLegId()).get();
+        Order o = orders.lock(leg.getOrderId()).get();
+        fail(ext, o, leg, "Máy không xác nhận");
     }
 
     private void fail(DryerExtension ext, Order o, OrderLeg leg, String why) {
@@ -182,9 +238,34 @@ public class DryerExtensionService {
     }
 
     private void giveBack(OrderLeg leg, int minutes) {
-        var r = support.reservation(leg);
+        MachineReservation r = support.reservation(leg);
         Instant end = r.getEndsAt().minus(Duration.ofMinutes(minutes));
-        support.tryResize(leg, r.getStartsAt(), end.isAfter(r.getStartsAt()) ? end : r.getStartsAt().plusSeconds(60));
+        Instant newEnd;
+        if (end.isAfter(r.getStartsAt())) {
+            newEnd = end;
+        } else {
+            newEnd = r.getStartsAt().plusSeconds(60);
+        }
+        support.tryResize(leg, r.getStartsAt(), newEnd);
+    }
+
+    /** Chặng số legNo của đơn, đã khóa; không có thì báo không tìm thấy. */
+    private OrderLeg lockLeg(UUID orderId, int legNo) {
+        OrderLeg match = null;
+        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(orderId)) {
+            if (l.getLegNo() == legNo) {
+                match = l;
+                break;
+            }
+        }
+        if (match == null) {
+            throw BusinessException.notFound("chặng");
+        }
+        Optional<OrderLeg> locked = legs.lock(match.getId());
+        if (!locked.isPresent()) {
+            throw BusinessException.notFound("chặng");
+        }
+        return locked.get();
     }
 
     @Component

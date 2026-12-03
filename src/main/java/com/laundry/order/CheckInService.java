@@ -12,6 +12,7 @@ import com.laundry.machine.MachineRepository;
 import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
 import com.laundry.store.StoreSettings;
+import com.laundry.user.User;
 import com.laundry.user.UserRepository;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -122,23 +124,38 @@ public class CheckInService {
     /** Tìm đơn theo QR, hoặc mã đơn + 4 số cuối điện thoại (§8.1, mất điện thoại). */
     public Order find(String qrToken, String code, String phoneLast4) {
         if (qrToken != null && !qrToken.isBlank()) {
-            return orders.findByQrTokenHash(QrCodes.hash(qrToken))
-                    .orElseThrow(() -> BusinessException.notFound("đơn của mã QR này"));
+            Optional<Order> byQr = orders.findByQrTokenHash(QrCodes.hash(qrToken));
+            if (!byQr.isPresent()) {
+                throw BusinessException.notFound("đơn của mã QR này");
+            }
+            return byQr.get();
         }
         if (code == null || phoneLast4 == null || !phoneLast4.matches("\\d{4}")) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Quét QR, hoặc nhập mã đơn và 4 số cuối điện thoại");
         }
-        Order o = orders.findByCode(code.trim().toUpperCase()).orElseThrow(() -> BusinessException.notFound("đơn"));
-        String phone = o.getGuestPhone() != null ? o.getGuestPhone()
-                : o.getCustomerId() == null ? null : users.findById(o.getCustomerId()).map(u -> u.getPhone()).orElse(null);
-        if (phone == null || !Phones.lastFour(phone).equals(phoneLast4)) throw BusinessException.notFound("đơn");
+        Optional<Order> byCode = orders.findByCode(code.trim().toUpperCase());
+        if (!byCode.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = byCode.get();
+        String phone;
+        if (o.getGuestPhone() != null) {
+            phone = o.getGuestPhone();
+        } else if (o.getCustomerId() == null) {
+            phone = null;
+        } else {
+            phone = customerPhone(o.getCustomerId());
+        }
+        if (phone == null || !Phones.lastFour(phone).equals(phoneLast4)) {
+            throw BusinessException.notFound("đơn");
+        }
         return o;
     }
 
     @Transactional
     public Result scan(UUID kioskId, String qrToken, String code, String phoneLast4) {
         support.lockSchedule();
-        Order o = orders.lock(find(qrToken, code, phoneLast4).getId()).orElseThrow();
+        Order o = orders.lock(find(qrToken, code, phoneLast4).getId()).get();
         // Khách quay lại nhận đồ bỏ quên thường mang vé của đơn đã xong: cho xem đồ đang giữ thay vì báo vé hết hạn.
         if (CLOSED.contains(o.getStatus()) && foundItems.existsByOrderIdAndStatus(o.getId(), FoundItem.Status.STORED)) {
             return new Result(Outcome.FOUND_ITEMS, o, null, null, null, List.of(),
@@ -152,7 +169,7 @@ public class CheckInService {
     public Result staffActivate(UUID orderId, String rawReason) {
         String reason = Reasons.require(rawReason);
         support.lockSchedule();
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Order o = lockOrder(orderId);
         audit.user("MANUAL_ACTIVATION", "order", orderId.toString(), reason, null, Map.of("code", o.getCode()));
         return checkIn(o, DeviceCommand.Source.STAFF, null, reason);
     }
@@ -161,12 +178,23 @@ public class CheckInService {
     @Transactional
     public Result switchMachine(UUID kioskId, UUID orderId, UUID machineId) {
         support.lockSchedule();
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
-        OrderLeg leg = Optional.ofNullable(currentLeg(o)).orElseThrow(() -> new BusinessException(ErrorCode.ORDER_STATE));
-        Alternative alt = alternatives(o, leg).stream().filter(a -> a.getMachineId().equals(machineId)).findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_UNAVAILABLE));
+        Order o = lockOrder(orderId);
+        OrderLeg leg = currentLeg(o);
+        if (leg == null) {
+            throw new BusinessException(ErrorCode.ORDER_STATE);
+        }
+        Alternative alt = null;
+        for (Alternative candidate : alternatives(o, leg)) {
+            if (candidate.getMachineId().equals(machineId)) {
+                alt = candidate;
+                break;
+            }
+        }
+        if (alt == null) {
+            throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE);
+        }
         Instant now = clock.instant();
-        Machine target = machines.findById(alt.getMachineId()).orElseThrow();
+        Machine target = machines.findById(alt.getMachineId()).get();
         support.move(leg, alt.getMachineId(), now, support.reservation(leg).getEndsAt());
         // Máy cùng giá nhưng có thể khác chu kỳ / sức chứa: chặng chạy theo máy mới.
         reassignment.applyMachine(o, leg, target);
@@ -177,24 +205,33 @@ public class CheckInService {
         Instant now = clock.instant();
         OrderPolicy p = support.policy(o);
         switch (o.getStatus()) {
-            case HOLD -> throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn chưa thanh toán");
-            case COMPLETED, CANCELLED, NO_SHOW, EXPIRED ->
-                    throw new BusinessException(ErrorCode.ORDER_STATE, "Mã QR đã hết hiệu lực");
-            default -> {
-            }
+            case HOLD:
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn chưa thanh toán");
+            case COMPLETED:
+            case CANCELLED:
+            case NO_SHOW:
+            case EXPIRED:
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Mã QR đã hết hiệu lực");
+            default:
+                break;
         }
         List<OrderLeg> legs = support.legs(o.getId());
-        Optional<OrderLeg> current = Optional.ofNullable(currentLeg(o));
-        if (current.isEmpty()) {
-            OrderLeg running = legs.stream().filter(l -> l.getStatus() == OrderLeg.Status.RUNNING
-                    || l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD).findFirst().orElse(null);
+        OrderLeg current = currentLeg(o);
+        if (current == null) {
+            OrderLeg running = null;
+            for (OrderLeg l : legs) {
+                if (l.getStatus() == OrderLeg.Status.RUNNING || l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD) {
+                    running = l;
+                    break;
+                }
+            }
             if (running != null) {
                 return new Result(Outcome.RUNNING, o, code(running), running.getExpectedEndAt(), null, List.of(),
                         running.getStatus() == OrderLeg.Status.RUNNING ? "Máy đang chạy" : "Máy đã xong, mời lấy đồ");
             }
             throw new BusinessException(ErrorCode.ORDER_STATE, "Không còn chặng nào chờ kích hoạt");
         }
-        OrderLeg leg = current.get();
+        OrderLeg leg = current;
         boolean dryerOfCombo = o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2;
         if (dryerOfCombo && leg.getStartDeadlineAt() == null) {
             return new Result(Outcome.WAITING_WASHER, o, code(leg), null, null, List.of(),
@@ -215,7 +252,7 @@ public class CheckInService {
                     "Mời ra máy số " + code(leg) + " bấm START");
         }
         // Máy được gán hỏng / mất kết nối / bảo trì: chuyển máy hoặc hoàn 100% (§12).
-        Machine m = machines.findById(leg.getMachineId()).orElseThrow();
+        Machine m = machines.findById(leg.getMachineId()).get();
         if (!m.inService() || !devices.isOnline(m.getId())) {
             if (!reassignment.reassign(o, leg, "Máy " + m.getCode() + " không dùng được lúc check-in")) {
                 return new Result(Outcome.REFUNDED, o, m.getCode(), null, null, List.of(),
@@ -233,14 +270,23 @@ public class CheckInService {
         }
         if (!o.fullyPaid()) {
             Instant expires = min(now.plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)), deadline);
-            if (o.getCheckedInAt() == null) o.setCheckedInAt(now);
+            if (o.getCheckedInAt() == null) {
+                o.setCheckedInAt(now);
+            }
             PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.BALANCE, o.remainingAmount(), false, expires);
             return new Result(Outcome.PAYMENT_REQUIRED, o, code(leg), expires, intent, List.of(),
                     "Còn phải trả, quét QR để thanh toán");
         }
-        int window = dryerOfCombo ? (int) Math.max(1, Duration.between(now, deadline).toMinutes()) : p.getStartWindowMinutes();
+        int window;
+        if (dryerOfCombo) {
+            window = (int) Math.max(1, Duration.between(now, deadline).toMinutes());
+        } else {
+            window = p.getStartWindowMinutes();
+        }
         ActivationService.Result r = activation.activate(o, leg, source, kioskId, reason, window);
-        if (!r.isOk()) return new Result(Outcome.MACHINE_PROBLEM, o, r.getMachineCode(), null, null, List.of(), r.getProblem());
+        if (!r.isOk()) {
+            return new Result(Outcome.MACHINE_PROBLEM, o, r.getMachineCode(), null, null, List.of(), r.getProblem());
+        }
         return new Result(Outcome.ACTIVATED, o, r.getMachineCode(), r.getExpiresAt(), null, List.of(),
                 "Mời ra máy số " + r.getMachineCode() + " bấm START trong " + window + " phút");
     }
@@ -274,18 +320,67 @@ public class CheckInService {
     private List<Alternative> alternatives(Order o, OrderLeg leg) {
         Instant now = clock.instant();
         Instant end = support.reservation(leg).getEndsAt();
-        List<Machine> candidates = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType()).stream()
-                .filter(Machine::sellable).filter(m -> !m.getId().equals(leg.getMachineId()))
-                .filter(m -> m.getPriceVnd() == leg.getPriceAmount())
-                .filter(m -> m.getCapacityKg().compareTo(leg.getCapacityKg()) >= 0)
-                .filter(m -> devices.isOnline(m.getId())).toList();
-        ScheduleSnapshot snap = support.snapshot(candidates.stream().map(Machine::getId).toList(), now, end);
-        return candidates.stream().filter(m -> snap.free(m.getId(), now, end, o.getId()))
-                .map(m -> new Alternative(m.getId(), m.getCode(), m.getPriceVnd())).toList();
+        List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
+        List<Machine> candidates = new ArrayList<>();
+        for (Machine m : sameType) {
+            if (!m.sellable()) {
+                continue;
+            }
+            if (m.getId().equals(leg.getMachineId())) {
+                continue;
+            }
+            if (m.getPriceVnd() != leg.getPriceAmount()) {
+                continue;
+            }
+            if (m.getCapacityKg().compareTo(leg.getCapacityKg()) < 0) {
+                continue;
+            }
+            if (!devices.isOnline(m.getId())) {
+                continue;
+            }
+            candidates.add(m);
+        }
+        List<UUID> candidateIds = new ArrayList<>();
+        for (Machine m : candidates) {
+            candidateIds.add(m.getId());
+        }
+        ScheduleSnapshot snap = support.snapshot(candidateIds, now, end);
+        List<Alternative> result = new ArrayList<>();
+        for (Machine m : candidates) {
+            if (snap.free(m.getId(), now, end, o.getId())) {
+                result.add(new Alternative(m.getId(), m.getCode(), m.getPriceVnd()));
+            }
+        }
+        return result;
+    }
+
+    private Order lockOrder(UUID orderId) {
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        return found.get();
+    }
+
+    /** Số điện thoại của tài khoản khách; null nếu không tìm thấy. */
+    private String customerPhone(UUID customerId) {
+        Optional<User> user = users.findById(customerId);
+        if (!user.isPresent()) {
+            return null;
+        }
+        return user.get().getPhone();
     }
 
     private String code(OrderLeg leg) {
-        return machines.findById(leg.getMachineId()).map(Machine::getCode).orElse("?");
+        Optional<Machine> machine = machines.findById(leg.getMachineId());
+        if (!machine.isPresent()) {
+            return "?";
+        }
+        String machineCode = machine.get().getCode();
+        if (machineCode == null) {
+            return "?";
+        }
+        return machineCode;
     }
 
     private static String hhmm(Instant t) {

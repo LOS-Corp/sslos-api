@@ -3,6 +3,8 @@ package com.laundry.order;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -47,15 +49,35 @@ public final class ScheduleSnapshot {
     private final Map<UUID, List<Busy>> byMachine = new HashMap<>();
 
     public ScheduleSnapshot(Collection<Busy> busy) {
-        for (Busy b : busy) byMachine.computeIfAbsent(b.getMachineId(), k -> new ArrayList<>()).add(b);
-        byMachine.values().forEach(l -> l.sort((a, b) -> a.getStart().compareTo(b.getStart())));
+        for (Busy b : busy) {
+            List<Busy> list = byMachine.get(b.getMachineId());
+            if (list == null) {
+                list = new ArrayList<>();
+                byMachine.put(b.getMachineId(), list);
+            }
+            list.add(b);
+        }
+        // Mỗi máy: sắp các khoảng theo giờ bắt đầu.
+        Comparator<Busy> byStart = new Comparator<Busy>() {
+            @Override
+            public int compare(Busy a, Busy b) {
+                return a.getStart().compareTo(b.getStart());
+            }
+        };
+        for (List<Busy> list : byMachine.values()) {
+            Collections.sort(list, byStart);
+        }
     }
 
     /** Máy trống trong [s, e), bỏ qua khoảng của {@code ignoreOrderId} (đổi giờ / chuyển máy chính đơn đó). */
     public boolean free(UUID machineId, Instant s, Instant e, UUID ignoreOrderId) {
         for (Busy b : byMachine.getOrDefault(machineId, List.of())) {
-            if (ignoreOrderId != null && ignoreOrderId.equals(b.getOrderId())) continue;
-            if (b.overlaps(s, e)) return false;
+            if (ignoreOrderId != null && ignoreOrderId.equals(b.getOrderId())) {
+                continue;
+            }
+            if (b.overlaps(s, e)) {
+                return false;
+            }
         }
         return true;
     }
@@ -65,11 +87,15 @@ public final class ScheduleSnapshot {
         List<Instant> candidates = new ArrayList<>();
         candidates.add(from);
         for (Busy b : byMachine.getOrDefault(machineId, List.of())) {
-            if (b.getEnd().isAfter(from) && !b.getEnd().isAfter(latest)) candidates.add(b.getEnd());
+            if (b.getEnd().isAfter(from) && !b.getEnd().isAfter(latest)) {
+                candidates.add(b.getEnd());
+            }
         }
-        candidates.sort(Instant::compareTo);
+        Collections.sort(candidates);
         for (Instant c : candidates) {
-            if (free(machineId, c, c.plus(length), null)) return c;
+            if (free(machineId, c, c.plus(length), null)) {
+                return c;
+            }
         }
         return null;
     }
@@ -78,8 +104,12 @@ public final class ScheduleSnapshot {
     public Instant nextStartAfter(UUID machineId, Instant t, UUID ignoreOrderId) {
         Instant best = null;
         for (Busy b : byMachine.getOrDefault(machineId, List.of())) {
-            if (ignoreOrderId != null && ignoreOrderId.equals(b.getOrderId())) continue;
-            if (!b.getStart().isBefore(t) && (best == null || b.getStart().isBefore(best))) best = b.getStart();
+            if (ignoreOrderId != null && ignoreOrderId.equals(b.getOrderId())) {
+                continue;
+            }
+            if (!b.getStart().isBefore(t) && (best == null || b.getStart().isBefore(best))) {
+                best = b.getStart();
+            }
         }
         return best;
     }

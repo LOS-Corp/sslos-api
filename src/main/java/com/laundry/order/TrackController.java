@@ -18,10 +18,12 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * Trang theo dõi đơn trên điện thoại, không cần tài khoản (khách vãng lai quét QR trên kiosk sau khi trả tiền). Như tiệm
@@ -108,19 +110,34 @@ public class TrackController {
     }
 
     private Order order(UUID id, String token) {
-        if (!qr.validTrackToken(id, token)) throw BusinessException.notFound("đơn");
-        return orders.findById(id).orElseThrow(() -> BusinessException.notFound("đơn"));
+        if (!qr.validTrackToken(id, token)) {
+            throw BusinessException.notFound("đơn");
+        }
+        Optional<Order> found = orders.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        return found.get();
     }
 
     private TrackView view(Order o) {
         List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
-        Map<UUID, String> codes = machines.findAllById(ls.stream().map(OrderLeg::getMachineId).toList()).stream()
-                .collect(Collectors.toMap(Machine::getId, Machine::getCode));
+        List<UUID> machineIds = new ArrayList<>();
+        for (OrderLeg l : ls) {
+            machineIds.add(l.getMachineId());
+        }
+        Map<UUID, String> codes = new HashMap<>();
+        for (Machine m : machines.findAllById(machineIds)) {
+            codes.put(m.getId(), m.getCode());
+        }
         int unloadMinutes = support.policy(o).getUnloadMinutes();
+        List<TrackLeg> trackLegs = new ArrayList<>();
+        for (OrderLeg l : ls) {
+            trackLegs.add(new TrackLeg(l.getLegNo(), l.getMachineType(), codes.get(l.getMachineId()), l.getStatus(),
+                    l.getCycleMinutes() + l.getExtraMinutes(), l.getActivationExpiresAt(), l.getStartedAt(),
+                    l.getExpectedEndAt(), l.getFinishedAt(), OrderViews.unloadDeadline(l, unloadMinutes)));
+        }
         return new TrackView(o.getCode(), o.getService(), o.getStatus(), o.getScheduledStartAt(),
-                o.getCheckinDeadlineAt(), ls.stream().map(l -> new TrackLeg(l.getLegNo(), l.getMachineType(),
-                codes.get(l.getMachineId()), l.getStatus(), l.getCycleMinutes() + l.getExtraMinutes(),
-                l.getActivationExpiresAt(), l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(),
-                OrderViews.unloadDeadline(l, unloadMinutes))).toList(), foundItems.ofOrder(o.getId()));
+                o.getCheckinDeadlineAt(), trackLegs, foundItems.ofOrder(o.getId()));
     }
 }

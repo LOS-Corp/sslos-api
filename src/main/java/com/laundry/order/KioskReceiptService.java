@@ -5,6 +5,7 @@ import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
+import com.laundry.user.User;
 import com.laundry.user.UserRepository;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -70,7 +72,11 @@ public class KioskReceiptService {
 
     @Transactional
     public KioskReceipt receipt(UUID orderId) {
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         if (o.getService() == Order.Service.LAUNDRY) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn giặt hộ không in hoá đơn ở bước này");
         }
@@ -79,9 +85,14 @@ public class KioskReceiptService {
         }
         Voucher v = vouchers.pendingForReceipt(o);
         StoreSettings s = store.settings();
-        String phone = o.getCustomerId() != null
-                ? users.findById(o.getCustomerId()).map(u -> u.getPhone()).orElse(o.getGuestPhone())
-                : o.getGuestPhone();
+        String phone = o.getGuestPhone();
+        if (o.getCustomerId() != null) {
+            // Khách có tài khoản: ưu tiên số điện thoại của tài khoản, không có thì dùng số khách vãng lai.
+            Optional<User> user = users.findById(o.getCustomerId());
+            if (user.isPresent() && user.get().getPhone() != null) {
+                phone = user.get().getPhone();
+            }
+        }
         return new KioskReceipt(views.view(o, true), s.getName(), s.getAddress(), s.getPhone(),
                 phone == null ? null : Phones.lastFour(phone), v == null ? null : vouchers.viewOf(v),
                 s.getVoucherValidDays(), s.getVoucherMinOrderVnd(), clock.instant());

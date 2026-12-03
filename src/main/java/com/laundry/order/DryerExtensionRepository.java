@@ -20,10 +20,8 @@ public interface DryerExtensionRepository extends JpaRepository<DryerExtension, 
 
     List<DryerExtension> findByOrderLegIdOrderByCreatedAt(UUID orderLegId);
 
-    @Query("""
-            select e.id from DryerExtension e where e.status = com.laundry.order.DryerExtension.Status.PAID
-              and e.updatedAt < :before
-            """)
+    @Query("select e.id from DryerExtension e where e.status = com.laundry.order.DryerExtension.Status.PAID\n"
+            + "  and e.updatedAt < :before\n")
     List<UUID> unconfirmed(Instant before);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

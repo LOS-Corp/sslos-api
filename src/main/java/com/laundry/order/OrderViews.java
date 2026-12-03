@@ -16,10 +16,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /** Dữ liệu trả cho app / kiosk / web quản lý. */
 @Component
@@ -265,29 +266,60 @@ public class OrderViews {
 
     private OrderView view(Order o, boolean withQr, boolean withTrack) {
         List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
-        Map<UUID, String> codes = machines.findAllById(ls.stream().map(OrderLeg::getMachineId).toList()).stream()
-                .collect(Collectors.toMap(Machine::getId, Machine::getCode));
+        List<UUID> machineIds = new ArrayList<>();
+        for (OrderLeg l : ls) {
+            machineIds.add(l.getMachineId());
+        }
+        Map<UUID, String> codes = new HashMap<>();
+        for (Machine m : machines.findAllById(machineIds)) {
+            codes.put(m.getId(), m.getCode());
+        }
         int unloadMinutes = support.policy(o).getUnloadMinutes();
-        PaymentIntent pending = payments.intentsOf(o.getId()).stream()
-                .filter(i -> i.getStatus() == PaymentIntent.Status.PENDING).reduce((a, b) -> b).orElse(null);
-        return new OrderView(o.getId(), o.getCode(), withQr ? qr.orderToken(o.getId()) : null, o.getChannel(),
+        // Phiếu thu đang chờ trả: lấy phiếu cuối cùng trong danh sách.
+        PaymentIntent pending = null;
+        for (PaymentIntent i : payments.intentsOf(o.getId())) {
+            if (i.getStatus() == PaymentIntent.Status.PENDING) {
+                pending = i;
+            }
+        }
+        // Tính từng phần theo đúng thứ tự cũ của các tham số.
+        String qrToken = withQr ? qr.orderToken(o.getId()) : null;
+        List<LegView> legViews = new ArrayList<>();
+        for (OrderLeg l : ls) {
+            legViews.add(new LegView(l.getLegNo(), l.getMachineType(), l.getMachineId(),
+                    codes.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
+                    l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
+                    l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
+                    l.getInterruptionReason(), unloadDeadline(l, unloadMinutes)));
+        }
+        IntentView pendingView = IntentView.of(pending);
+        List<ReceiptView> receipts = new ArrayList<>();
+        for (Payment p : payments.paymentsOf(o.getId())) {
+            receipts.add(new ReceiptView(p.getReceiptNo(), p.getMethod(), p.getAmount(), p.getStatus(),
+                    p.getRejectReason(), p.getReceivedAt()));
+        }
+        List<RefundView> refundViews = new ArrayList<>();
+        for (Refund r : refunds.ofOrder(o.getId())) {
+            refundViews.add(RefundView.of(r));
+        }
+        boolean laundry = o.getService() == Order.Service.LAUNDRY;
+        com.laundry.assisted.LaundryViews.LaundryView laundryView = laundry ? laundryViews.view(o.getId(), withQr, false)
+                : null;
+        String trackToken = withTrack && !laundry ? qr.trackToken(o.getId()) : null;
+        List<FoundItemService.CustomerView> found;
+        if (laundry) {
+            found = List.of();
+        } else {
+            found = foundItems.ofOrder(o.getId());
+        }
+        String voucherCode = vouchers.codeOf(o.getVoucherId());
+        return new OrderView(o.getId(), o.getCode(), qrToken, o.getChannel(),
                 o.getService(), o.getStatus(), o.getScheduledStartAt(), o.getHoldExpiresAt(), o.getCheckinOpensAt(),
                 o.getCheckinDeadlineAt(), o.getTotalAmount(), o.getDepositAmount(), o.getPaidAmount(),
                 o.getRefundedAmount(), o.getForfeitedAmount(), o.remainingAmount(), o.getRescheduleCount(),
                 o.getCancellationKind(), o.getCancelReason(), o.getCreatedAt(), o.getCompletedAt(), o.getCancelledAt(),
-                ls.stream().map(l -> new LegView(l.getLegNo(), l.getMachineType(), l.getMachineId(),
-                        codes.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
-                        l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
-                        l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
-                        l.getInterruptionReason(), unloadDeadline(l, unloadMinutes))).toList(),
-                IntentView.of(pending),
-                payments.paymentsOf(o.getId()).stream().map(p -> new ReceiptView(p.getReceiptNo(), p.getMethod(),
-                        p.getAmount(), p.getStatus(), p.getRejectReason(), p.getReceivedAt())).toList(),
-                refunds.ofOrder(o.getId()).stream().map(RefundView::of).toList(),
-                o.getService() == Order.Service.LAUNDRY ? laundryViews.view(o.getId(), withQr, false) : null,
-                withTrack && o.getService() != Order.Service.LAUNDRY ? qr.trackToken(o.getId()) : null,
-                o.getService() == Order.Service.LAUNDRY ? List.of() : foundItems.ofOrder(o.getId()),
-                o.getDiscountAmount(), vouchers.codeOf(o.getVoucherId()));
+                legViews, pendingView, receipts, refundViews, laundryView, trackToken, found,
+                o.getDiscountAmount(), voucherCode);
     }
 
     static Instant unloadDeadline(OrderLeg l, int unloadMinutes) {

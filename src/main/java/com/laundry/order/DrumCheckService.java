@@ -1,6 +1,7 @@
 package com.laundry.order;
 
 import com.laundry.audit.AuditService;
+import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -9,6 +10,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,11 +19,14 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -76,23 +81,36 @@ public class DrumCheckService {
     /** Lồng đang chờ nhân viên xem (24 giờ gần nhất), gấp nhất trước. Máy đã có khách sau chạy thì không cần nữa. */
     @Transactional(readOnly = true)
     public List<DrumCheck> pending() {
-        return jdbc.query("""
-                select l.id, l.machine_id, m.code, o.code, l.finished_at, l.drum_check_due_at, n.starts_at, n.code
-                from order_legs l
-                join machines m on m.id = l.machine_id
-                join orders o on o.id = l.order_id
-                left join lateral (
-                    select r.starts_at, o2.code from machine_reservations r
-                    join order_legs l2 on l2.reservation_id = r.id join orders o2 on o2.id = l2.order_id
-                    where r.machine_id = l.machine_id and r.active and l2.id <> l.id and r.ends_at > now()
-                    order by r.starts_at limit 1) n on true
-                where l.drum_check_due_at is not null and l.drum_checked_at is null
-                  and l.done_at > now() - interval '24 hours'
-                  and not exists (select 1 from order_legs x where x.machine_id = l.machine_id and x.started_at > l.done_at)
-                order by l.drum_check_due_at
-                """, (rs, i) -> new DrumCheck(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
-                rs.getString(4), instant(rs.getTimestamp(5)), instant(rs.getTimestamp(6)), instant(rs.getTimestamp(7)),
-                rs.getString(8)));
+        String sql = "select l.id, l.machine_id, m.code, o.code, l.finished_at, l.drum_check_due_at, n.starts_at, n.code\n"
+                + "from order_legs l\n"
+                + "join machines m on m.id = l.machine_id\n"
+                + "join orders o on o.id = l.order_id\n"
+                + "left join lateral (\n"
+                + "    select r.starts_at, o2.code from machine_reservations r\n"
+                + "    join order_legs l2 on l2.reservation_id = r.id join orders o2 on o2.id = l2.order_id\n"
+                + "    where r.machine_id = l.machine_id and r.active and l2.id <> l.id and r.ends_at > now()\n"
+                + "    order by r.starts_at limit 1) n on true\n"
+                + "where l.drum_check_due_at is not null and l.drum_checked_at is null\n"
+                + "  and l.done_at > now() - interval '24 hours'\n"
+                + "  and not exists (select 1 from order_legs x where x.machine_id = l.machine_id"
+                + " and x.started_at > l.done_at)\n"
+                + "order by l.drum_check_due_at\n";
+        RowMapper<DrumCheck> mapper = new RowMapper<DrumCheck>() {
+            @Override
+            public DrumCheck mapRow(ResultSet rs, int rowNum) throws SQLException {
+                UUID legId = rs.getObject(1, UUID.class);
+                UUID machineId = rs.getObject(2, UUID.class);
+                String machineCode = rs.getString(3);
+                String orderCode = rs.getString(4);
+                Instant finishedAt = instant(rs.getTimestamp(5));
+                Instant dueAt = instant(rs.getTimestamp(6));
+                Instant nextStartAt = instant(rs.getTimestamp(7));
+                String nextOrderCode = rs.getString(8);
+                return new DrumCheck(legId, machineId, machineCode, orderCode, finishedAt, dueAt, nextStartAt,
+                        nextOrderCode);
+            }
+        };
+        return jdbc.query(sql, mapper);
     }
 
     /** Nhân viên xem lồng: trống. Máy nhả ngay cho khách sau. Trả số lượt vừa xử lý (0: máy không có lồng cần xem). */
@@ -101,7 +119,7 @@ public class DrumCheckService {
         support.lockSchedule();
         int n = resolve(machineId, "EMPTY");
         if (n > 0) {
-            String code = machines.findById(machineId).map(m -> m.getCode()).orElse("?");
+            String code = machineCode(machineId);
             audit.user("MACHINE_DRUM_CHECKED", "machine", machineId.toString(), "Xác nhận lồng máy " + code + " trống",
                     null, Map.of("machine", code, "legs", n));
         }
@@ -116,17 +134,36 @@ public class DrumCheckService {
 
     private int resolve(UUID machineId, String result) {
         List<OrderLeg> pending = legs.lockDrumChecks(machineId);
-        if (pending.isEmpty()) return 0;
+        if (pending.isEmpty()) {
+            return 0;
+        }
         Instant now = clock.instant();
-        String code = machines.findById(machineId).map(m -> m.getCode()).orElse("?");
+        String code = machineCode(machineId);
         for (OrderLeg leg : pending) {
             leg.setDrumCheckedAt(now);
             legs.saveAndFlush(leg);
             support.release(leg);
-            orders.findById(leg.getOrderId()).ifPresent(o -> events.record(o.getId(), "DRUM_CHECKED", o.getStatus(),
-                    o.getStatus(), Map.of("machine", code, "result", result)));
+            Optional<Order> found = orders.findById(leg.getOrderId());
+            if (found.isPresent()) {
+                Order o = found.get();
+                events.record(o.getId(), "DRUM_CHECKED", o.getStatus(), o.getStatus(),
+                        Map.of("machine", code, "result", result));
+            }
         }
         return pending.size();
+    }
+
+    /** Mã máy để hiển thị; "?" nếu không tìm thấy máy. */
+    private String machineCode(UUID machineId) {
+        Optional<Machine> machine = machines.findById(machineId);
+        if (!machine.isPresent()) {
+            return "?";
+        }
+        String code = machine.get().getCode();
+        if (code == null) {
+            return "?";
+        }
+        return code;
     }
 
     private static Instant instant(Timestamp t) {

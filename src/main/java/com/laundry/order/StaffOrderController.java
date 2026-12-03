@@ -24,9 +24,14 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 /** Nhân viên / chủ cửa hàng: theo dõi đơn, xử lý sự cố, hoàn tiền. */
 @RestController
@@ -148,7 +153,12 @@ public class StaffOrderController {
                                            @RequestParam(required = false) Order.Status status) {
         LocalDate day = date != null ? date : LocalDate.now(store.settings().zone());
         Instant from = day.atStartOfDay(store.settings().zone()).toInstant();
-        return orders.findInRange(status, from, from.plusSeconds(86_400)).stream().map(o -> views.view(o, false)).toList();
+        List<Order> found = orders.findInRange(status, from, from.plusSeconds(86_400));
+        List<OrderViews.OrderView> result = new ArrayList<>();
+        for (Order o : found) {
+            result.add(views.view(o, false));
+        }
+        return result;
     }
 
     /**
@@ -160,30 +170,47 @@ public class StaffOrderController {
     @org.springframework.transaction.annotation.Transactional(readOnly = true)
     public List<OrderViews.OrderView> attention(@RequestParam(defaultValue = "7") int days) {
         Instant since = Instant.now().minusSeconds(86_400L * Math.max(1, Math.min(days, 60)));
-        List<UUID> ids = jdbc.queryForList("""
-                select distinct o.id from orders o
-                left join order_legs l on l.order_id = o.id
-                left join refunds r on r.order_id = o.id
-                where o.updated_at >= ? and (
-                      l.status = 'INTERRUPTED'
-                   or (l.status = 'ACTIVATED' and l.activation_expires_at < now())
-                   or r.status in ('PENDING_APPROVAL', 'APPROVED'))
-                limit 200
-                """, UUID.class, java.sql.Timestamp.from(since));
-        return orders.findAllById(ids).stream()
-                .sorted(java.util.Comparator.comparing(Order::getScheduledStartAt).reversed())
-                .map(o -> views.view(o, false)).toList();
+        String sql = "select distinct o.id from orders o\n"
+                + "left join order_legs l on l.order_id = o.id\n"
+                + "left join refunds r on r.order_id = o.id\n"
+                + "where o.updated_at >= ? and (\n"
+                + "      l.status = 'INTERRUPTED'\n"
+                + "   or (l.status = 'ACTIVATED' and l.activation_expires_at < now())\n"
+                + "   or r.status in ('PENDING_APPROVAL', 'APPROVED'))\n"
+                + "limit 200\n";
+        List<UUID> ids = jdbc.queryForList(sql, UUID.class, java.sql.Timestamp.from(since));
+        List<Order> found = new ArrayList<>(orders.findAllById(ids));
+        // Giờ bắt đầu muộn nhất trước.
+        Collections.sort(found, new Comparator<Order>() {
+            @Override
+            public int compare(Order a, Order b) {
+                return b.getScheduledStartAt().compareTo(a.getScheduledStartAt());
+            }
+        });
+        List<OrderViews.OrderView> result = new ArrayList<>();
+        for (Order o : found) {
+            result.add(views.view(o, false));
+        }
+        return result;
     }
 
     @GetMapping("/api/staff/orders/{id}")
     public DetailView get(@PathVariable UUID id) {
-        Order o = orders.findById(id).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         return new DetailView(views.view(o, false), views.history(id));
     }
 
     @GetMapping("/api/staff/orders/by-code/{code}")
     public DetailView byCode(@PathVariable String code) {
-        Order o = orders.findByCode(code.trim().toUpperCase()).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.findByCode(code.trim().toUpperCase());
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         return new DetailView(views.view(o, false), views.history(o.getId()));
     }
 
@@ -251,7 +278,7 @@ public class StaffOrderController {
     public PageResponse<OrderViews.RefundView> refunds(@RequestParam(defaultValue = "APPROVED") Set<Refund.Status> status,
                                                        @RequestParam(defaultValue = "0") int page,
                                                        @RequestParam(defaultValue = "50") int size) {
-        return PageResponse.of(refunds.byStatus(status, page, size), OrderViews.RefundView::of);
+        return PageResponse.of(refunds.byStatus(status, page, size), refundViewMapper());
     }
 
     @PostMapping("/api/staff/refunds/{id}/complete")
@@ -274,6 +301,16 @@ public class StaffOrderController {
     public PageResponse<OrderViews.RefundView> pending(@RequestParam(defaultValue = "PENDING_APPROVAL") Set<Refund.Status> status,
                                                        @RequestParam(defaultValue = "0") int page,
                                                        @RequestParam(defaultValue = "50") int size) {
-        return PageResponse.of(refunds.byStatus(status, page, size), OrderViews.RefundView::of);
+        return PageResponse.of(refunds.byStatus(status, page, size), refundViewMapper());
+    }
+
+    /** Chuyển khoản hoàn sang dữ liệu trả về. */
+    private static Function<Refund, OrderViews.RefundView> refundViewMapper() {
+        return new Function<Refund, OrderViews.RefundView>() {
+            @Override
+            public OrderViews.RefundView apply(Refund r) {
+                return OrderViews.RefundView.of(r);
+            }
+        };
     }
 }
