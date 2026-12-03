@@ -22,6 +22,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * Bo tự lấy tài khoản broker qua HTTP trong LAN cửa hàng (sslos-iot/common/NetLink.h):
@@ -117,11 +118,12 @@ public class DeviceRegistrationService {
         String deviceId = DeviceIds.normalize(rawDeviceId);
         Instant now = clock.instant();
         // Dùng một lần, kể cả khi chữ ký sai.
-        List<String> found = jdbc.queryForList("""
-                delete from device_challenges where nonce = ? and device_id = ? and purpose = 'REGISTER'
-                  and expires_at >= ? and used_at is null returning nonce
-                """, String.class, nonce, deviceId, Timestamp.from(now));
-        if (found.isEmpty()) throw new BusinessException(ErrorCode.INVALID_TOKEN, "Nonce không đúng hoặc đã hết hạn");
+        String sql = "delete from device_challenges where nonce = ? and device_id = ? and purpose = 'REGISTER'\n"
+                + "  and expires_at >= ? and used_at is null returning nonce\n";
+        List<String> found = jdbc.queryForList(sql, String.class, nonce, deviceId, Timestamp.from(now));
+        if (found.isEmpty()) {
+            throw new BusinessException(ErrorCode.INVALID_TOKEN, "Nonce không đúng hoặc đã hết hạn");
+        }
         byte[] key = DeviceKeys.decodePublicKey(publicKey);
         if (key == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "publicKey không phải điểm P-256");
@@ -132,16 +134,15 @@ public class DeviceRegistrationService {
         }
         DeviceRegistry.HelloResult result = registry.onHello(deviceId, firmware, deviceType, key, clientAddress, rssi);
         switch (result) {
-            case AUTH_FAILED -> {
+            case AUTH_FAILED:
                 return new Refused("AUTH_FAILED", "Bo đã được ghim một khóa khác; admin cần thu hồi rồi duyệt lại");
-            }
-            case REVOKED -> {
+            case REVOKED:
                 return new Refused("REVOKED", "Bo đã bị thu hồi; admin cần duyệt lại");
-            }
-            case TOO_MANY_PENDING -> throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS,
-                    "Quá nhiều bo đang chờ duyệt; duyệt hoặc xóa bớt trước");
-            default -> {
-            }
+            case TOO_MANY_PENDING:
+                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS,
+                        "Quá nhiều bo đang chờ duyệt; duyệt hoặc xóa bớt trước");
+            default:
+                break;
         }
         String password = accounts.issue(deviceId);
         DeviceKeys.Sealed sealed = DeviceKeys.seal(key, deviceId, password);
@@ -152,12 +153,25 @@ public class DeviceRegistrationService {
 
     private void throttle(String address) {
         long now = clock.millis();
-        Deque<Long> times = requests.computeIfAbsent(address == null ? "?" : address, a -> new ArrayDeque<>());
+        String key = address == null ? "?" : address;
+        // computeIfAbsent của ConcurrentHashMap: tạo hàng đợi một cách nguyên tử giữa các luồng.
+        Deque<Long> times = requests.computeIfAbsent(key, new Function<String, Deque<Long>>() {
+            @Override
+            public Deque<Long> apply(String a) {
+                return new ArrayDeque<>();
+            }
+        });
         synchronized (times) {
-            while (!times.isEmpty() && now - times.peekFirst() > 60_000) times.pollFirst();
-            if (times.size() >= MAX_REQUESTS_PER_MINUTE) throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
+            while (!times.isEmpty() && now - times.peekFirst() > 60_000) {
+                times.pollFirst();
+            }
+            if (times.size() >= MAX_REQUESTS_PER_MINUTE) {
+                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
+            }
             times.addLast(now);
         }
-        if (requests.size() > 10_000) requests.clear();
+        if (requests.size() > 10_000) {
+            requests.clear();
+        }
     }
 }

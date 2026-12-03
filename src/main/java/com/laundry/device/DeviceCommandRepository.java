@@ -18,9 +18,7 @@ public interface DeviceCommandRepository extends JpaRepository<DeviceCommand, UU
     int deleteByDevice(String deviceId);
 
     @Modifying
-    @Query("""
-            update DeviceCommand c set c.status = com.laundry.device.DeviceCommand.Status.TIMEOUT
-            where c.status = com.laundry.device.DeviceCommand.Status.SENT and c.sentAt < :before
-            """)
+    @Query("update DeviceCommand c set c.status = com.laundry.device.DeviceCommand.Status.TIMEOUT\n"
+            + "where c.status = com.laundry.device.DeviceCommand.Status.SENT and c.sentAt < :before\n")
     int timeoutOlderThan(Instant before);
 }

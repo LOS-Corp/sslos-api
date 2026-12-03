@@ -27,6 +27,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -106,7 +107,7 @@ public class DeviceCommandService {
         if (id == null) {
             return null;
         }
-        java.util.Optional<DeviceCommand> found = commands.findById(id);
+        Optional<DeviceCommand> found = commands.findById(id);
         if (!found.isPresent()) {
             return null;
         }
@@ -114,28 +115,56 @@ public class DeviceCommandService {
     }
 
     public Target machineTarget(UUID machineId) {
-        Machine m = machines.findById(machineId).orElseThrow(() -> BusinessException.notFound("máy"));
-        Device d = devices.findByMachineId(machineId).filter(x -> x.getLinkState() == Device.LinkState.BOUND)
-                .orElseThrow(() -> new DeviceNotConnectedException("Máy " + m.getCode() + " chưa gắn bo mạch"));
+        Optional<Machine> foundMachine = machines.findById(machineId);
+        if (!foundMachine.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        Machine m = foundMachine.get();
+        Optional<Device> foundDevice = devices.findByMachineId(machineId);
+        if (!foundDevice.isPresent() || foundDevice.get().getLinkState() != Device.LinkState.BOUND) {
+            throw new DeviceNotConnectedException("Máy " + m.getCode() + " chưa gắn bo mạch");
+        }
+        Device d = foundDevice.get();
         return new Target(d.getId(), m.getCode());
     }
 
     public Target lockerTarget(UUID lockerId) {
-        Locker l = lockers.findById(lockerId).orElseThrow(() -> BusinessException.notFound("tủ locker"));
-        Device d = devices.findByLockerId(lockerId).filter(x -> x.getLinkState() == Device.LinkState.BOUND)
-                .orElseThrow(() -> new DeviceNotConnectedException("Tủ " + l.getCode() + " chưa gắn bo mạch"));
+        Optional<Locker> foundLocker = lockers.findById(lockerId);
+        if (!foundLocker.isPresent()) {
+            throw BusinessException.notFound("tủ locker");
+        }
+        Locker l = foundLocker.get();
+        Optional<Device> foundDevice = devices.findByLockerId(lockerId);
+        if (!foundDevice.isPresent() || foundDevice.get().getLinkState() != Device.LinkState.BOUND) {
+            throw new DeviceNotConnectedException("Tủ " + l.getCode() + " chưa gắn bo mạch");
+        }
+        Device d = foundDevice.get();
         return new Target(d.getId(), l.getCode());
     }
 
     public boolean isOnline(UUID machineId) {
-        return devices.findByMachineId(machineId).filter(d -> d.getLinkState() == Device.LinkState.BOUND)
-                .map(d -> hub.isConnected(d.getId())).orElse(false);
+        Optional<Device> found = devices.findByMachineId(machineId);
+        if (!found.isPresent()) {
+            return false;
+        }
+        Device d = found.get();
+        if (d.getLinkState() != Device.LinkState.BOUND) {
+            return false;
+        }
+        return hub.isConnected(d.getId());
     }
 
     /** Bo của tủ locker đã gắn và đang kết nối. */
     public boolean isLockerOnline(UUID lockerId) {
-        return devices.findByLockerId(lockerId).filter(d -> d.getLinkState() == Device.LinkState.BOUND)
-                .map(d -> hub.isConnected(d.getId())).orElse(false);
+        Optional<Device> found = devices.findByLockerId(lockerId);
+        if (!found.isPresent()) {
+            return false;
+        }
+        Device d = found.get();
+        if (d.getLinkState() != Device.LinkState.BOUND) {
+            return false;
+        }
+        return hub.isConnected(d.getId());
     }
 
     /**
@@ -174,12 +203,17 @@ public class DeviceCommandService {
         // Đẩy xuống bo sau khi commit: bo trả ack / auth gần như ngay, gửi trong transaction thì bên xử lý ack có thể
         // chưa thấy dòng lệnh và trạng thái nghiệp vụ đi kèm (vd. phần sấy thêm đã trả) và bỏ qua ack; transaction
         // rollback thì bo cũng không chạy lệnh. Mất kết nối đúng lúc này: lệnh SENT không có ack, timeoutStale xử lý.
-        String deviceId = target.getDeviceId();
-        AfterCommit.run(() -> {
-            try {
-                hub.send(deviceId, DeviceFrame.COMMAND, json);
-            } catch (DeviceNotConnectedException e) {
-                log.warn("[CMD] {} for {} lost after commit: {}", spec.getType(), deviceId, e.getMessage());
+        final String deviceId = target.getDeviceId();
+        final String commandJson = json;
+        final String commandType = spec.getType();
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    hub.send(deviceId, DeviceFrame.COMMAND, commandJson);
+                } catch (DeviceNotConnectedException e) {
+                    log.warn("[CMD] {} for {} lost after commit: {}", commandType, deviceId, e.getMessage());
+                }
             }
         });
         return c;

@@ -16,7 +16,6 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -177,7 +176,9 @@ public class DeviceLinkHub {
     /** Bo coi liên kết là mất khi 30 s không nhận được gì: gửi lại trạng thái mỗi 10 s. */
     @Scheduled(fixedDelayString = "${app.mqtt.keepalive-ms:10000}")
     public void keepalive() {
-        byDevice.values().forEach(this::refresh);
+        for (DeviceConnection connection : byDevice.values()) {
+            refresh(connection);
+        }
     }
 
     // ---- Bắt tay ----
@@ -198,14 +199,14 @@ public class DeviceLinkHub {
             return;
         }
         if (session.authFailedAt != 0 && System.currentTimeMillis() - session.authFailedAt < AUTH_RETRY_MS) return;
-        Optional<byte[]> key = Optional.ofNullable(DeviceKeys.decodePublicKey(hello.getPublicKey()));
-        if (key.isEmpty()) {
+        byte[] key = DeviceKeys.decodePublicKey(hello.getPublicKey());
+        if (key == null) {
             session.authFailedAt = System.currentTimeMillis();
             write(connection, LinkState.of(LinkState.State.AUTH_FAILED, deviceId));
             return;
         }
         session.pendingHello = hello;
-        session.pendingKey = key.get();
+        session.pendingKey = key;
         session.nonce = DeviceKeys.newNonce();
         writeJson(connection, DeviceFrame.CHALLENGE, Map.of("nonce", session.nonce));
     }

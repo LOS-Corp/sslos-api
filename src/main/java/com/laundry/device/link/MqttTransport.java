@@ -23,7 +23,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * Phiên của backend trên EMQX cửa hàng. Mỗi phiên MQTT của một bo thành một {@link DeviceConnection} của hub.
@@ -41,10 +43,13 @@ public class MqttTransport implements MqttCallbackExtended {
     private final MqttAccountService accounts;
     private final DeviceRegistry registry;
     private final Map<String, BoardSession> connections = new ConcurrentHashMap<>();
-    private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "mqtt-link");
-        t.setDaemon(true);
-        return t;
+    private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "mqtt-link");
+            t.setDaemon(true);
+            return t;
+        }
     });
     private volatile MqttClient client;
     private volatile boolean stopping;
@@ -63,7 +68,7 @@ public class MqttTransport implements MqttCallbackExtended {
         // Backend vừa khởi động thì chưa biết bo nào online: presence (retained) sẽ báo lại.
         registry.allOffline();
         accounts.ensureBackendAccount(properties.getUsername(), properties.getPassword());
-        worker.execute(this::connect);
+        worker.execute(connectTask());
     }
 
     @PreDestroy
@@ -73,7 +78,9 @@ public class MqttTransport implements MqttCallbackExtended {
         MqttClient c = client;
         if (c != null) {
             try {
-                if (c.isConnected()) c.disconnect(2000);
+                if (c.isConnected()) {
+                    c.disconnect(2000);
+                }
                 c.close();
             } catch (MqttException e) {
                 log.debug("[MQTT] closing: {}", e.getMessage());
@@ -88,7 +95,9 @@ public class MqttTransport implements MqttCallbackExtended {
 
     /** Lần kết nối đầu, thử lại tới khi broker trả lời (Paho chỉ tự nối lại sau một lần thành công). */
     private void connect() {
-        if (stopping) return;
+        if (stopping) {
+            return;
+        }
         try {
             if (client == null) {
                 client = new MqttClient(properties.brokerUrl(), "sslos-backend-" + UUID.randomUUID().toString()
@@ -111,28 +120,56 @@ public class MqttTransport implements MqttCallbackExtended {
                 log.warn("[MQTT] Cannot reach the broker at {} ({}); retrying every {} s", properties.brokerUrl(),
                         e.getMessage(), RETRY_MS / 1000);
             }
-            if (!stopping) worker.schedule(this::connect, RETRY_MS, TimeUnit.MILLISECONDS);
+            if (!stopping) {
+                worker.schedule(connectTask(), RETRY_MS, TimeUnit.MILLISECONDS);
+            }
         }
+    }
+
+    /** Việc kết nối broker, chạy trên luồng mqtt-link. */
+    private Runnable connectTask() {
+        return new Runnable() {
+            @Override
+            public void run() {
+                MqttTransport.this.connect();
+            }
+        };
     }
 
     @Override
     public void connectComplete(boolean reconnect, String serverUri) {
         reportedDown = false;
         log.info("[MQTT] {} to {}", reconnect ? "Reconnected" : "Connected", serverUri);
-        worker.execute(this::subscribe);
+        worker.execute(new Runnable() {
+            @Override
+            public void run() {
+                MqttTransport.this.subscribe();
+            }
+        });
     }
 
     @Override
     public void connectionLost(Throwable cause) {
         log.warn("[MQTT] Lost the broker: {}", cause == null ? "?" : cause.getMessage());
-        worker.execute(this::closeAll);
+        worker.execute(new Runnable() {
+            @Override
+            public void run() {
+                MqttTransport.this.closeAll();
+            }
+        });
     }
 
     @Override
     public void messageArrived(String topic, MqttMessage message) {
-        byte[] payload = message.getPayload();
-        boolean retained = message.isRetained();
-        worker.execute(() -> handle(topic, payload, retained));
+        final String arrivedTopic = topic;
+        final byte[] payload = message.getPayload();
+        final boolean retained = message.isRetained();
+        worker.execute(new Runnable() {
+            @Override
+            public void run() {
+                MqttTransport.this.handle(arrivedTopic, payload, retained);
+            }
+        });
     }
 
     @Override
@@ -149,21 +186,27 @@ public class MqttTransport implements MqttCallbackExtended {
 
     void handle(String topic, byte[] payload, boolean retained) {
         MqttTopics.Inbound in = MqttTopics.parse(topic);
-        if (in == null || !DeviceIds.isValid(in.getDeviceId()) || payload.length > DeviceFrame.MAX_PAYLOAD) return;
+        if (in == null || !DeviceIds.isValid(in.getDeviceId()) || payload.length > DeviceFrame.MAX_PAYLOAD) {
+            return;
+        }
         String text = new String(payload, StandardCharsets.UTF_8).strip();
         String deviceId = in.getDeviceId();
         try {
             if (in.isPresence()) {
                 if (MqttTopics.ONLINE.equals(text)) {
                     // Mỗi phiên mới bắt đầu chưa xác thực: không mang theo gì từ phiên trước.
-                    if (!retained) close(deviceId);
+                    if (!retained) {
+                        close(deviceId);
+                    }
                     open(deviceId);
                 } else if (MqttTopics.OFFLINE.equals(text)) {
                     close(deviceId);
                 }
                 return;
             }
-            if (retained || text.isEmpty()) return;
+            if (retained || text.isEmpty()) {
+                return;
+            }
             hub.frameReceived(open(deviceId), in.getChannel(), text);
         } catch (RuntimeException e) {
             log.error("[MQTT] {} {} handling failed", deviceId, topic, e);
@@ -171,20 +214,29 @@ public class MqttTransport implements MqttCallbackExtended {
     }
 
     private BoardSession open(String deviceId) {
-        return connections.computeIfAbsent(deviceId, id -> {
-            BoardSession s = new BoardSession(id);
-            hub.connected(s);
-            return s;
+        // computeIfAbsent của ConcurrentHashMap: tạo phiên và báo hub một cách nguyên tử.
+        return connections.computeIfAbsent(deviceId, new Function<String, BoardSession>() {
+            @Override
+            public BoardSession apply(String id) {
+                BoardSession s = new BoardSession(id);
+                hub.connected(s);
+                return s;
+            }
         });
     }
 
     private void close(String deviceId) {
         BoardSession s = connections.remove(deviceId);
-        if (s != null) hub.disconnected(s);
+        if (s != null) {
+            hub.disconnected(s);
+        }
     }
 
     private void closeAll() {
-        List.copyOf(connections.keySet()).forEach(this::close);
+        List<String> deviceIds = List.copyOf(connections.keySet());
+        for (String deviceId : deviceIds) {
+            close(deviceId);
+        }
     }
 
     final class BoardSession implements DeviceConnection {
@@ -202,7 +254,9 @@ public class MqttTransport implements MqttCallbackExtended {
         @Override
         public void send(String channel, String json) {
             MqttClient c = client;
-            if (c == null || !c.isConnected()) throw new IllegalStateException("MQTT broker is not connected");
+            if (c == null || !c.isConnected()) {
+                throw new IllegalStateException("MQTT broker is not connected");
+            }
             try {
                 MqttMessage m = new MqttMessage(json.getBytes(StandardCharsets.UTF_8));
                 m.setQos(1);
