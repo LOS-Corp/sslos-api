@@ -1,0 +1,214 @@
+package com.laundry.order;
+
+import com.laundry.common.PageResponse;
+import com.laundry.common.error.BusinessException;
+import com.laundry.security.Actor;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+public final class OrderControllers {
+
+    private OrderControllers() {
+    }
+
+    @RestController
+    @RequiredArgsConstructor
+    @Tag(name = "Công khai · Lịch trống")
+    public static class AvailabilityController {
+        private final AvailabilityService availability;
+
+        @GetMapping("/api/public/availability")
+        @Operation(summary = "Máy còn đặt trước được cho giờ bắt đầu T (đã tính khoảng giữ máy, giờ mở cửa, hạn mức 70%)")
+        public AvailabilityService.AdvanceResult advance(@RequestParam Order.Service service, @RequestParam Instant start,
+                                                         @RequestParam(required = false) UUID washerId) {
+            return availability.advance(service, start, washerId, null);
+        }
+
+        @GetMapping("/api/public/availability/machines")
+        @Operation(summary = "Khách chọn khoảng giờ có thể đến: mọi máy của dịch vụ kèm giờ sớm nhất nó còn trống (khách tự chọn máy)")
+        public List<AvailabilityService.MachineSlot> machineWindow(@RequestParam Order.Service service,
+                                                                  @RequestParam Instant from, @RequestParam Instant to) {
+            return availability.machineWindow(service, from, to);
+        }
+
+        @GetMapping("/api/public/availability/suggest")
+        @Operation(summary = "Khách chọn khoảng giờ có thể đến; trả giờ sớm nhất còn máy (kèm máy đề xuất) và vài giờ dự phòng")
+        public AvailabilityService.SuggestResult suggest(@RequestParam Order.Service service, @RequestParam Instant from,
+                                                         @RequestParam Instant to,
+                                                         @RequestParam(defaultValue = "4") int limit) {
+            return availability.suggest(service, from, to, limit);
+        }
+
+        @GetMapping("/api/public/availability/slots")
+        @Operation(summary = "Các khung 15 phút của một ngày (giờ cửa hàng) và số máy còn trống")
+        public List<AvailabilityService.Slot> slots(@RequestParam Order.Service service, @RequestParam LocalDate date) {
+            return availability.slots(service, date);
+        }
+    }
+
+    @RestController
+    @RequiredArgsConstructor
+    @Tag(name = "Khách · Đơn đặt trước")
+    public static class CustomerOrderController {
+        private final com.laundry.payment.PaymentService payments;
+        private final BookingService booking;
+        private final AvailabilityService availability;
+        private final OrderLegRepository legs;
+        private final DryerExtensionService extensions;
+        private final MachineSwitchService switcher;
+        private final OrderRepository orders;
+        private final OrderViews views;
+        private final MachineRunService runs;
+
+        public record CreateBody(@NotNull Order.Service service, @NotNull Instant startAt, UUID washerId, UUID dryerId) {
+        }
+
+        public record PayBody(@NotNull BookingService.PayOption option, boolean useWallet) {
+        }
+
+        public record RescheduleBody(@NotNull Instant startAt, UUID washerId, UUID dryerId) {
+        }
+
+        public record ExtensionBody(int legNo, @NotNull UUID packId, boolean useWallet) {
+        }
+
+        public record GatewayBody(@NotNull com.laundry.payment.PaymentIntent.Gateway gateway) {
+        }
+
+        public record ExtensionView(UUID extensionId, int minutes, long price, OrderViews.IntentView payment) {
+        }
+
+        public record SwitchBody(@NotNull UUID machineId, @NotNull MachineSwitch.Reason reason, boolean useWallet) {
+        }
+
+        /** Kết quả đổi máy: {@code payment} có khi phải trả phần chênh (đổi sang máy lớn hơn). */
+        public record SwitchView(OrderViews.OrderView order, MachineSwitch.Status status, long priceDiff,
+                                 OrderViews.IntentView payment) {
+        }
+
+        @PostMapping("/api/orders")
+        @ResponseStatus(HttpStatus.CREATED)
+        @Operation(summary = "Đặt trước: giữ chỗ 5 phút để thanh toán (tối thiểu tiền giữ chỗ 20%, hoặc 100%)")
+        public OrderViews.OrderView create(@Valid @RequestBody CreateBody body) {
+            Order o = booking.createAdvance(Actor.userId(), body.service(), body.startAt(), body.washerId(), body.dryerId());
+            return views.view(o, true);
+        }
+
+        @GetMapping("/api/orders")
+        public PageResponse<OrderViews.OrderView> mine(@RequestParam(defaultValue = "0") int page,
+                                                       @RequestParam(defaultValue = "20") int size) {
+            return PageResponse.of(orders.findByCustomerIdOrderByCreatedAtDesc(Actor.userId(),
+                    PageRequest.of(page, Math.min(size, 50))), o -> views.view(o, true));
+        }
+
+        @GetMapping("/api/orders/{id}")
+        public OrderViews.OrderView get(@PathVariable UUID id) {
+            return views.view(owned(id), true);
+        }
+
+        @PostMapping("/api/orders/{id}/payments")
+        @Operation(summary = "Tạo phiếu thu: DEPOSIT / FULL lúc giữ chỗ, BALANCE trả nốt trước check-in. Ví trừ trước")
+        public OrderViews.IntentView pay(@PathVariable UUID id, @Valid @RequestBody PayBody body) {
+            return OrderViews.IntentView.of(booking.pay(Actor.userId(), id, body.option(), body.useWallet()));
+        }
+
+        @PostMapping("/api/orders/{id}/payments/{intentId}/gateway")
+        @Operation(summary = "Đổi cổng thanh toán (payOS / SePay) của phiếu đang chờ trả")
+        public OrderViews.IntentView switchGateway(@PathVariable UUID id, @PathVariable UUID intentId,
+                                                   @Valid @RequestBody GatewayBody body) {
+            Order o = owned(id);
+            if (!o.getId().equals(payments.intent(intentId).getOrderId())) throw BusinessException.notFound("phiếu thu");
+            return OrderViews.IntentView.of(payments.switchGateway(intentId, body.gateway()));
+        }
+
+        @PostMapping("/api/orders/{id}/cancel")
+        @Operation(summary = "Hủy: trước T−60' hoặc 10' sau khi đặt hoàn 100%; muộn hơn mất tiền giữ chỗ")
+        public OrderViews.OrderView cancel(@PathVariable UUID id) {
+            return views.view(booking.cancelByCustomer(Actor.userId(), id), true);
+        }
+
+        @GetMapping("/api/orders/{id}/reschedule-options")
+        @Operation(summary = "Đổi giờ: khách chọn khoảng giờ có thể đến; trả giờ sớm nhất mà chính máy của đơn còn trống")
+        public AvailabilityService.SuggestResult rescheduleOptions(@PathVariable UUID id, @RequestParam Instant from,
+                                                                   @RequestParam Instant to) {
+            Order o = owned(id);
+            List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
+            UUID washer = ls.stream().filter(l -> l.getMachineType() == com.laundry.machine.Machine.Type.WASHER)
+                    .map(OrderLeg::getMachineId).findFirst().orElse(null);
+            UUID dryer = ls.stream().filter(l -> l.getMachineType() == com.laundry.machine.Machine.Type.DRYER)
+                    .map(OrderLeg::getMachineId).findFirst().orElse(null);
+            return availability.suggest(o.getService(), from, to, 4, washer, dryer, o.getId());
+        }
+
+        @PostMapping("/api/orders/{id}/reschedule")
+        @Operation(summary = "Đổi giờ miễn phí 1 lần, trước T−60', máy cùng giá")
+        public OrderViews.OrderView reschedule(@PathVariable UUID id, @Valid @RequestBody RescheduleBody body) {
+            return views.view(booking.reschedule(Actor.userId(), id, body.startAt(), body.washerId(), body.dryerId()), true);
+        }
+
+        @PostMapping("/api/orders/{id}/extensions")
+        @Operation(summary = "Mua thêm phút sấy khi máy sấy đang chạy")
+        public ExtensionView extend(@PathVariable UUID id, @Valid @RequestBody ExtensionBody body) {
+            DryerExtensionService.Purchase p = extensions.purchase(id, body.legNo() == 0 ? 1 : body.legNo(),
+                    body.packId(), body.useWallet(), Actor.userId());
+            return new ExtensionView(p.extension().getId(), p.extension().getMinutes(), p.extension().getPriceAmount(),
+                    OrderViews.IntentView.of(p.intent()));
+        }
+
+        @GetMapping("/api/orders/{id}/legs/{legNo}/switch-options")
+        @Operation(summary = "Máy đổi sang được cho lượt chưa chạy: BROKEN (máy hư, cùng giá hoặc rẻ hơn) / UPSIZE (máy lớn hơn)")
+        public List<MachineSwitchService.Option> switchOptions(@PathVariable UUID id, @PathVariable int legNo,
+                                                               @RequestParam MachineSwitch.Reason reason) {
+            return switcher.options(id, legNo, reason, new MachineSwitchService.Requester(Actor.userId(), null));
+        }
+
+        @PostMapping("/api/orders/{id}/legs/{legNo}/switch")
+        @Operation(summary = "Khách tự đổi máy: máy hư đổi miễn phí; máy lớn hơn trả phần chênh rồi mới chuyển")
+        public SwitchView switchMachine(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody SwitchBody body) {
+            MachineSwitchService.Result r = switcher.change(id, legNo, body.machineId(), body.reason(), body.useWallet(),
+                    new MachineSwitchService.Requester(Actor.userId(), null));
+            return new SwitchView(views.view(r.order(), true), r.change().getStatus(), r.change().getPriceDiff(),
+                    OrderViews.IntentView.of(r.intent()));
+        }
+
+        @PostMapping("/api/orders/{id}/legs/{legNo}/refund")
+        @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách chọn hoàn 100% giá lượt đó (thay vì chạy lại)")
+        public OrderViews.OrderView refundInterrupted(@PathVariable UUID id, @PathVariable int legNo) {
+            return views.view(switcher.refundInterrupted(id, legNo, new MachineSwitchService.Requester(Actor.userId(), null)), true);
+        }
+
+        @PostMapping("/api/orders/{id}/unloaded")
+        @ResponseStatus(HttpStatus.NO_CONTENT)
+        @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": kết thúc phần lấy đồ sớm, máy nhường ngay cho khách sau")
+        public void unloaded(@PathVariable UUID id) {
+            runs.unloadedByCustomer(owned(id).getId());
+        }
+
+        @GetMapping("/api/orders/{id}/history")
+        public List<OrderEventLog.EventView> history(@PathVariable UUID id) {
+            return views.history(owned(id).getId());
+        }
+
+        private Order owned(UUID id) {
+            return orders.findById(id).filter(o -> Actor.userId().equals(o.getCustomerId()))
+                    .orElseThrow(() -> BusinessException.notFound("đơn"));
+        }
+    }
+}
