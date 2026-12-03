@@ -5,6 +5,7 @@ import lombok.Getter;
 import lombok.ToString;
 import org.springframework.data.domain.Page;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 
@@ -27,7 +28,11 @@ public final class PageResponse<T> {
     }
 
     public static <E, T> PageResponse<T> of(Page<E> page, Function<E, T> mapper) {
-        return new PageResponse<>(page.getContent().stream().map(mapper).toList(), page.getNumber(), page.getSize(),
-                page.getTotalElements(), page.getTotalPages());
+        List<T> items = new ArrayList<>();
+        for (E element : page.getContent()) {
+            items.add(mapper.apply(element));
+        }
+        return new PageResponse<>(items, page.getNumber(), page.getSize(), page.getTotalElements(),
+                page.getTotalPages());
     }
 }

@@ -1,9 +1,12 @@
 package com.laundry.attachment;
 
 import com.laundry.common.error.BusinessException;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -37,7 +40,12 @@ class AttachmentServiceTest {
     }
 
     AttachmentService service(String type, FileStorage... storages) {
-        when(repo.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        when(repo.saveAndFlush(any())).thenAnswer(new Answer<Object>() {
+            @Override
+            public Object answer(InvocationOnMock i) {
+                return i.getArgument(0);
+            }
+        });
         return new AttachmentService(repo, List.of(storages), type);
     }
 
@@ -95,13 +103,26 @@ class AttachmentServiceTest {
     @Test
     void laundryPhotosRejectPdfAndBadPurpose() {
         AttachmentService s = service("local", new LocalFileStorage(dir.toString()));
-        var pdf = new MockMultipartFile("file", "a.pdf", "application/pdf", new byte[]{1});
-        assertThatThrownBy(() -> s.store("LAUNDRY_JOB", UUID.randomUUID(), "INTAKE_PHOTO", null, pdf, true))
-                .isInstanceOf(BusinessException.class);
-        assertThatThrownBy(() -> s.store("LAUNDRY_JOB", UUID.randomUUID(), "SELFIE", null, image(new byte[]{1}), true))
-                .isInstanceOf(BusinessException.class);
-        assertThatThrownBy(() -> s.store("LAUNDRY_JOB", UUID.randomUUID(), "INTAKE_PHOTO", "x".repeat(301),
-                image(new byte[]{1}), true)).isInstanceOf(BusinessException.class);
+        MockMultipartFile pdf = new MockMultipartFile("file", "a.pdf", "application/pdf", new byte[]{1});
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                s.store("LAUNDRY_JOB", UUID.randomUUID(), "INTAKE_PHOTO", null, pdf, true);
+            }
+        }).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                s.store("LAUNDRY_JOB", UUID.randomUUID(), "SELFIE", null, image(new byte[]{1}), true);
+            }
+        }).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                s.store("LAUNDRY_JOB", UUID.randomUUID(), "INTAKE_PHOTO", "x".repeat(301),
+                        image(new byte[]{1}), true);
+            }
+        }).isInstanceOf(BusinessException.class);
         // Chứng từ chuyển khoản vẫn nhận PDF như trước.
         assertThat(s.store("WITHDRAWAL", UUID.randomUUID(), "TRANSFER_PROOF", pdf).getContentType())
                 .isEqualTo("application/pdf");
@@ -109,10 +130,18 @@ class AttachmentServiceTest {
 
     @Test
     void r2SelectedWithoutConfigFailsFast() {
-        assertThatThrownBy(() -> service("r2", new LocalFileStorage(dir.toString())))
-                .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> new R2FileStorage("", "", "key", "secret", "bucket", ""))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("R2_ACCOUNT_ID");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service("r2", new LocalFileStorage(dir.toString()));
+            }
+        }).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                new R2FileStorage("", "", "key", "secret", "bucket", "");
+            }
+        }).isInstanceOf(IllegalStateException.class).hasMessageContaining("R2_ACCOUNT_ID");
     }
 
     static final class FakeR2 implements FileStorage {

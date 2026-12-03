@@ -50,8 +50,9 @@ public class R2FileStorage implements FileStorage {
             throw new IllegalStateException("STORAGE_TYPE=r2 cần R2_ACCOUNT_ID (hoặc R2_ENDPOINT), R2_ACCESS_KEY_ID, "
                     + "R2_SECRET_ACCESS_KEY và R2_BUCKET");
         }
-        var credentials = StaticCredentialsProvider.create(AwsBasicCredentials.create(accessKeyId, secretAccessKey));
-        var pathStyle = S3Configuration.builder().pathStyleAccessEnabled(true).build();
+        AwsBasicCredentials basic = AwsBasicCredentials.create(accessKeyId, secretAccessKey);
+        StaticCredentialsProvider credentials = StaticCredentialsProvider.create(basic);
+        S3Configuration pathStyle = S3Configuration.builder().pathStyleAccessEnabled(true).build();
         this.s3 = S3Client.builder()
                 .endpointOverride(URI.create(url))
                 .region(Region.of("auto"))

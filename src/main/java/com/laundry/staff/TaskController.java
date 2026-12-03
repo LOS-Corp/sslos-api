@@ -18,6 +18,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,6 +30,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -168,34 +171,35 @@ public class TaskController {
         }
     }
 
-    private static final String SELECT = """
-            select t.id, t.title, t.description, t.assignee_id, a.full_name, t.priority, t.status, t.due_at,
-                   t.machine_id, m.code, t.created_by, c.full_name, t.completed_at, t.completion_note,
-                   t.created_at, t.updated_at
-            from staff_tasks t join users a on a.id = t.assignee_id join users c on c.id = t.created_by
-            left join machines m on m.id = t.machine_id
-            """;
+    private static final String SELECT =
+            "select t.id, t.title, t.description, t.assignee_id, a.full_name, t.priority, t.status, t.due_at,\n"
+            + "       t.machine_id, m.code, t.created_by, c.full_name, t.completed_at, t.completion_note,\n"
+            + "       t.created_at, t.updated_at\n"
+            + "from staff_tasks t join users a on a.id = t.assignee_id join users c on c.id = t.created_by\n"
+            + "left join machines m on m.id = t.machine_id\n";
 
     private RowMapper<TaskView> row(Instant now) {
-        return (rs, i) -> {
-            Timestamp due = rs.getTimestamp(8);
-            Status status = Status.valueOf(rs.getString(7));
-            boolean open = status == Status.TODO || status == Status.IN_PROGRESS;
-            return new TaskView(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                    rs.getObject(4, UUID.class), rs.getString(5), Priority.valueOf(rs.getString(6)), status,
-                    due == null ? null : due.toInstant(), rs.getObject(9, UUID.class), rs.getString(10),
-                    rs.getObject(11, UUID.class), rs.getString(12),
-                    rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant(), rs.getString(14),
-                    rs.getTimestamp(15).toInstant(), rs.getTimestamp(16).toInstant(),
-                    open && due != null && due.toInstant().isBefore(now));
+        return new RowMapper<TaskView>() {
+            @Override
+            public TaskView mapRow(ResultSet rs, int i) throws SQLException {
+                Timestamp due = rs.getTimestamp(8);
+                Status status = Status.valueOf(rs.getString(7));
+                boolean open = status == Status.TODO || status == Status.IN_PROGRESS;
+                return new TaskView(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                        rs.getObject(4, UUID.class), rs.getString(5), Priority.valueOf(rs.getString(6)), status,
+                        due == null ? null : due.toInstant(), rs.getObject(9, UUID.class), rs.getString(10),
+                        rs.getObject(11, UUID.class), rs.getString(12),
+                        rs.getTimestamp(13) == null ? null : rs.getTimestamp(13).toInstant(), rs.getString(14),
+                        rs.getTimestamp(15).toInstant(), rs.getTimestamp(16).toInstant(),
+                        open && due != null && due.toInstant().isBefore(now));
+            }
         };
     }
 
-    private static final String ORDER = """
-             order by case t.status when 'IN_PROGRESS' then 0 when 'TODO' then 1 when 'DONE' then 2 else 3 end,
-                      case t.priority when 'HIGH' then 0 when 'NORMAL' then 1 else 2 end,
-                      t.due_at nulls last, t.created_at desc limit 500
-            """;
+    private static final String ORDER =
+            " order by case t.status when 'IN_PROGRESS' then 0 when 'TODO' then 1 when 'DONE' then 2 else 3 end,\n"
+            + "          case t.priority when 'HIGH' then 0 when 'NORMAL' then 1 else 2 end,\n"
+            + "          t.due_at nulls last, t.created_at desc limit 500\n";
 
     @GetMapping("/api/owner/tasks")
     @Operation(summary = "Mọi nhiệm vụ đã giao; lọc theo trạng thái và nhân viên")
@@ -205,8 +209,15 @@ public class TaskController {
         StringBuilder where = new StringBuilder(" where true");
         List<Object> args = new ArrayList<>();
         if (status != null && !status.isEmpty()) {
-            where.append(" and t.status in (").append(String.join(",", status.stream().map(s -> "?").toList())).append(")");
-            status.forEach(s -> args.add(s.name()));
+            // Mỗi trạng thái một dấu "?"
+            List<String> placeholders = new ArrayList<>();
+            for (Status s : status) {
+                placeholders.add("?");
+            }
+            where.append(" and t.status in (").append(String.join(",", placeholders)).append(")");
+            for (Status s : status) {
+                args.add(s.name());
+            }
         }
         if (assigneeId != null) {
             where.append(" and t.assignee_id = ?");
@@ -234,10 +245,10 @@ public class TaskController {
         requireMachine(body.getMachineId());
         UUID id = UUID.randomUUID();
         Priority priority = body.getPriority() == null ? Priority.NORMAL : body.getPriority();
-        jdbc.update("""
-                insert into staff_tasks (id, title, description, assignee_id, priority, due_at, machine_id, created_by)
-                values (?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, body.getTitle().trim(), blank(body.getDescription()), body.getAssigneeId(), priority.name(),
+        jdbc.update("insert into staff_tasks (id, title, description, assignee_id, priority, due_at, machine_id,"
+                + " created_by)\n"
+                + "values (?, ?, ?, ?, ?, ?, ?, ?)\n",
+                id, body.getTitle().trim(), blank(body.getDescription()), body.getAssigneeId(), priority.name(),
                 body.getDueAt() == null ? null : Timestamp.from(body.getDueAt()), body.getMachineId(), Actor.userId());
         audit.user("TASK_ASSIGNED", "staff_task", id.toString(), "Giao việc: " + body.getTitle().trim(), null,
                 Map.of("assigneeId", body.getAssigneeId(), "priority", priority));
@@ -310,12 +321,20 @@ public class TaskController {
     }
 
     private TaskView load(UUID id) {
-        return jdbc.query(SELECT + " where t.id = ?", row(clock.instant()), id).stream().findFirst()
-                .orElseThrow(() -> BusinessException.notFound("nhiệm vụ"));
+        List<TaskView> found = jdbc.query(SELECT + " where t.id = ?", row(clock.instant()), id);
+        if (found.isEmpty()) {
+            throw BusinessException.notFound("nhiệm vụ");
+        }
+        return found.get(0);
     }
 
     private TaskView lock(UUID id) {
-        jdbc.query("select id from staff_tasks where id = ? for update", rs -> { }, id);
+        jdbc.query("select id from staff_tasks where id = ? for update", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) {
+                // chỉ khóa dòng, không đọc gì
+            }
+        }, id);
         return load(id);
     }
 

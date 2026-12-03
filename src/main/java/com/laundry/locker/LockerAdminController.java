@@ -26,12 +26,13 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
-import java.util.stream.Collectors;
 import java.util.UUID;
-import java.util.stream.IntStream;
 
 @RestController
 @RequiredArgsConstructor
@@ -121,7 +122,11 @@ public class LockerAdminController {
     @GetMapping({"/api/admin/lockers", "/api/owner/lockers", "/api/staff/lockers"})
     @Transactional(readOnly = true)
     public List<LockerView> list() {
-        return lockers.findAll().stream().map(this::view).toList();
+        List<LockerView> result = new ArrayList<>();
+        for (Locker l : lockers.findAll()) {
+            result.add(view(l));
+        }
+        return result;
     }
 
     @PostMapping("/api/owner/lockers")
@@ -133,12 +138,14 @@ public class LockerAdminController {
         l.setCode(body.getCode());
         l.setName(body.getName());
         lockers.saveAndFlush(l);
-        compartments.saveAll(IntStream.rangeClosed(1, body.getCompartments()).mapToObj(no -> {
+        List<LockerCompartment> created = new ArrayList<>();
+        for (int no = 1; no <= body.getCompartments(); no++) {
             LockerCompartment c = new LockerCompartment();
             c.setLockerId(l.getId());
             c.setCompartmentNo(no);
-            return c;
-        }).toList());
+            created.add(c);
+        }
+        compartments.saveAll(created);
         audit.user("LOCKER_CREATED", "locker", l.getId().toString(), "Thêm tủ " + l.getCode(), null,
                 Map.of("compartments", body.getCompartments()));
         return view(l);
@@ -153,17 +160,31 @@ public class LockerAdminController {
     public LockerView syncCompartments(@PathVariable UUID id, @Valid @RequestBody SyncCompartments body) {
         Actor.User user = Actor.user();
         if (!user.has(Role.OWNER)) throw new BusinessException(ErrorCode.FORBIDDEN);
-        Locker l = lockers.findById(id).orElseThrow(() -> BusinessException.notFound("tủ locker"));
-        Set<Integer> existing = compartments.findByLockerIdOrderByCompartmentNo(id).stream()
-                .map(LockerCompartment::getCompartmentNo).collect(Collectors.toSet());
-        List<Integer> added = IntStream.rangeClosed(1, body.getCount()).filter(no -> !existing.contains(no)).boxed().toList();
+        Optional<Locker> found = lockers.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("tủ locker");
+        }
+        Locker l = found.get();
+        Set<Integer> existing = new HashSet<>();
+        for (LockerCompartment c : compartments.findByLockerIdOrderByCompartmentNo(id)) {
+            existing.add(c.getCompartmentNo());
+        }
+        // Các số ngăn từ 1 tới count chưa có trong tủ
+        List<Integer> added = new ArrayList<>();
+        for (int no = 1; no <= body.getCount(); no++) {
+            if (!existing.contains(no)) {
+                added.add(no);
+            }
+        }
         if (!added.isEmpty()) {
-            compartments.saveAll(added.stream().map(no -> {
+            List<LockerCompartment> created = new ArrayList<>();
+            for (Integer no : added) {
                 LockerCompartment c = new LockerCompartment();
                 c.setLockerId(id);
                 c.setCompartmentNo(no);
-                return c;
-            }).toList());
+                created.add(c);
+            }
+            compartments.saveAll(created);
             compartments.flush();
             audit.user("LOCKER_COMPARTMENTS_ADDED", "locker", id.toString(),
                     body.getReason() == null || body.getReason().isBlank() ? "Thêm ngăn cho tủ " + l.getCode() : body.getReason().strip(),
@@ -173,9 +194,11 @@ public class LockerAdminController {
     }
 
     private LockerView view(Locker l) {
-        return new LockerView(l.getId(), l.getCode(), l.getName(), l.getAdminStatus(),
-                compartments.findByLockerIdOrderByCompartmentNo(l.getId()).stream()
-                        .map(c -> new CompartmentView(c.getId(), c.getCompartmentNo(), c.getAdminStatus(),
-                                c.getDoorClosed(), c.getUnlocked(), c.getStateUpdatedAt())).toList());
+        List<CompartmentView> compartmentViews = new ArrayList<>();
+        for (LockerCompartment c : compartments.findByLockerIdOrderByCompartmentNo(l.getId())) {
+            compartmentViews.add(new CompartmentView(c.getId(), c.getCompartmentNo(), c.getAdminStatus(),
+                    c.getDoorClosed(), c.getUnlocked(), c.getStateUpdatedAt()));
+        }
+        return new LockerView(l.getId(), l.getCode(), l.getName(), l.getAdminStatus(), compartmentViews);
     }
 }

@@ -1,6 +1,7 @@
 package com.laundry.common.error;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -9,6 +10,8 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authorization.AuthorizationDeniedException;
+import org.springframework.validation.FieldError;
+import org.springframework.validation.ObjectError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -34,15 +37,21 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ResponseEntity<ApiError> invalid(MethodArgumentNotValidException e, HttpServletRequest request) {
         Map<String, String> fields = new LinkedHashMap<>();
-        e.getBindingResult().getFieldErrors().forEach(f -> fields.putIfAbsent(f.getField(), f.getDefaultMessage()));
-        e.getBindingResult().getGlobalErrors().forEach(g -> fields.putIfAbsent(g.getObjectName(), g.getDefaultMessage()));
+        for (FieldError f : e.getBindingResult().getFieldErrors()) {
+            fields.putIfAbsent(f.getField(), f.getDefaultMessage());
+        }
+        for (ObjectError g : e.getBindingResult().getGlobalErrors()) {
+            fields.putIfAbsent(g.getObjectName(), g.getDefaultMessage());
+        }
         return build(ErrorCode.VALIDATION_FAILED, ErrorCode.VALIDATION_FAILED.message(), fields, Map.of(), request);
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
     ResponseEntity<ApiError> constraint(ConstraintViolationException e, HttpServletRequest request) {
         Map<String, String> fields = new LinkedHashMap<>();
-        e.getConstraintViolations().forEach(v -> fields.putIfAbsent(v.getPropertyPath().toString(), v.getMessage()));
+        for (ConstraintViolation<?> v : e.getConstraintViolations()) {
+            fields.putIfAbsent(v.getPropertyPath().toString(), v.getMessage());
+        }
         return build(ErrorCode.VALIDATION_FAILED, ErrorCode.VALIDATION_FAILED.message(), fields, Map.of(), request);
     }
 

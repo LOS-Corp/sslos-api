@@ -27,6 +27,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -46,7 +47,9 @@ import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * Ticket hỗ trợ: khách báo lỗi (tới cửa hàng hoặc Quản trị viên tùy danh mục), nhân viên / chủ cửa hàng gửi yêu cầu lên
@@ -159,8 +162,12 @@ public final class IssueControllers {
         public IssueView create(@Valid @RequestBody CreateBody body) {
             UUID me = Actor.userId();
             if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
-            if (body.getOrderId() != null && orders.findById(body.getOrderId())
-                    .filter(o -> me.equals(o.getCustomerId())).isEmpty()) throw BusinessException.notFound("đơn");
+            if (body.getOrderId() != null) {
+                Optional<Order> order = orders.findById(body.getOrderId());
+                if (!order.isPresent() || !me.equals(order.get().getCustomerId())) {
+                    throw BusinessException.notFound("đơn");
+                }
+            }
             if (body.getCategory() == IssueReport.Category.MACHINE_ERROR && body.getMachineId() == null && body.getOrderId() == null) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn máy hoặc đơn bị lỗi");
             }
@@ -179,7 +186,8 @@ public final class IssueControllers {
         @GetMapping("/api/issues")
         public PageResponse<IssueView> mine(@RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size) {
-            return PageResponse.of(issues.findByReporterIdOrderByCreatedAtDesc(Actor.userId(), page(page, size, 50)), views::view);
+            Page<IssueReport> result = issues.findByReporterIdOrderByCreatedAtDesc(Actor.userId(), page(page, size, 50));
+            return PageResponse.of(result, viewer(views));
         }
     }
 
@@ -277,7 +285,7 @@ public final class IssueControllers {
             List<IssueReport.Status> filter = status == null || status.isEmpty() ? OPEN : status;
             return PageResponse.of(issues.findByStatusInAndTargetInAndReporterRoleInOrderByCreatedAtDesc(filter,
                     List.of(IssueReport.Target.STORE), List.of(IssueReport.ReporterRole.values()), page(page, size, 100)),
-                    views::view);
+                    viewer(views));
         }
 
         @PutMapping("/api/staff/issues/{id}")
@@ -285,10 +293,23 @@ public final class IssueControllers {
         @Transactional
         public IssueView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
             requireOwner();
-            IssueReport r = issues.findById(id).filter(i -> i.getTarget() == IssueReport.Target.STORE)
-                    .orElseThrow(() -> BusinessException.notFound("báo lỗi"));
+            Optional<IssueReport> found = issues.findById(id);
+            if (!found.isPresent() || found.get().getTarget() != IssueReport.Target.STORE) {
+                throw BusinessException.notFound("báo lỗi");
+            }
+            IssueReport r = found.get();
             return views.view(workflow.update(r, body.getStatus(), body.getResponse()));
         }
+    }
+
+    /** Hàm đổi {@link IssueReport} thành {@link IssueView} cho {@link PageResponse#of}. */
+    private static Function<IssueReport, IssueView> viewer(final IssueViews views) {
+        return new Function<IssueReport, IssueView>() {
+            @Override
+            public IssueView apply(IssueReport r) {
+                return views.view(r);
+            }
+        };
     }
 
     /** Ticket gửi cửa hàng là việc quyết định tiền / bồi thường: chỉ Chủ cửa hàng xử lý (nhân viên không thấy). */
@@ -345,7 +366,8 @@ public final class IssueControllers {
         @Operation(summary = "Yêu cầu hỗ trợ mình đã gửi lên Quản trị viên, kèm trả lời")
         public PageResponse<IssueView> mine(@RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size) {
-            return PageResponse.of(issues.findByReporterIdOrderByCreatedAtDesc(Actor.userId(), page(page, size, 50)), views::view);
+            Page<IssueReport> result = issues.findByReporterIdOrderByCreatedAtDesc(Actor.userId(), page(page, size, 50));
+            return PageResponse.of(result, viewer(views));
         }
     }
 
@@ -388,7 +410,7 @@ public final class IssueControllers {
                     status == null || status.isEmpty() ? OPEN : status,
                     target == null || target.isEmpty() ? Arrays.asList(IssueReport.Target.values()) : target,
                     reporter == null || reporter.isEmpty() ? Arrays.asList(IssueReport.ReporterRole.values()) : reporter,
-                    page(page, size, 100)), views::view);
+                    page(page, size, 100)), viewer(views));
         }
 
         @GetMapping("/api/admin/tickets/summary")
@@ -401,8 +423,11 @@ public final class IssueControllers {
             long open = 0;
             for (Object[] row : issues.countByTargetAndReporter(OPEN)) {
                 long n = (Long) row[2];
-                byTarget.merge((IssueReport.Target) row[0], n, Long::sum);
-                byReporter.merge((IssueReport.ReporterRole) row[1], n, Long::sum);
+                IssueReport.Target target = (IssueReport.Target) row[0];
+                IssueReport.ReporterRole reporter = (IssueReport.ReporterRole) row[1];
+                // Mọi khóa đã có sẵn giá trị 0 ở trên: cộng dồn
+                byTarget.put(target, byTarget.get(target) + n);
+                byReporter.put(reporter, byReporter.get(reporter) + n);
                 open += n;
             }
             return new Summary(open, byTarget, byReporter);
@@ -412,7 +437,11 @@ public final class IssueControllers {
         @Operation(summary = "Quản trị viên nhận xử lý hoặc đóng bất kỳ ticket nào (đóng phải có câu trả lời)")
         @Transactional
         public IssueView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
-            IssueReport r = issues.findById(id).orElseThrow(() -> BusinessException.notFound("ticket"));
+            Optional<IssueReport> found = issues.findById(id);
+            if (!found.isPresent()) {
+                throw BusinessException.notFound("ticket");
+            }
+            IssueReport r = found.get();
             return views.view(workflow.update(r, body.getStatus(), body.getResponse()));
         }
     }
@@ -446,12 +475,21 @@ public final class IssueControllers {
             // Thông báo chỉ tới khách (app, hoặc số điện thoại để lại ở kiosk); nhân viên / chủ cửa hàng xem trả lời ở mục
             // Hỗ trợ của trang quản lý.
             if (r.getReporterRole() == IssueReport.ReporterRole.CUSTOMER) {
-                String label = switch (status) {
-                    case IN_PROGRESS -> "đang được xử lý";
-                    case RESOLVED -> "đã được xử lý";
-                    case REJECTED -> "đã được xem xét";
-                    default -> "đã cập nhật";
-                };
+                String label;
+                switch (status) {
+                    case IN_PROGRESS:
+                        label = "đang được xử lý";
+                        break;
+                    case RESOLVED:
+                        label = "đã được xử lý";
+                        break;
+                    case REJECTED:
+                        label = "đã được xem xét";
+                        break;
+                    default:
+                        label = "đã cập nhật";
+                        break;
+                }
                 notifications.enqueue(Notification.Type.ISSUE_UPDATED, r.getOrderId(), r.getReporterId(), r.getContactPhone(),
                         "Báo lỗi " + label, response != null ? response : "Cửa hàng đã tiếp nhận báo lỗi của bạn.", null,
                         "issue:" + r.getId() + ":" + status);
@@ -470,11 +508,27 @@ public final class IssueControllers {
         private final KioskRepository kiosks;
 
         public IssueView view(IssueReport r) {
-            String machineCode = r.getMachineId() == null ? null
-                    : machines.findById(r.getMachineId()).map(Machine::getCode).orElse(null);
-            String orderCode = r.getOrderId() == null ? null
-                    : orders.findById(r.getOrderId()).map(Order::getCode).orElse(null);
-            User reporter = r.getReporterId() == null ? null : users.findById(r.getReporterId()).orElse(null);
+            String machineCode = null;
+            if (r.getMachineId() != null) {
+                Optional<Machine> machine = machines.findById(r.getMachineId());
+                if (machine.isPresent()) {
+                    machineCode = machine.get().getCode();
+                }
+            }
+            String orderCode = null;
+            if (r.getOrderId() != null) {
+                Optional<Order> order = orders.findById(r.getOrderId());
+                if (order.isPresent()) {
+                    orderCode = order.get().getCode();
+                }
+            }
+            User reporter = null;
+            if (r.getReporterId() != null) {
+                Optional<User> user = users.findById(r.getReporterId());
+                if (user.isPresent()) {
+                    reporter = user.get();
+                }
+            }
             String name;
             String contact;
             if (reporter != null) {
@@ -482,7 +536,13 @@ public final class IssueControllers {
                 contact = reporter.getPhone() != null ? reporter.getPhone() : reporter.getEmail();
             } else {
                 // Khách gửi tại kiosk: không có tài khoản.
-                String kiosk = r.getKioskId() == null ? null : kiosks.findById(r.getKioskId()).map(Kiosk::getCode).orElse(null);
+                String kiosk = null;
+                if (r.getKioskId() != null) {
+                    Optional<Kiosk> found = kiosks.findById(r.getKioskId());
+                    if (found.isPresent()) {
+                        kiosk = found.get().getCode();
+                    }
+                }
                 name = kiosk == null ? "Khách tại kiosk" : "Khách tại kiosk " + kiosk;
                 contact = r.getContactPhone();
             }

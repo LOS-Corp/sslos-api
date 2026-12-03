@@ -105,7 +105,7 @@ public final class FakeBoard implements AutoCloseable {
 
     private void onMessage(String channel, JsonNode body) throws Exception {
         switch (channel) {
-            case "link" -> {
+            case "link":
                 linkState = body.path("state").asString();
                 machineCode = body.path("machineCode").asString("");
                 // Như firmware: đã gắn máy thì báo trạng thái (backend ghi nhận bo online trước khi self-test).
@@ -115,22 +115,23 @@ public final class FakeBoard implements AutoCloseable {
                             .put("deviceType", deviceType).put("publicKey", publicKeyB64).put("ip", "127.0.0.1")
                             .put("rssi", -50));
                 }
-            }
-            case "challenge" -> {
+                break;
+            case "challenge": {
                 String nonce = body.path("nonce").asString();
                 up("proof", JSON.createObjectNode().put("nonce", nonce)
                         .put("signature", sign("LAUNDRYOS-AUTH|" + deviceId + "|" + nonce)));
+                break;
             }
-            case "command" -> {
+            case "command": {
                 commands.add(body);
                 String type = body.path("type").asString();
                 String id = body.path("authorizationId").asString("");
                 switch (type) {
-                    case "AUTHORIZE_START" -> {
+                    case "AUTHORIZE_START":
                         authorizationId = id;
                         auth("AUTH_ACK", id, true, "ACCEPTED");
-                    }
-                    case "START_APPROVAL" -> {
+                        break;
+                    case "START_APPROVAL":
                         approvals.add(body.path("result").asString());
                         if ("APPROVED".equals(body.path("result").asString())) {
                             runId = body.path("runId").asString();
@@ -138,11 +139,13 @@ public final class FakeBoard implements AutoCloseable {
                         } else {
                             auth("START_REJECTED", id, false, "REJECTED");
                         }
-                    }
-                    case "REVOKE_START" -> authorizationId = null;
-                    case "LOAD_VERDICT" -> {
-                    }
-                    case "SELF_TEST" -> {
+                        break;
+                    case "REVOKE_START":
+                        authorizationId = null;
+                        break;
+                    case "LOAD_VERDICT":
+                        break;
+                    case "SELF_TEST": {
                         String commandId = body.path("commandId").asString();
                         up("command/ack", JSON.createObjectNode().put("commandId", commandId).put("command", type)
                                 .put("success", true).put("reason", ""));
@@ -151,13 +154,17 @@ public final class FakeBoard implements AutoCloseable {
                         result.putObject("checks").put("doorClosed", true).put("motorDriven", true)
                                 .put("startButton", true).put("loadCell", "DISABLED").put("oled", true);
                         up("event", result);
+                        break;
                     }
-                    default -> up("command/ack", JSON.createObjectNode().put("commandId", body.path("commandId").asString())
-                            .put("command", type).put("success", true).put("reason", ""));
+                    default:
+                        up("command/ack", JSON.createObjectNode().put("commandId", body.path("commandId").asString())
+                                .put("command", type).put("success", true).put("reason", ""));
+                        break;
                 }
+                break;
             }
-            default -> {
-            }
+            default:
+                break;
         }
     }
 

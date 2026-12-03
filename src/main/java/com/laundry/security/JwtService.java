@@ -11,11 +11,11 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -52,20 +52,35 @@ public class JwtService {
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(now.plusSeconds(expirationSeconds)))
                 .claim("email", email)
-                .claim("roles", roles.stream().map(Role::name).toList())
+                .claim("roles", roleNames(roles))
                 .signWith(key)
                 .compact();
+    }
+
+    /** Tên các vai trò, giữ đúng thứ tự của tập vai trò. */
+    private static List<String> roleNames(Collection<Role> roles) {
+        List<String> names = new ArrayList<>();
+        for (Role role : roles) {
+            names.add(role.name());
+        }
+        return names;
     }
 
     /** Người dùng trong token; null nếu token sai / hết hạn. */
     public Actor.User parse(String token) {
         try {
             Claims claims = Jwts.parser().verifyWith(key).requireIssuer(issuer)
-                    .clock(() -> Date.from(clock.instant())).build()
+                    .clock(new io.jsonwebtoken.Clock() {
+                        @Override
+                        public Date now() {
+                            return Date.from(clock.instant());
+                        }
+                    }).build()
                     .parseSignedClaims(token).getPayload();
             Set<Role> roles = EnumSet.noneOf(Role.class);
             Object raw = claims.get("roles");
-            if (raw instanceof List<?> list) {
+            if (raw instanceof List<?>) {
+                List<?> list = (List<?>) raw;
                 for (Object r : list) {
                     try {
                         roles.add(Role.valueOf(String.valueOf(r)));

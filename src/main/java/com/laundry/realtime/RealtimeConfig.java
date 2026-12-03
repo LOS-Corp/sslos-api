@@ -17,12 +17,13 @@ import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.messaging.support.MessageHeaderAccessor;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
 
 import java.security.Principal;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -55,8 +56,14 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        String[] origins = Arrays.stream(allowedOrigins.split(",")).map(String::trim).filter(s -> !s.isEmpty())
-                .toArray(String[]::new);
+        List<String> originList = new ArrayList<>();
+        for (String part : allowedOrigins.split(",")) {
+            String origin = part.trim();
+            if (!origin.isEmpty()) {
+                originList.add(origin);
+            }
+        }
+        String[] origins = originList.toArray(new String[0]);
         registry.addEndpoint("/ws").setAllowedOriginPatterns(origins);
     }
 
@@ -74,22 +81,37 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
                 StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
                 if (accessor == null || accessor.getCommand() == null) return message;
                 switch (accessor.getCommand()) {
-                    case CONNECT -> accessor.setUser(authenticate(accessor.getFirstNativeHeader("Authorization"),
-                            accessor.getFirstNativeHeader(AuthFilter.KIOSK_HEADER)));
-                    case SUBSCRIBE -> {
-                        if (accessor.getUser() == null) throw new MessageDeliveryException("Chưa đăng nhập");
+                    case CONNECT:
+                        accessor.setUser(authenticate(accessor.getFirstNativeHeader("Authorization"),
+                                accessor.getFirstNativeHeader(AuthFilter.KIOSK_HEADER)));
+                        break;
+                    case SUBSCRIBE:
+                        if (accessor.getUser() == null) {
+                            throw new MessageDeliveryException("Chưa đăng nhập");
+                        }
                         String dest = accessor.getDestination();
-                        if (dest == null || TOPICS.stream().noneMatch(t -> dest.equals(t) || dest.startsWith(t + "/"))) {
+                        if (dest == null || !isAllowedTopic(dest)) {
                             throw new MessageDeliveryException("Không được nghe kênh này");
                         }
-                    }
-                    case SEND -> throw new MessageDeliveryException("Kênh chỉ nhận tin từ máy chủ");
-                    default -> {
-                    }
+                        break;
+                    case SEND:
+                        throw new MessageDeliveryException("Kênh chỉ nhận tin từ máy chủ");
+                    default:
+                        break;
                 }
                 return message;
             }
         });
+    }
+
+    /** Kênh được phép nghe: đúng một topic trong {@link #TOPICS} hoặc kênh con của nó. */
+    private static boolean isAllowedTopic(String dest) {
+        for (String t : TOPICS) {
+            if (dest.equals(t) || dest.startsWith(t + "/")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -124,8 +146,20 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
         if (user == null) {
             throw new MessageDeliveryException("Token không hợp lệ hoặc đã hết hạn");
         }
-        if (user.getRoles().stream().noneMatch(OPERATORS::contains)) throw new MessageDeliveryException("Không có quyền");
-        return new UsernamePasswordAuthenticationToken(user, null,
-                user.getRoles().stream().map(r -> new org.springframework.security.core.authority.SimpleGrantedAuthority(r.authority())).toList());
+        boolean operator = false;
+        for (Role r : user.getRoles()) {
+            if (OPERATORS.contains(r)) {
+                operator = true;
+                break;
+            }
+        }
+        if (!operator) {
+            throw new MessageDeliveryException("Không có quyền");
+        }
+        List<SimpleGrantedAuthority> authorities = new ArrayList<>();
+        for (Role r : user.getRoles()) {
+            authorities.add(new SimpleGrantedAuthority(r.authority()));
+        }
+        return new UsernamePasswordAuthenticationToken(user, null, authorities);
     }
 }

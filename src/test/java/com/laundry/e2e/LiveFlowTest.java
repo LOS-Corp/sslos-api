@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -122,7 +123,12 @@ class LiveFlowTest {
         assertThat(scan.path("payment").path("amount").asLong()).isEqualTo(44000);
         api.post("/api/dev/payments/" + scan.path("payment").path("id").asString() + "/simulate", null, Map.of());
 
-        await(() -> washerBoard.authorizationId != null, "washer AUTHORIZE_START");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return washerBoard.authorizationId != null;
+            }
+        }, "washer AUTHORIZE_START");
         order = api.get("/api/orders/" + id, Api.bearer(customer));
         assertThat(order.path("status").asString()).isEqualTo("IN_PROGRESS");
         assertThat(order.path("legs").get(0).path("status").asString()).isEqualTo("ACTIVATED");
@@ -132,27 +138,62 @@ class LiveFlowTest {
         assertThat(again.path("outcome").asString()).isEqualTo("ALREADY_ACTIVATED");
 
         washerBoard.pressStart();
-        await(() -> leg(id, 0).equals("RUNNING"), "washer RUNNING");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return leg(id, 0).equals("RUNNING");
+            }
+        }, "washer RUNNING");
         assertThat(washerBoard.approvals).contains("APPROVED");
 
         washerBoard.complete();
-        await(() -> leg(id, 0).equals("AWAITING_UNLOAD"), "washer finished");
-        await(() -> dryerBoard.authorizationId != null, "dryer auto-activated");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return leg(id, 0).equals("AWAITING_UNLOAD");
+            }
+        }, "washer finished");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return dryerBoard.authorizationId != null;
+            }
+        }, "dryer auto-activated");
         assertThat(leg(id, 1)).isEqualTo("ACTIVATED");
 
         dryerBoard.pressStart();
-        await(() -> leg(id, 1).equals("RUNNING"), "dryer RUNNING");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return leg(id, 1).equals("RUNNING");
+            }
+        }, "dryer RUNNING");
 
         JsonNode lookup = api.post("/api/kiosk/lookup", kiosk(), Map.of("qrToken", qr));
         String pack = lookup.path("dryerPacks").get(0).path("id").asString();
         JsonNode ext = api.post("/api/kiosk/orders/" + id + "/extensions", kiosk(), Map.of("legNo", 2, "packId", pack));
         api.post("/api/dev/payments/" + ext.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> dryerBoard.commands.stream().anyMatch(c -> "EXTEND_CYCLE".equals(c.path("type").asString())), "EXTEND_CYCLE");
-        await(() -> api.get("/api/orders/" + id, Api.bearer(customer)).path("legs").get(1).path("extraMinutes").asInt() == 10,
-                "extension applied");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return hasCommand(dryerBoard, "EXTEND_CYCLE");
+            }
+        }, "EXTEND_CYCLE");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                JsonNode legs = api.get("/api/orders/" + id, Api.bearer(customer)).path("legs");
+                return legs.get(1).path("extraMinutes").asInt() == 10;
+            }
+        }, "extension applied");
 
         dryerBoard.complete();
-        await(() -> leg(id, 1).equals("AWAITING_UNLOAD"), "dryer finished");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return leg(id, 1).equals("AWAITING_UNLOAD");
+            }
+        }, "dryer finished");
         order = api.get("/api/orders/" + id, Api.bearer(customer));
         assertThat(order.path("paidAmount").asLong()).isEqualTo(63000);
         assertThat(order.path("totalAmount").asLong()).isEqualTo(63000);
@@ -189,7 +230,12 @@ class LiveFlowTest {
         assertThat(w.path("payment").path("amount").asLong()).isEqualTo(30000);
         assertThat(w.path("order").path("qrToken").asString()).isNotBlank();
         api.post("/api/dev/payments/" + w.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> washer2Board.authorizationId != null, "walk-in activated");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return washer2Board.authorizationId != null;
+            }
+        }, "walk-in activated");
         JsonNode o = api.get("/api/kiosk/orders/" + id, kiosk());
         assertThat(o.path("status").asString()).isEqualTo("IN_PROGRESS");
 
@@ -197,7 +243,12 @@ class LiveFlowTest {
         assertThat(cancelled.path("status").asString()).isEqualTo("CANCELLED");
         assertThat(cancelled.path("refundedAmount").asLong()).isEqualTo(30000);
         assertThat(cancelled.path("refunds").get(0).path("destination").asString()).isEqualTo("BANK_TRANSFER");
-        await(() -> washer2Board.commands.stream().anyMatch(c -> "REVOKE_START".equals(c.path("type").asString())), "revoke");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return hasCommand(washer2Board, "REVOKE_START");
+            }
+        }, "revoke");
     }
 
     /** Đặt xa, trả bằng ví... (ví đang 0) trả đủ qua QR, hủy sớm: hoàn 100% vào ví; đối soát ví khớp. */
@@ -228,10 +279,10 @@ class LiveFlowTest {
                 .isEqualTo("CONFIRMED");
 
         try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
-            var rs = c.createStatement().executeQuery("""
-                    select count(*) from wallets w left join (select user_id, sum(amount) a, sum(held_delta) h
-                    from wallet_transactions group by user_id) t on t.user_id = w.user_id
-                    where w.balance <> coalesce(t.a, 0) or w.held_balance <> coalesce(t.h, 0)""");
+            ResultSet rs = c.createStatement().executeQuery(
+                    "select count(*) from wallets w left join (select user_id, sum(amount) a, sum(held_delta) h\n"
+                    + "from wallet_transactions group by user_id) t on t.user_id = w.user_id\n"
+                    + "where w.balance <> coalesce(t.a, 0) or w.held_balance <> coalesce(t.h, 0)");
             rs.next();
             assertThat(rs.getInt(1)).as("ví lệch sổ cái").isZero();
         }
@@ -338,21 +389,41 @@ class LiveFlowTest {
         boards.add(b);
         String password = b.register(api);
         b.connect(BROKER, password);
-        await(() -> "PENDING".equals(b.linkState), b.deviceId + " PENDING");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "PENDING".equals(b.linkState);
+            }
+        }, b.deviceId + " PENDING");
         JsonNode dev = api.get("/api/admin/devices/" + b.deviceId, Api.bearer(owner));
         api.post("/api/admin/devices/" + b.deviceId + "/approve", Api.bearer(owner),
                 Map.of("fingerprint", dev.path("keyFingerprint").asString()));
         api.post("/api/owner/devices/" + b.deviceId + "/bind", Api.bearer(owner),
                 Map.of("machineId", machineId, "reason", "E2E gắn bo"));
-        await(() -> "BOUND".equals(b.linkState), b.deviceId + " BOUND");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "BOUND".equals(b.linkState);
+            }
+        }, b.deviceId + " BOUND");
         // Lắp đặt: gắn bo -> bấm self-test (bo giả đạt ngay) -> đưa vào hoạt động; chưa ACTIVE thì máy không bán.
         String provisioning = "/api/admin/machines/" + code + "/provisioning";
-        await(() -> "PROVISIONED".equals(api.get(provisioning, Api.bearer(owner)).path("deploymentStatus").asString()),
-                code + " PROVISIONED");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                JsonNode p = api.get(provisioning, Api.bearer(owner));
+                return "PROVISIONED".equals(p.path("deploymentStatus").asString());
+            }
+        }, code + " PROVISIONED");
         JsonNode receipt = api.post("/api/admin/machines/" + code + "/self-test", Api.bearer(owner), Map.of());
         assertThat(receipt.path("commandId").asString()).startsWith("SELFTEST-");
-        await(() -> "TEST_PASSED".equals(api.get(provisioning, Api.bearer(owner)).path("deploymentStatus").asString()),
-                code + " TEST_PASSED");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                JsonNode p = api.get(provisioning, Api.bearer(owner));
+                return "TEST_PASSED".equals(p.path("deploymentStatus").asString());
+            }
+        }, code + " TEST_PASSED");
         JsonNode active = api.post("/api/admin/machines/" + code + "/commission", Api.bearer(owner), Map.of());
         assertThat(active.path("deploymentStatus").asString()).isEqualTo("ACTIVE");
         assertThat(active.path("deviceId").asString()).isEqualTo(b.deviceId);
@@ -374,7 +445,12 @@ class LiveFlowTest {
         JsonNode w = api.post("/api/kiosk/walk-in", kiosk(), Map.of("service", "WASH", "washerId", washer2, "phone", "0912345678"));
         String id = w.path("order").path("id").asString();
         api.post("/api/dev/payments/" + w.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> "IN_PROGRESS".equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("status").asString()), "walk-in paid");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "IN_PROGRESS".equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("status").asString());
+            }
+        }, "walk-in paid");
 
         JsonNode broken = api.get("/api/kiosk/orders/" + id + "/legs/1/switch-options?reason=BROKEN", kiosk());
         assertThat(broken.toString()).contains("S" + run).doesNotContain("B" + run);
@@ -395,8 +471,13 @@ class LiveFlowTest {
         assertThat(pending.path("payment").path("amount").asLong()).isEqualTo(15000);
         assertThat(pending.path("order").path("legs").get(0).path("machineCode").asString()).isEqualTo("S" + run);
         api.post("/api/dev/payments/" + pending.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> ("B" + run).equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("legs").get(0).path("machineCode").asString()),
-                "upsized after payment");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                JsonNode legs = api.get("/api/kiosk/orders/" + id, kiosk()).path("legs");
+                return ("B" + run).equals(legs.get(0).path("machineCode").asString());
+            }
+        }, "upsized after payment");
         assertThat(api.get("/api/kiosk/orders/" + id, kiosk()).path("totalAmount").asLong()).isEqualTo(45000);
         api.post("/api/kiosk/orders/" + id + "/cancel", kiosk(), null);
     }
@@ -421,7 +502,12 @@ class LiveFlowTest {
         assertThat(track).startsWith("T");
         String auth = washer2Board.authorizationId;
         api.post("/api/dev/payments/" + w.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> !java.util.Objects.equals(washer2Board.authorizationId, auth), "walk-in activated");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return !java.util.Objects.equals(washer2Board.authorizationId, auth);
+            }
+        }, "walk-in activated");
 
         JsonNode tracked = api.get("/api/public/track/" + id + "/" + track, null);
         assertThat(tracked.path("legs").get(0).path("status").asString()).isEqualTo("ACTIVATED");
@@ -429,9 +515,19 @@ class LiveFlowTest {
         api.send("GET", "/api/public/track/" + id + "/" + w.path("order").path("qrToken").asString(), null, null, 404);
 
         washer2Board.pressStart();
-        await(() -> kioskLeg(id).equals("RUNNING"), "walk-in RUNNING");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return kioskLeg(id).equals("RUNNING");
+            }
+        }, "walk-in RUNNING");
         washer2Board.complete();
-        await(() -> kioskLeg(id).equals("AWAITING_UNLOAD"), "walk-in finished");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return kioskLeg(id).equals("AWAITING_UNLOAD");
+            }
+        }, "walk-in finished");
         assertThat(machineView(washer2).path("displayStatus").asString()).isEqualTo("AWAITING_UNLOAD");
 
         // Nhân viên lấy đồ ra: đơn vừa dùng máy được gợi ý đầu tiên.
@@ -505,11 +601,26 @@ class LiveFlowTest {
         String ticket = w.path("order").path("qrToken").asString();
         String auth = washer2Board.authorizationId;
         api.post("/api/dev/payments/" + w.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> !java.util.Objects.equals(washer2Board.authorizationId, auth), "walk-in activated");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return !java.util.Objects.equals(washer2Board.authorizationId, auth);
+            }
+        }, "walk-in activated");
         washer2Board.pressStart();
-        await(() -> kioskLeg(id).equals("RUNNING"), "walk-in RUNNING");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return kioskLeg(id).equals("RUNNING");
+            }
+        }, "walk-in RUNNING");
         washer2Board.complete();
-        await(() -> kioskLeg(id).equals("AWAITING_UNLOAD"), "walk-in finished");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return kioskLeg(id).equals("AWAITING_UNLOAD");
+            }
+        }, "walk-in finished");
 
         // Quét lại QR: kiosk thấy máy đã xong (màn check-out). Phải tick đủ hai ô.
         assertThat(api.post("/api/kiosk/scan", kiosk(), Map.of("qrToken", ticket)).path("outcome").asString())
@@ -600,6 +711,16 @@ class LiveFlowTest {
         } catch (Exception e) {
             return "?";
         }
+    }
+
+    /** Bo đã nhận ít nhất một lệnh loại {@code type}. */
+    static boolean hasCommand(FakeBoard board, String type) {
+        for (JsonNode c : board.commands) {
+            if (type.equals(c.path("type").asString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     interface Check {

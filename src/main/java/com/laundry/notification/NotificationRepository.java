@@ -12,24 +12,19 @@ import java.util.UUID;
 
 public interface NotificationRepository extends JpaRepository<Notification, UUID> {
 
-    @Query("""
-            select n from Notification n where n.userId = :userId and n.channel = com.laundry.notification.Notification.Channel.IN_APP
-              and n.status = com.laundry.notification.Notification.Status.SENT order by n.scheduledAt desc
-            """)
+    @Query("select n from Notification n where n.userId = :userId"
+            + " and n.channel = com.laundry.notification.Notification.Channel.IN_APP\n"
+            + "  and n.status = com.laundry.notification.Notification.Status.SENT order by n.scheduledAt desc\n")
     Page<Notification> inbox(UUID userId, Pageable pageable);
 
-    @Query("""
-            select n from Notification n where n.status = com.laundry.notification.Notification.Status.PENDING
-              and n.scheduledAt <= :now order by n.scheduledAt limit 200
-            """)
+    @Query("select n from Notification n where n.status = com.laundry.notification.Notification.Status.PENDING\n"
+            + "  and n.scheduledAt <= :now order by n.scheduledAt limit 200\n")
     List<Notification> due(Instant now);
 
     @Modifying
-    @Query("""
-            update Notification n set n.status = com.laundry.notification.Notification.Status.CANCELLED
-            where n.orderId = :orderId and n.status = com.laundry.notification.Notification.Status.PENDING
-              and n.type in :types
-            """)
+    @Query("update Notification n set n.status = com.laundry.notification.Notification.Status.CANCELLED\n"
+            + "where n.orderId = :orderId and n.status = com.laundry.notification.Notification.Status.PENDING\n"
+            + "  and n.type in :types\n")
     int cancelPending(UUID orderId, List<Notification.Type> types);
 
     @Modifying

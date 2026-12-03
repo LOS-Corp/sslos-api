@@ -45,10 +45,10 @@ public class NotificationService {
         payload.put("title", title);
         payload.put("body", body);
         Notification.Channel channel = userId != null ? Notification.Channel.IN_APP : Notification.Channel.SMS;
-        jdbc.update("""
-                insert into notifications (id, user_id, phone, order_id, type, channel, payload, scheduled_at, dedupe_key)
-                values (?, ?, ?, ?, ?, ?, cast(? as jsonb), ?, ?) on conflict (dedupe_key) do nothing
-                """, UUID.randomUUID(), userId, userId == null ? phone : null, orderId, type.name(), channel.name(),
+        jdbc.update("insert into notifications (id, user_id, phone, order_id, type, channel, payload, scheduled_at,"
+                + " dedupe_key)\n"
+                + "values (?, ?, ?, ?, ?, ?, cast(? as jsonb), ?, ?) on conflict (dedupe_key) do nothing\n",
+                UUID.randomUUID(), userId, userId == null ? phone : null, orderId, type.name(), channel.name(),
                 mapper.writeValueAsString(payload), Timestamp.from(at == null ? clock.instant() : at), dedupeKey);
     }
 
@@ -95,11 +95,20 @@ public class NotificationService {
 
     public void refund(Refund r) {
         if (r.getOrderId() == null && r.getRecipientUserId() == null) return;
-        String where = switch (r.getDestination()) {
-            case WALLET -> "vào ví";
-            case BANK_TRANSFER -> "về tài khoản đã chuyển (trong 1 ngày làm việc)";
-            case COUNTER -> "tại cửa hàng (gặp nhân viên, mang theo biên nhận)";
-        };
+        String where;
+        switch (r.getDestination()) {
+            case WALLET:
+                where = "vào ví";
+                break;
+            case BANK_TRANSFER:
+                where = "về tài khoản đã chuyển (trong 1 ngày làm việc)";
+                break;
+            case COUNTER:
+                where = "tại cửa hàng (gặp nhân viên, mang theo biên nhận)";
+                break;
+            default:
+                throw new IllegalStateException("Nơi hoàn tiền không hợp lệ: " + r.getDestination());
+        }
         enqueue(Notification.Type.REFUND_ISSUED, r.getOrderId(), r.getRecipientUserId(), guestPhone(r.getOrderId()),
                 "Hoàn tiền", "Hoàn " + Money.format(r.getAmount()) + " " + where + ".", null, "refund:" + r.getId());
     }
@@ -120,15 +129,19 @@ public class NotificationService {
         for (Notification n : due) {
             n.setAttempts(n.getAttempts() + 1);
             switch (n.getChannel()) {
-                case IN_APP -> {
+                case IN_APP:
                     n.setStatus(Notification.Status.SENT);
                     n.setSentAt(clock.instant());
-                }
-                case SMS, PUSH, EMAIL -> {
+                    break;
+                case SMS:
+                case PUSH:
+                case EMAIL:
                     log.info("[NOTIFY {}] {} {}", n.getChannel(), n.getPhone(), n.getPayload());
                     n.setStatus(Notification.Status.FAILED);
                     n.setLastError("Chưa cấu hình nhà cung cấp " + n.getChannel());
-                }
+                    break;
+                default:
+                    break;
             }
         }
         return due.size();

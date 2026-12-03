@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.function.Function;
 
 @RestController
 @RequiredArgsConstructor
@@ -78,6 +79,11 @@ public class AuditController {
                                           @RequestParam(defaultValue = "50") int size) {
         Page<AuditLog> result = service.search(entityType, entityId, page, size);
         AuditNames.Names n = names.of(result.getContent());
-        return PageResponse.of(result, l -> AuditView.of(l, n));
+        return PageResponse.of(result, new Function<AuditLog, AuditView>() {
+            @Override
+            public AuditView apply(AuditLog l) {
+                return AuditView.of(l, n);
+            }
+        });
     }
 }

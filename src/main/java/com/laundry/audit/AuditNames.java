@@ -74,15 +74,34 @@ class AuditNames {
         Map<String, Set<UUID>> byType = new HashMap<>();
         for (AuditLog l : logs) {
             if (l.getActorUserId() != null) userIds.add(l.getActorUserId());
-            if ("KIOSK".equals(l.getActorType())) java.util.Optional.ofNullable(uuid(l.getActorRef())).ifPresent(kioskIds::add);
+            if ("KIOSK".equals(l.getActorType())) {
+                UUID kioskId = uuid(l.getActorRef());
+                if (kioskId != null) {
+                    kioskIds.add(kioskId);
+                }
+            }
             if (l.getEntityType() != null && ENTITY_SQL.containsKey(l.getEntityType())) {
-                java.util.Optional.ofNullable(uuid(l.getEntityId())).ifPresent(id -> byType.computeIfAbsent(l.getEntityType(), k -> new HashSet<>()).add(id));
+                UUID entityId = uuid(l.getEntityId());
+                if (entityId != null) {
+                    Set<UUID> ids = byType.get(l.getEntityType());
+                    if (ids == null) {
+                        ids = new HashSet<>();
+                        byType.put(l.getEntityType(), ids);
+                    }
+                    ids.add(entityId);
+                }
             }
         }
         Map<UUID, String> users = new HashMap<>();
-        lookup(ENTITY_SQL.get("user"), userIds).forEach((id, name) -> users.put(UUID.fromString(id), name));
+        Map<String, String> userNames = lookup(ENTITY_SQL.get("user"), userIds);
+        for (Map.Entry<String, String> e : userNames.entrySet()) {
+            users.put(UUID.fromString(e.getKey()), e.getValue());
+        }
         Map<String, Map<String, String>> entities = new HashMap<>();
-        byType.forEach((type, ids) -> entities.put(type, lookup(ENTITY_SQL.get(type), ids)));
+        for (Map.Entry<String, Set<UUID>> e : byType.entrySet()) {
+            String type = e.getKey();
+            entities.put(type, lookup(ENTITY_SQL.get(type), e.getValue()));
+        }
         return new Names(users, lookup(ENTITY_SQL.get("kiosk"), kioskIds), entities);
     }
 

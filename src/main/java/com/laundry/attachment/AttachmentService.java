@@ -23,6 +23,7 @@ import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -50,7 +51,9 @@ public class AttachmentService {
     public AttachmentService(AttachmentRepository repository, List<FileStorage> available,
                              @Value("${app.storage.type:local}") String type) {
         this.repository = repository;
-        available.forEach(s -> storages.put(s.backend(), s));
+        for (FileStorage s : available) {
+            storages.put(s.backend(), s);
+        }
         FileStorage.Backend wanted = "r2".equalsIgnoreCase(type.trim()) ? FileStorage.Backend.R2 : FileStorage.Backend.LOCAL;
         this.primary = storages.get(wanted);
         if (primary == null) throw new IllegalStateException("Không có backend lưu trữ " + wanted);
@@ -118,7 +121,11 @@ public class AttachmentService {
     }
 
     public Attachment get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> BusinessException.notFound("tệp đính kèm"));
+        Optional<Attachment> found = repository.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("tệp đính kèm");
+        }
+        return found.get();
     }
 
     public List<Attachment> of(String ownerType, UUID ownerId) {
@@ -154,7 +161,12 @@ public class AttachmentService {
         repository.delete(a);
         FileStorage s = storage(a);
         String key = a.getStorageKey();
-        AfterCommit.run(() -> deleteQuietly(s, key));
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                deleteQuietly(s, key);
+            }
+        });
     }
 
     private FileStorage storage(Attachment a) {

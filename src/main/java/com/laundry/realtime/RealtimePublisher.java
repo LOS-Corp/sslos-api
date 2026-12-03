@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -115,26 +116,34 @@ public class RealtimePublisher {
      */
     public void orderChanged(UUID orderId, String reason) {
         if (orderId == null || !once("order:" + orderId)) return;
-        AfterCommit.run(() -> {
-            try {
-                // Đã commit: gửi thẳng (đăng ký thêm việc "sau commit" lúc này sẽ không bao giờ chạy).
-                Map<String, Object> order = body(reason);
-                order.put("orderId", orderId.toString());
-                deliver(RealtimeConfig.ORDERS + "/" + orderId, order);
-                for (UUID id : jdbc.queryForList("select distinct machine_id from order_legs where order_id = ?",
-                        UUID.class, orderId)) {
-                    Map<String, Object> body = machineBody(id, reason);
-                    if (body != null) deliver(RealtimeConfig.MACHINES, body);
-                }
-                for (UUID id : jdbc.queryForList("select distinct c.locker_id from locker_assignments a "
-                        + "join locker_compartments c on c.id = a.compartment_id where a.order_id = ?", UUID.class, orderId)) {
-                    Map<String, Object> body = lockerBody(id, reason);
-                    if (body != null) deliver(RealtimeConfig.LOCKERS, body);
-                }
-            } catch (RuntimeException ex) {
-                log.debug("[REALTIME] order {} not published: {}", orderId, ex.getMessage());
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                publishOrder(orderId, reason);
             }
         });
+    }
+
+    /** Gửi tin của một đơn cùng mọi máy / tủ liên quan; chạy sau khi transaction commit. */
+    private void publishOrder(UUID orderId, String reason) {
+        try {
+            // Đã commit: gửi thẳng (đăng ký thêm việc "sau commit" lúc này sẽ không bao giờ chạy).
+            Map<String, Object> order = body(reason);
+            order.put("orderId", orderId.toString());
+            deliver(RealtimeConfig.ORDERS + "/" + orderId, order);
+            for (UUID id : jdbc.queryForList("select distinct machine_id from order_legs where order_id = ?",
+                    UUID.class, orderId)) {
+                Map<String, Object> body = machineBody(id, reason);
+                if (body != null) deliver(RealtimeConfig.MACHINES, body);
+            }
+            for (UUID id : jdbc.queryForList("select distinct c.locker_id from locker_assignments a "
+                    + "join locker_compartments c on c.id = a.compartment_id where a.order_id = ?", UUID.class, orderId)) {
+                Map<String, Object> body = lockerBody(id, reason);
+                if (body != null) deliver(RealtimeConfig.LOCKERS, body);
+            }
+        } catch (RuntimeException ex) {
+            log.debug("[REALTIME] order {} not published: {}", orderId, ex.getMessage());
+        }
     }
 
     // ==================================================================================
@@ -154,7 +163,8 @@ public class RealtimePublisher {
     }
 
     private Map<String, Object> machineBody(UUID id, String reason) {
-        String code = machines.findById(id).map(Machine::getCode).orElse(null);
+        Optional<Machine> found = machines.findById(id);
+        String code = found.isPresent() ? found.get().getCode() : null;
         if (code == null) return null;
         Map<String, Object> body = body(reason);
         body.put("machineId", id.toString());
@@ -163,7 +173,8 @@ public class RealtimePublisher {
     }
 
     private Map<String, Object> lockerBody(UUID id, String reason) {
-        String code = lockers.findById(id).map(Locker::getCode).orElse(null);
+        Optional<Locker> found = lockers.findById(id);
+        String code = found.isPresent() ? found.get().getCode() : null;
         if (code == null) return null;
         Map<String, Object> body = body(reason);
         body.put("lockerId", id.toString());
@@ -202,14 +213,24 @@ public class RealtimePublisher {
         if (pending == null) {
             pending = new HashSet<>();
             TransactionSynchronizationManager.bindResource(PENDING, pending);
-            AfterCommit.cleanup(() -> TransactionSynchronizationManager.unbindResourceIfPossible(PENDING));
+            AfterCommit.cleanup(new Runnable() {
+                @Override
+                public void run() {
+                    TransactionSynchronizationManager.unbindResourceIfPossible(PENDING);
+                }
+            });
         }
         return pending.add(key);
     }
 
     private void send(String topic, UUID id, Map<String, Object> body) {
         if (!once(topic + ":" + id)) return;
-        AfterCommit.run(() -> deliver(topic, body));
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                deliver(topic, body);
+            }
+        });
     }
 
     private void deliver(String topic, Map<String, Object> body) {

@@ -8,6 +8,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.function.Function;
 
 @RestController
 @RequiredArgsConstructor
@@ -57,7 +59,13 @@ public class NotificationController {
     @GetMapping("/api/notifications")
     public PageResponse<NotificationView> inbox(@RequestParam(defaultValue = "0") int page,
                                                 @RequestParam(defaultValue = "30") int size) {
-        return PageResponse.of(service.inbox(Actor.userId(), page, size), NotificationView::of);
+        Page<Notification> notifications = service.inbox(Actor.userId(), page, size);
+        return PageResponse.of(notifications, new Function<Notification, NotificationView>() {
+            @Override
+            public NotificationView apply(Notification n) {
+                return NotificationView.of(n);
+            }
+        });
     }
 
     @PostMapping("/api/notifications/{id}/read")

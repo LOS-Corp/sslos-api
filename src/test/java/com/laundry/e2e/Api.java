@@ -35,7 +35,7 @@ final class Api {
 
     JsonNode send(String method, String path, Map<String, String> headers, Object body, int expect) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path)).header("Content-Type", "application/json");
-        if (headers != null) headers.forEach(b::header);
+        addHeaders(b, headers);
         b.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)));
         HttpResponse<String> r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
@@ -49,8 +49,8 @@ final class Api {
     JsonNode upload(String path, Map<String, String> headers, Map<String, String> fields, String fileName,
                     String contentType, byte[] content) throws Exception {
         String boundary = "e2e" + System.nanoTime();
-        var out = new java.io.ByteArrayOutputStream();
-        for (var f : fields.entrySet()) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (Map.Entry<String, String> f : fields.entrySet()) {
             out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + f.getKey() + "\"\r\n\r\n"
                     + f.getValue() + "\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
@@ -61,7 +61,7 @@ final class Api {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + path))
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray()));
-        if (headers != null) headers.forEach(b::header);
+        addHeaders(b, headers);
         HttpResponse<String> r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
         lastStatus = r.statusCode();
         if (r.statusCode() / 100 != 2) throw new AssertionError("UPLOAD " + path + " -> " + r.statusCode() + " " + r.body());
@@ -71,10 +71,20 @@ final class Api {
     /** GET nội dung nhị phân; trả {@code null} và ghi {@link #lastStatus} khi không phải 200. */
     byte[] bytes(String url, Map<String, String> headers) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(url.startsWith("http") ? url : base + url)).GET();
-        if (headers != null) headers.forEach(b::header);
+        addHeaders(b, headers);
         HttpResponse<byte[]> r = http.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
         lastStatus = r.statusCode();
         return r.statusCode() == 200 ? r.body() : null;
+    }
+
+    /** Thêm các header (nếu có) vào request. */
+    private static void addHeaders(HttpRequest.Builder b, Map<String, String> headers) {
+        if (headers == null) {
+            return;
+        }
+        for (Map.Entry<String, String> h : headers.entrySet()) {
+            b.header(h.getKey(), h.getValue());
+        }
     }
 
     /** Tạo kiosk rồi ghép bằng mã 6 số như kiosk thật; trả khóa kiosk nhận được. */

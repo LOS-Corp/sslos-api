@@ -1,5 +1,6 @@
 package com.laundry.e2e;
 
+import com.laundry.e2e.LiveFlowTest.Check;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -20,6 +21,7 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -80,13 +82,23 @@ class LaundryLockerFlowTest {
         board = new FakeBoard("ESP-" + HexFormat.of().withUpperCase().formatHex(mac), "LOCKER");
         String password = board.register(api);
         board.connect(BROKER, password);
-        await(() -> "PENDING".equals(board.linkState), "locker PENDING");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "PENDING".equals(board.linkState);
+            }
+        }, "locker PENDING");
         JsonNode dev = api.get("/api/admin/devices/" + board.deviceId, Api.bearer(owner));
         api.post("/api/admin/devices/" + board.deviceId + "/approve", Api.bearer(owner),
                 Map.of("fingerprint", dev.path("keyFingerprint").asString()));
         api.post("/api/owner/devices/" + board.deviceId + "/bind", Api.bearer(owner),
                 Map.of("lockerId", lockerId, "reason", "E2E gắn bo tủ"));
-        await(() -> "BOUND".equals(board.linkState), "locker BOUND");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "BOUND".equals(board.linkState);
+            }
+        }, "locker BOUND");
 
         kioskKey = api.createPairedKiosk(owner, "LK" + run, "Kiosk tủ E2E");
         String cEmail = "lkhach" + run + "@e2e.local";
@@ -131,28 +143,68 @@ class LaundryLockerFlowTest {
         assertThat(order.path("laundry").path("stage").asString()).isEqualTo("AWAITING_DROP_OFF");
         String dropTicket = ticket(order, "DROP_OFF");
         assertThat(dropTicket).isNotBlank();
-        await(() -> lockerTopic.stream().anyMatch(m -> m.contains(lockerCode)), "realtime: ngăn được giữ");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                for (String m : lockerTopic) {
+                    if (m.contains(lockerCode)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }, "realtime: ngăn được giữ");
 
         JsonNode intent = api.post("/api/orders/" + id + "/payments", Api.bearer(customer),
                 Map.of("option", "FULL", "useWallet", false));
         assertThat(intent.path("gatewayAmount").asLong()).isEqualTo(60000);
         api.post("/api/dev/payments/" + intent.path("id").asString() + "/simulate", null, Map.of());
-        await(() -> "CONFIRMED".equals(order(id).path("status").asString()), "đơn CONFIRMED");
-        await(() -> !orderTopic.isEmpty(), "realtime: đơn đổi sau khi trả tiền");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "CONFIRMED".equals(order(id).path("status").asString());
+            }
+        }, "đơn CONFIRMED");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return !orderTopic.isEmpty();
+            }
+        }, "realtime: đơn đổi sau khi trả tiền");
 
         // 2. Kiosk quét vé gửi đồ: ngăn mở; khách bỏ đồ, đóng cửa.
         JsonNode scan = api.post("/api/kiosk/locker/scan", kiosk(), Map.of("ticketToken", dropTicket));
         assertThat(scan.path("outcome").asString()).as(scan.toString()).isEqualTo("OPENED");
         assertThat(scan.path("purpose").asString()).isEqualTo("DROP_OFF");
-        await(() -> board.lastOpen("DROP_OFF") != null, "OPEN DROP_OFF");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("DROP_OFF") != null;
+            }
+        }, "OPEN DROP_OFF");
         board.closeCompartment(board.lastOpen("DROP_OFF"), true);
-        await(() -> "DROPPED_OFF".equals(stage(id)), "DROPPED_OFF");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "DROPPED_OFF".equals(stage(id));
+            }
+        }, "DROPPED_OFF");
 
         // Chưa có nhân viên lấy đồ: khách quét lại vé để bỏ thêm món quên; đơn vẫn DROPPED_OFF.
         JsonNode again = api.post("/api/kiosk/locker/scan", kiosk(), Map.of("ticketToken", dropTicket));
         assertThat(again.path("outcome").asString()).isEqualTo("OPENED");
-        await(() -> board.commands.stream().filter(c -> "DROP_OFF".equals(c.path("purpose").asString())).count() == 2,
-                "OPEN DROP_OFF lần 2");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                long dropOffs = 0;
+                for (JsonNode c : board.commands) {
+                    if ("DROP_OFF".equals(c.path("purpose").asString())) {
+                        dropOffs++;
+                    }
+                }
+                return dropOffs == 2;
+            }
+        }, "OPEN DROP_OFF lần 2");
         board.closeCompartment(board.lastOpen("DROP_OFF"), true);
         assertThat(stage(id)).isEqualTo("DROPPED_OFF");
 
@@ -161,9 +213,19 @@ class LaundryLockerFlowTest {
 
         // 3. Nhân viên mở ngăn lấy đồ, cân 5 kg, giặt.
         api.post("/api/staff/laundry-jobs/" + id + "/collect", Api.bearer(owner), Map.of());
-        await(() -> board.lastOpen("STAFF_COLLECT") != null, "OPEN STAFF_COLLECT");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("STAFF_COLLECT") != null;
+            }
+        }, "OPEN STAFF_COLLECT");
         board.closeCompartment(board.lastOpen("STAFF_COLLECT"), true);
-        await(() -> "RECEIVED".equals(stage(id)), "RECEIVED");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "RECEIVED".equals(stage(id));
+            }
+        }, "RECEIVED");
         // Nhân viên đã nhận đồ: vé gửi đồ hết hiệu lực, quét lại không mở ngăn.
         JsonNode used = api.post("/api/kiosk/locker/scan", kiosk(), Map.of("ticketToken", dropTicket));
         assertThat(used.path("outcome").asString()).isEqualTo("USED");
@@ -203,9 +265,19 @@ class LaundryLockerFlowTest {
 
         // 4. Cất đồ sạch vào ngăn trả đồ: READY, khách có vé nhận đồ.
         api.post("/api/staff/laundry-jobs/" + id + "/return", Api.bearer(owner), Map.of());
-        await(() -> board.lastOpen("STAFF_RETURN") != null, "OPEN STAFF_RETURN");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("STAFF_RETURN") != null;
+            }
+        }, "OPEN STAFF_RETURN");
         board.closeCompartment(board.lastOpen("STAFF_RETURN"), true);
-        await(() -> "READY".equals(stage(id)), "READY");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "READY".equals(stage(id));
+            }
+        }, "READY");
         photo(id, "RETURN_PHOTO", "Đồ sạch đã gấp, cất ngăn trả", randomBytes(30_000));
         assertThat(order(id).path("laundry").path("photos").size()).isEqualTo(3);
         String pickupTicket = ticket(order(id), "PICK_UP");
@@ -216,9 +288,19 @@ class LaundryLockerFlowTest {
         assertThat(pickup.path("outcome").asString()).as(pickup.toString()).isEqualTo("PAYMENT_REQUIRED");
         assertThat(pickup.path("payment").path("amount").asLong()).isEqualTo(40000);
         api.post("/api/dev/payments/" + pickup.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> board.lastOpen("PICKUP") != null, "OPEN PICKUP sau khi trả đủ");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("PICKUP") != null;
+            }
+        }, "OPEN PICKUP sau khi trả đủ");
         board.closeCompartment(board.lastOpen("PICKUP"), true);
-        await(() -> "PICKED_UP".equals(stage(id)), "PICKED_UP");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "PICKED_UP".equals(stage(id));
+            }
+        }, "PICKED_UP");
 
         JsonNode done = order(id);
         assertThat(done.path("status").asString()).isEqualTo("COMPLETED");
@@ -226,7 +308,7 @@ class LaundryLockerFlowTest {
 
         // Không còn giữ ngăn nào cho đơn đã xong.
         try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
-            var rs = c.createStatement().executeQuery("select count(*) from locker_assignments where order_id = '"
+            ResultSet rs = c.createStatement().executeQuery("select count(*) from locker_assignments where order_id = '"
                     + id + "' and active");
             rs.next();
             assertThat(rs.getInt(1)).as("ngăn còn giữ").isZero();
@@ -252,12 +334,22 @@ class LaundryLockerFlowTest {
 
         long opensBefore = dropOffOpens();
         api.post("/api/dev/payments/" + booked.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> dropOffOpens() == opensBefore + 1, "ngăn tự mở khi tiền về");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return dropOffOpens() == opensBefore + 1;
+            }
+        }, "ngăn tự mở khi tiền về");
         JsonNode kioskView = api.get("/api/kiosk/orders/" + id, kiosk());
         assertThat(kioskView.path("status").asString()).isEqualTo("CONFIRMED");
         board.closeCompartment(board.lastOpen("DROP_OFF"), true);
-        await(() -> "DROPPED_OFF".equals(api.get("/api/staff/laundry-jobs/" + id, Api.bearer(owner))
-                .path("laundry").path("stage").asString()), "DROPPED_OFF");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "DROPPED_OFF".equals(api.get("/api/staff/laundry-jobs/" + id, Api.bearer(owner))
+                        .path("laundry").path("stage").asString());
+            }
+        }, "DROPPED_OFF");
 
         // Không có vé QR: mở lại ngăn bằng mã đơn + 4 số cuối SĐT đã nhập; sai số thì không tìm thấy.
         String last4 = guest.substring(guest.length() - 4);
@@ -309,7 +401,12 @@ class LaundryLockerFlowTest {
         String id = booked.path("order").path("id").asString();
         long opens = dropOffOpens();
         api.post("/api/dev/payments/" + booked.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> dropOffOpens() == opens + 1, "ngăn tự mở khi tiền về");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return dropOffOpens() == opens + 1;
+            }
+        }, "ngăn tự mở khi tiền về");
         board.closeCompartment(board.lastOpen("DROP_OFF"), false);   // cảm biến không thấy cửa mở
         Thread.sleep(500);
         assertThat(staffStage(id)).isEqualTo("AWAITING_DROP_OFF");
@@ -327,7 +424,12 @@ class LaundryLockerFlowTest {
         JsonNode accepted = api.post("/api/staff/laundry-jobs/" + id + "/accept", Api.bearer(owner), null);
         assertThat(accepted.path("laundry").path("acceptedByName").asString()).isEqualTo("Owner Locker E2E");
         api.post("/api/staff/laundry-jobs/" + id + "/collect", Api.bearer(owner), Map.of());
-        await(() -> board.lastOpen("STAFF_COLLECT") != null, "OPEN STAFF_COLLECT");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("STAFF_COLLECT") != null;
+            }
+        }, "OPEN STAFF_COLLECT");
         api.post("/api/staff/laundry-jobs/" + id + "/receive", Api.bearer(owner), null);   // tủ không báo: xác nhận tay
         assertThat(staffStage(id)).isEqualTo("RECEIVED");
         api.post("/api/staff/laundry-jobs/" + id + "/quote", Api.bearer(owner), Map.of("measuredWeightKg", 3.2));
@@ -342,12 +444,17 @@ class LaundryLockerFlowTest {
             assertThat(api.lastStatus).isEqualTo(409);
         }
         api.post("/api/staff/laundry-jobs/" + id + "/return", Api.bearer(owner), Map.of());
-        await(() -> board.lastOpen("STAFF_RETURN") != null, "OPEN STAFF_RETURN");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("STAFF_RETURN") != null;
+            }
+        }, "OPEN STAFF_RETURN");
         api.post("/api/staff/laundry-jobs/" + id + "/ready", Api.bearer(owner), null);
         assertThat(staffStage(id)).isEqualTo("READY");
         api.post("/api/staff/laundry-jobs/" + id + "/remind", Api.bearer(owner), null);
         try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
-            var rs = c.createStatement().executeQuery("select count(*) from notifications where order_id = '" + id
+            ResultSet rs = c.createStatement().executeQuery("select count(*) from notifications where order_id = '" + id
                     + "' and type = 'LAUNDRY_READY' and phone is not null");
             rs.next();
             assertThat(rs.getInt(1)).as("khách vãng lai nhận báo đồ xong qua SĐT").isGreaterThanOrEqualTo(2);
@@ -359,7 +466,12 @@ class LaundryLockerFlowTest {
         JsonNode pay = api.post("/api/kiosk/locker/scan", kiosk(), Map.of("orderCode", code, "phoneLast4", last4));
         assertThat(pay.path("outcome").asString()).isEqualTo("PAYMENT_REQUIRED");
         api.post("/api/dev/payments/" + pay.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> board.lastOpen("PICKUP") != null, "OPEN PICKUP");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("PICKUP") != null;
+            }
+        }, "OPEN PICKUP");
         JsonNode done = api.post("/api/kiosk/locker/confirm", kiosk(), Map.of("orderId", id, "purpose", "PICK_UP"));
         assertThat(done.path("laundry").path("stage").asString()).isEqualTo("PICKED_UP");
         assertThat(done.path("status").asString()).isEqualTo("COMPLETED");
@@ -371,7 +483,12 @@ class LaundryLockerFlowTest {
         JsonNode booked = api.post("/api/kiosk/laundry", kiosk(), Map.of("phone", "09" + String.format("%08d", Long.parseLong(run) + 71)));
         String id = booked.path("order").path("id").asString();
         api.post("/api/dev/payments/" + booked.path("payment").path("id").asString() + "/simulate", null, Map.of());
-        await(() -> "CONFIRMED".equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("status").asString()), "CONFIRMED");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return "CONFIRMED".equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("status").asString());
+            }
+        }, "CONFIRMED");
         try {
             api.post("/api/staff/laundry-jobs/" + id + "/dropped-off", Api.bearer(owner), Map.of("reason", ""));
             throw new IllegalStateException("reason required");
@@ -396,8 +513,13 @@ class LaundryLockerFlowTest {
     }
 
     static long dropOffOpens() {
-        return board.commands.stream().filter(c -> "OPEN".equals(c.path("type").asString())
-                && "DROP_OFF".equals(c.path("purpose").asString())).count();
+        long opens = 0;
+        for (JsonNode c : board.commands) {
+            if ("OPEN".equals(c.path("type").asString()) && "DROP_OFF".equals(c.path("purpose").asString())) {
+                opens++;
+            }
+        }
+        return opens;
     }
 
     /** Đặt rồi hủy khi chưa gửi đồ: ngăn được nhả, tủ có tin realtime. */
@@ -411,7 +533,12 @@ class LaundryLockerFlowTest {
         JsonNode cancelled = api.post("/api/orders/" + id + "/cancel", Api.bearer(customer), null);
         assertThat(cancelled.path("status").asString()).isEqualTo("CANCELLED");
         assertThat(api.get("/api/public/laundry", null).path("freeCompartments").asLong()).isEqualTo(freeBefore);
-        await(() -> lockerTopic.size() > seen, "realtime: ngăn được nhả");
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return lockerTopic.size() > seen;
+            }
+        }, "realtime: ngăn được nhả");
     }
 
     // ---- helpers ----
@@ -493,7 +620,11 @@ class LaundryLockerFlowTest {
         @Override
         public Object fromMessage(Message<?> message, Class<?> targetClass) {
             Object p = message.getPayload();
-            return p instanceof byte[] b ? new String(b, StandardCharsets.UTF_8) : String.valueOf(p);
+            if (p instanceof byte[]) {
+                byte[] b = (byte[]) p;
+                return new String(b, StandardCharsets.UTF_8);
+            }
+            return String.valueOf(p);
         }
 
         @Override

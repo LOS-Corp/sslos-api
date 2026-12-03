@@ -4,13 +4,13 @@ import com.laundry.kiosk.KioskAuthService;
 import com.laundry.security.Actor;
 import com.laundry.security.JwtService;
 import com.laundry.security.Role;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.springframework.messaging.MessageDeliveryException;
 
 import java.security.Principal;
 import java.time.Clock;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,9 +36,24 @@ class RealtimeConfigTest {
     @Test
     void rejectsCustomerMissingOrInvalidToken() {
         String customer = jwt.issue(UUID.randomUUID(), "a@b.c", List.of(Role.CUSTOMER));
-        assertThatThrownBy(() -> config.authenticate("Bearer " + customer, null)).isInstanceOf(MessageDeliveryException.class);
-        assertThatThrownBy(() -> config.authenticate(null, null)).isInstanceOf(MessageDeliveryException.class);
-        assertThatThrownBy(() -> config.authenticate("Bearer not-a-jwt", null)).isInstanceOf(MessageDeliveryException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                config.authenticate("Bearer " + customer, null);
+            }
+        }).isInstanceOf(MessageDeliveryException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                config.authenticate(null, null);
+            }
+        }).isInstanceOf(MessageDeliveryException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                config.authenticate("Bearer not-a-jwt", null);
+            }
+        }).isInstanceOf(MessageDeliveryException.class);
     }
 
     @Test
@@ -46,7 +61,12 @@ class RealtimeConfigTest {
         when(kiosks.authenticate("good")).thenReturn(new Actor.Kiosk(UUID.randomUUID(), "K1"));
         when(kiosks.authenticate("bad")).thenReturn(null);
         assertThat(config.authenticate(null, "good")).isNotNull();
-        assertThatThrownBy(() -> config.authenticate(null, "bad")).isInstanceOf(MessageDeliveryException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                config.authenticate(null, "bad");
+            }
+        }).isInstanceOf(MessageDeliveryException.class);
     }
 
     @Test

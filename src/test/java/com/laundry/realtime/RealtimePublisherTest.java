@@ -55,8 +55,12 @@ class RealtimePublisherTest {
 
     private static void commit() {
         List<TransactionSynchronization> syncs = TransactionSynchronizationManager.getSynchronizations();
-        syncs.forEach(TransactionSynchronization::afterCommit);
-        syncs.forEach(s -> s.afterCompletion(TransactionSynchronization.STATUS_COMMITTED));
+        for (TransactionSynchronization s : syncs) {
+            s.afterCommit();
+        }
+        for (TransactionSynchronization s : syncs) {
+            s.afterCompletion(TransactionSynchronization.STATUS_COMMITTED);
+        }
     }
 
     @Test

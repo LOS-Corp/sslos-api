@@ -1,5 +1,6 @@
 package com.laundry.order;
 
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -32,15 +33,19 @@ class FoundItemRulesTest {
 
     @Test
     void descriptionIsBuiltFromPickedCategoriesAndNote() {
-        var towel = new FoundItemService.ItemCount(FoundItem.Category.TOWEL, 2);
-        var clothes = new FoundItemService.ItemCount(FoundItem.Category.CLOTHES, 1);
+        FoundItemService.ItemCount towel = new FoundItemService.ItemCount(FoundItem.Category.TOWEL, 2);
+        FoundItemService.ItemCount clothes = new FoundItemService.ItemCount(FoundItem.Category.CLOTHES, 1);
         // Thứ tự cố định theo loại, gộp loại chọn trùng, ghi chú đứng sau.
         assertThat(FoundItemService.describe(List.of(towel, clothes, new FoundItemService.ItemCount(
                 FoundItem.Category.TOWEL, 1)), "  áo khoác xanh ")).isEqualTo("Quần áo (1), Khăn (3) — áo khoác xanh");
         assertThat(FoundItemService.describe(List.of(clothes), null)).isEqualTo("Quần áo (1)");
         assertThat(FoundItemService.describe(null, "ví đen")).isEqualTo("ví đen");
-        assertThatThrownBy(() -> FoundItemService.describe(List.of(), " "))
-                .isInstanceOf(com.laundry.common.error.BusinessException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                FoundItemService.describe(List.of(), " ");
+            }
+        }).isInstanceOf(com.laundry.common.error.BusinessException.class);
     }
 
     @Test

@@ -1,10 +1,12 @@
 package com.laundry.assisted;
 
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -37,7 +39,14 @@ class LaundryPricingTest {
         // 4,5 kg x 12.000 = 54.000; + chăn 40.000 = 94.000; phụ phí 50% = 47.000
         assertThat(q.getBillableWeightKg()).isEqualByComparingTo("4.5");
         assertThat(q.getAmount()).isEqualTo(141_000);
-        assertThat(q.getLines()).extracting(LaundryPricing.Line::getType).containsExactly(LaundryPricing.LineType.WEIGHT,
+        Function<LaundryPricing.Line, LaundryPricing.LineType> lineType =
+                new Function<LaundryPricing.Line, LaundryPricing.LineType>() {
+                    @Override
+                    public LaundryPricing.LineType apply(LaundryPricing.Line line) {
+                        return line.getType();
+                    }
+                };
+        assertThat(q.getLines()).extracting(lineType).containsExactly(LaundryPricing.LineType.WEIGHT,
                 LaundryPricing.LineType.SPECIAL_ITEM, LaundryPricing.LineType.REJECTED_ITEM,
                 LaundryPricing.LineType.EXPRESS_SURCHARGE);
         assertThat(q.getLines().get(2).getAmount()).isZero();
@@ -51,9 +60,13 @@ class LaundryPricingTest {
 
     @Test
     void rejectsNonPositiveQuantity() {
-        assertThatThrownBy(() -> LaundryPricing.quote(new BigDecimal("3"), MIN, STEP, 12_000, 0, 36_000, List.of(
-                new LaundryPricing.ItemInput(LaundryPricing.LineType.IRONING, "Ủi", BigDecimal.ZERO, 5_000))))
-                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                LaundryPricing.quote(new BigDecimal("3"), MIN, STEP, 12_000, 0, 36_000, List.of(
+                        new LaundryPricing.ItemInput(LaundryPricing.LineType.IRONING, "Ủi", BigDecimal.ZERO, 5_000)));
+            }
+        }).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

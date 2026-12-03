@@ -6,8 +6,11 @@ import com.laundry.payment.PaymentService;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
 import com.laundry.user.UserRepository;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.invocation.InvocationOnMock;
+import org.mockito.stubbing.Answer;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
@@ -52,8 +55,18 @@ class VoucherServiceTest {
         settings.setVoucherValidDays(30);
         settings.setVoucherMinOrderVnd(10_000);
         when(store.settings()).thenReturn(settings);
-        when(vouchers.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
-        when(orders.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        when(vouchers.saveAndFlush(any())).thenAnswer(new Answer<Object>() {
+            @Override
+            public Object answer(InvocationOnMock i) {
+                return i.getArgument(0);
+            }
+        });
+        when(orders.saveAndFlush(any())).thenAnswer(new Answer<Object>() {
+            @Override
+            public Object answer(InvocationOnMock i) {
+                return i.getArgument(0);
+            }
+        });
         when(support.policy(any())).thenReturn(BusinessRulesTest.P);   // tiền giữ chỗ 20%, làm tròn 1.000
         service = new VoucherService(vouchers, orders, legs, foundItems, mock(UserRepository.class), store, payments,
                 notifications, mock(OrderEventLog.class), support, mock(JdbcTemplate.class),
@@ -102,7 +115,12 @@ class VoucherServiceTest {
         verify(payments).cancelPending(o.getId());   // QR cũ theo giá cũ bị hủy
 
         Order other = order(Order.Channel.KIOSK, 30_000);
-        assertThatThrownBy(() -> service.apply(other, "SACH7K3Q9X")).hasMessageContaining("đã được dùng");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(other, "SACH7K3Q9X");
+            }
+        }).hasMessageContaining("đã được dùng");
     }
 
     @Test
@@ -119,34 +137,65 @@ class VoucherServiceTest {
     void refusesExpiredRevokedOwnOrderSmallOrderAndPaidOrder() {
         Voucher expired = voucher("SACHEXPIRE");
         expired.setExpiresAt(NOW.minusSeconds(1));
-        assertThatThrownBy(() -> service.apply(order(Order.Channel.KIOSK, 30_000), "SACHEXPIRE"))
-                .hasMessageContaining("hết hạn");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(order(Order.Channel.KIOSK, 30_000), "SACHEXPIRE");
+            }
+        }).hasMessageContaining("hết hạn");
 
         Voucher revoked = voucher("SACHREVOKE");
         revoked.setStatus(Voucher.Status.REVOKED);
-        assertThatThrownBy(() -> service.apply(order(Order.Channel.KIOSK, 30_000), "SACHREVOKE"))
-                .hasMessageContaining("thu hồi");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(order(Order.Channel.KIOSK, 30_000), "SACHREVOKE");
+            }
+        }).hasMessageContaining("thu hồi");
 
         Voucher own = voucher("SACHOWNORD");
         Order source = order(Order.Channel.KIOSK, 30_000);
         own.setSourceOrderId(source.getId());
-        assertThatThrownBy(() -> service.apply(source, "SACHOWNORD")).hasMessageContaining("lần giặt / sấy sau");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(source, "SACHOWNORD");
+            }
+        }).hasMessageContaining("lần giặt / sấy sau");
 
         voucher("SACHSMALL2");
-        assertThatThrownBy(() -> service.apply(order(Order.Channel.KIOSK, 8000), "SACHSMALL2"))
-                .hasMessageContaining("10.000");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(order(Order.Channel.KIOSK, 8000), "SACHSMALL2");
+            }
+        }).hasMessageContaining("10.000");
 
         voucher("SACHPAID22");
         Order paid = order(Order.Channel.APP, 30_000);
         paid.setPaidAmount(6000);
-        assertThatThrownBy(() -> service.apply(paid, "SACHPAID22")).hasMessageContaining("trước khi thanh toán");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(paid, "SACHPAID22");
+            }
+        }).hasMessageContaining("trước khi thanh toán");
 
         Order laundry = order(Order.Channel.KIOSK, 30_000);
         laundry.setService(Order.Service.LAUNDRY);
-        assertThatThrownBy(() -> service.apply(laundry, "SACHPAID22")).hasMessageContaining("tự phục vụ");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(laundry, "SACHPAID22");
+            }
+        }).hasMessageContaining("tự phục vụ");
 
-        assertThatThrownBy(() -> service.apply(order(Order.Channel.KIOSK, 30_000), "KHONGCO"))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("không đúng");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(order(Order.Channel.KIOSK, 30_000), "KHONGCO");
+            }
+        }).isInstanceOf(BusinessException.class).hasMessageContaining("không đúng");
     }
 
     @Test
@@ -296,8 +345,12 @@ class VoucherServiceTest {
         assertThat(service.pendingForReceipt(o)).isSameAs(v);
 
         when(vouchers.lockByCode(v.getCode())).thenReturn(Optional.of(v));
-        assertThatThrownBy(() -> service.apply(order(Order.Channel.KIOSK, 30_000), v.getCode()))
-                .hasMessageContaining("chưa có hiệu lực");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(order(Order.Channel.KIOSK, 30_000), v.getCode());
+            }
+        }).hasMessageContaining("chưa có hiệu lực");
     }
 
     @Test
