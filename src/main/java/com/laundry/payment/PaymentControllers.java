@@ -49,10 +49,9 @@ public final class PaymentControllers {
             long orderCode = data.path("orderCode").asLong(0);
             String reference = data.path("reference").asString("");
             String key = orderCode + ":" + reference;
-            List<Long> ids = jdbc.queryForList("""
-                    insert into payment_webhook_events (provider, event_key, signature_valid, payload)
-                    values ('PAYOS', ?, ?, cast(? as jsonb)) on conflict (provider, event_key) do nothing returning id
-                    """, Long.class, key, valid, mapper.writeValueAsString(body));
+            List<Long> ids = jdbc.queryForList("insert into payment_webhook_events (provider, event_key, signature_valid, payload)\n"
+                    + "values ('PAYOS', ?, ?, cast(? as jsonb)) on conflict (provider, event_key) do nothing returning id\n",
+                    Long.class, key, valid, mapper.writeValueAsString(body));
             if (ids.isEmpty()) return Map.of("success", true, "duplicate", true);
             long eventId = ids.get(0);
             if (!valid) {

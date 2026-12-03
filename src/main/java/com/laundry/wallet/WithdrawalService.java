@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Rút ví (§15.2): giữ tiền ngay; chủ cửa hàng chuyển khoản trong 3 ngày làm việc, đính chứng từ mới hoàn tất. */
@@ -129,7 +130,11 @@ public class WithdrawalService {
     }
 
     private WalletWithdrawal locked(UUID id) {
-        return withdrawals.lock(id).orElseThrow(() -> BusinessException.notFound("yêu cầu rút"));
+        Optional<WalletWithdrawal> found = withdrawals.lock(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("yêu cầu rút");
+        }
+        return found.get();
     }
 
     private static void requirePending(WalletWithdrawal w) {

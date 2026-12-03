@@ -25,11 +25,30 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.function.Function;
 
 public final class WalletControllers {
 
     private WalletControllers() {
     }
+
+    /** Đổi dòng sổ cái thành dữ liệu trả về (dùng cho trang kết quả). */
+    private static final Function<WalletTransaction, EntryView> TO_ENTRY_VIEW =
+            new Function<WalletTransaction, EntryView>() {
+                @Override
+                public EntryView apply(WalletTransaction t) {
+                    return EntryView.of(t);
+                }
+            };
+
+    /** Đổi yêu cầu rút thành dữ liệu trả về (dùng cho trang kết quả). */
+    private static final Function<WalletWithdrawal, WithdrawalView> TO_WITHDRAWAL_VIEW =
+            new Function<WalletWithdrawal, WithdrawalView>() {
+                @Override
+                public WithdrawalView apply(WalletWithdrawal w) {
+                    return WithdrawalView.of(w);
+                }
+            };
 
     @Getter
     @EqualsAndHashCode
@@ -193,13 +212,13 @@ public final class WalletControllers {
         public PageResponse<EntryView> transactions(@RequestParam(defaultValue = "0") int page,
                                                     @RequestParam(defaultValue = "20") int size) {
             return PageResponse.of(ledger.findByUserIdOrderByCreatedAtDesc(Actor.userId(),
-                    PageRequest.of(page, Math.min(size, 100))), EntryView::of);
+                    PageRequest.of(page, Math.min(size, 100))), TO_ENTRY_VIEW);
         }
 
         @GetMapping("/api/wallet/withdrawals")
         public PageResponse<WithdrawalView> myWithdrawals(@RequestParam(defaultValue = "0") int page,
                                                           @RequestParam(defaultValue = "20") int size) {
-            return PageResponse.of(withdrawals.mine(Actor.userId(), page, size), WithdrawalView::of);
+            return PageResponse.of(withdrawals.mine(Actor.userId(), page, size), TO_WITHDRAWAL_VIEW);
         }
 
         @PostMapping("/api/wallet/withdrawals")
@@ -226,7 +245,7 @@ public final class WalletControllers {
         public PageResponse<WithdrawalView> list(@RequestParam(defaultValue = "PENDING") WalletWithdrawal.Status status,
                                                  @RequestParam(defaultValue = "0") int page,
                                                  @RequestParam(defaultValue = "50") int size) {
-            return PageResponse.of(withdrawals.byStatus(status, page, size), WithdrawalView::of);
+            return PageResponse.of(withdrawals.byStatus(status, page, size), TO_WITHDRAWAL_VIEW);
         }
 
         @PostMapping("/api/owner/withdrawals/{id}/complete")

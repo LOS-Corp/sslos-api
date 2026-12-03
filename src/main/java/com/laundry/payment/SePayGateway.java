@@ -25,7 +25,6 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Cổng thanh toán SePay. Không có API trả link: trình duyệt phải POST một form có chữ ký tới /v1/checkout/init, SePay
@@ -147,16 +146,21 @@ public class SePayGateway {
     public String initCheckout(long code, long amount, String description) {
         if (!props.configured()) return null;
         StringBuilder body = new StringBuilder();
-        checkoutForm(code, amount, description).forEach((k, v) -> {
+        Map<String, String> form = checkoutForm(code, amount, description);
+        for (Map.Entry<String, String> field : form.entrySet()) {
             if (!body.isEmpty()) body.append('&');
-            body.append(URLEncoder.encode(k, StandardCharsets.UTF_8)).append('=').append(URLEncoder.encode(v, StandardCharsets.UTF_8));
-        });
+            String encodedName = URLEncoder.encode(field.getKey(), StandardCharsets.UTF_8);
+            String encodedValue = URLEncoder.encode(field.getValue(), StandardCharsets.UTF_8);
+            body.append(encodedName).append('=').append(encodedValue);
+        }
         try {
             HttpResponse<Void> res = browser.send(HttpRequest.newBuilder(URI.create(props.checkoutUrl()))
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(), HttpResponse.BodyHandlers.discarding());
-            String location = res.headers().firstValue("Location").orElse(null);
+            // Giá trị đầu tiên của header Location (nếu có).
+            List<String> locations = res.headers().allValues("Location");
+            String location = locations.isEmpty() ? null : locations.get(0);
             if (res.statusCode() / 100 == 3 && location != null && location.contains("/v1/checkout")) {
                 URI target = URI.create(props.checkoutUrl()).resolve(location);
                 if ("https".equals(target.getScheme()) && target.getHost() != null && target.getHost().endsWith("sepay.vn")) {

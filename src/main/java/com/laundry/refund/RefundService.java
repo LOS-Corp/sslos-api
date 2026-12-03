@@ -80,7 +80,13 @@ public class RefundService {
         r.setAmount(p.getAmount());
         r.setKind(Refund.Kind.AUTO);
         r.setReasonCode(reason);
-        Order order = p.getOrderId() == null ? null : orders.findById(p.getOrderId()).orElse(null);
+        Order order = null;
+        if (p.getOrderId() != null) {
+            Optional<Order> found = orders.findById(p.getOrderId());
+            if (found.isPresent()) {
+                order = found.get();
+            }
+        }
         if (order != null && order.getCustomerId() != null) {
             r.setDestination(Refund.Destination.WALLET);
             r.setRecipientUserId(order.getCustomerId());
@@ -105,9 +111,18 @@ public class RefundService {
     public Refund exception(UUID orderId, long amount, String reasonText) {
         String reason = Reasons.require(reasonText);
         if (amount <= 0) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số tiền phải lớn hơn 0");
-        Order order = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
-        long pendingOthers = refunds.findByOrderIdOrderByCreatedAt(orderId).stream()
-                .filter(x -> x.getStatus() == Refund.Status.PENDING_APPROVAL).mapToLong(Refund::getAmount).sum();
+        Optional<Order> lockedOrder = orders.lock(orderId);
+        if (!lockedOrder.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order order = lockedOrder.get();
+        // Tổng các khoản hoàn khác của đơn đang chờ duyệt.
+        long pendingOthers = 0;
+        for (Refund x : refunds.findByOrderIdOrderByCreatedAt(orderId)) {
+            if (x.getStatus() == Refund.Status.PENDING_APPROVAL) {
+                pendingOthers += x.getAmount();
+            }
+        }
         long refundable = order.getPaidAmount() - order.getRefundedAmount() - order.getForfeitedAmount() - pendingOthers;
         // Phần cửa hàng đã giữ (hủy muộn) vẫn hoàn ngoại lệ được, miễn tổng hoàn không vượt số đã trả.
         long cap = order.getPaidAmount() - order.getRefundedAmount() - pendingOthers;
@@ -130,9 +145,9 @@ public class RefundService {
 
     @Transactional
     public Refund approve(UUID refundId) {
-        Refund r = refunds.lock(refundId).orElseThrow(() -> BusinessException.notFound("khoản hoàn"));
+        Refund r = lockRefund(refundId);
         if (r.getStatus() != Refund.Status.PENDING_APPROVAL) throw new BusinessException(ErrorCode.ORDER_STATE, "Khoản hoàn đã được xử lý");
-        Order order = orders.lock(r.getOrderId()).orElseThrow();
+        Order order = orders.lock(r.getOrderId()).get();
         long refundable = order.getPaidAmount() - order.getRefundedAmount() - order.getForfeitedAmount();
         approveInternal(order, r, Actor.userId(), r.getAmount() > refundable);
         audit.user("REFUND_APPROVED", "refund", refundId.toString(), "Duyệt hoàn ngoại lệ", null,
@@ -143,7 +158,7 @@ public class RefundService {
     @Transactional
     public Refund reject(UUID refundId, String reasonText) {
         String reason = Reasons.require(reasonText);
-        Refund r = refunds.lock(refundId).orElseThrow(() -> BusinessException.notFound("khoản hoàn"));
+        Refund r = lockRefund(refundId);
         if (r.getStatus() != Refund.Status.PENDING_APPROVAL) throw new BusinessException(ErrorCode.ORDER_STATE, "Khoản hoàn đã được xử lý");
         r.setStatus(Refund.Status.REJECTED);
         r.setRejectedReason(reason);
@@ -156,7 +171,7 @@ public class RefundService {
     /** Nhân viên đã chuyển khoản / trả tại quầy cho khoản hoàn không vào ví. */
     @Transactional
     public Refund complete(UUID refundId, String transferReference, UUID proofAttachmentId) {
-        Refund r = refunds.lock(refundId).orElseThrow(() -> BusinessException.notFound("khoản hoàn"));
+        Refund r = lockRefund(refundId);
         if (r.getStatus() != Refund.Status.APPROVED || r.getDestination() == Refund.Destination.WALLET) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Khoản hoàn không chờ chuyển tiền");
         }
@@ -180,6 +195,15 @@ public class RefundService {
     }
 
     // ---- nội bộ ----
+
+    /** Khóa khoản hoàn để xử lý; không có thì báo không tìm thấy. */
+    private Refund lockRefund(UUID refundId) {
+        Optional<Refund> locked = refunds.lock(refundId);
+        if (!locked.isPresent()) {
+            throw BusinessException.notFound("khoản hoàn");
+        }
+        return locked.get();
+    }
 
     private void approveInternal(Order order, Refund r, UUID approver, boolean touchesForfeit) {
         r.setStatus(Refund.Status.APPROVED);

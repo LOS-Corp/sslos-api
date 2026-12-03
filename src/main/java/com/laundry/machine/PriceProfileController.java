@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -142,7 +143,14 @@ public class PriceProfileController {
     }
 
     private static List<PriceProfileService.PackView> packs(List<PackBody> packs) {
-        return packs == null ? List.of() : packs.stream().map(PackBody::toView).toList();
+        if (packs == null) {
+            return List.of();
+        }
+        List<PriceProfileService.PackView> views = new ArrayList<>();
+        for (PackBody body : packs) {
+            views.add(body.toView());
+        }
+        return views;
     }
 
     /** profileId null = gỡ khỏi profile, máy giữ giá hiện tại làm giá riêng. */

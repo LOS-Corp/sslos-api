@@ -19,9 +19,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -40,7 +42,11 @@ public class MachineService {
     private final Clock clock;
 
     public Machine get(UUID id) {
-        return machines.findById(id).orElseThrow(() -> BusinessException.notFound("máy"));
+        Optional<Machine> found = machines.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        return found.get();
     }
 
     @Transactional(readOnly = true)
@@ -48,15 +54,29 @@ public class MachineService {
         List<Machine> all = includeRetired ? machines.listAll() : machines.listInService();
         Map<UUID, MachineStatusResolver.Live> live = statusResolver.resolve(all);
         Map<UUID, String> names = new java.util.HashMap<>();
-        profiles.findAll().forEach(p -> names.put(p.getId(), p.getName()));
-        return all.stream().map(m -> MachineView.of(m, live.get(m.getId()), packViews(m), names.get(m.getPriceProfileId()))).toList();
+        for (PriceProfile p : profiles.findAll()) {
+            names.put(p.getId(), p.getName());
+        }
+        List<MachineView> result = new ArrayList<>();
+        for (Machine m : all) {
+            MachineStatusResolver.Live machineLive = live.get(m.getId());
+            List<PackView> machinePacks = packViews(m);
+            String profileName = names.get(m.getPriceProfileId());
+            result.add(MachineView.of(m, machineLive, machinePacks, profileName));
+        }
+        return result;
     }
 
     @Transactional(readOnly = true)
     public MachineView view(UUID id) {
         Machine m = get(id);
-        String profileName = m.getPriceProfileId() == null ? null
-                : profiles.findById(m.getPriceProfileId()).map(PriceProfile::getName).orElse(null);
+        String profileName = null;
+        if (m.getPriceProfileId() != null) {
+            Optional<PriceProfile> profile = profiles.findById(m.getPriceProfileId());
+            if (profile.isPresent()) {
+                profileName = profile.get().getName();
+            }
+        }
         return MachineView.of(m, statusResolver.resolve(m), packViews(m), profileName);
     }
 
@@ -97,8 +117,15 @@ public class MachineService {
             after.put("capacityKg", body.getCapacityKg());
             m.setCapacityKg(body.getCapacityKg());
             // Profile giá theo công suất chỉ áp cho đúng số kg: đổi công suất thì máy tách khỏi profile đó.
-            boolean capacityBound = m.getPriceProfileId() != null && profiles.findById(m.getPriceProfileId())
-                    .map(p -> p.getCapacityKg() != null && p.getCapacityKg().compareTo(body.getCapacityKg()) != 0).orElse(false);
+            boolean capacityBound = false;
+            if (m.getPriceProfileId() != null) {
+                Optional<PriceProfile> profile = profiles.findById(m.getPriceProfileId());
+                if (profile.isPresent()) {
+                    PriceProfile p = profile.get();
+                    capacityBound = p.getCapacityKg() != null
+                            && p.getCapacityKg().compareTo(body.getCapacityKg()) != 0;
+                }
+            }
             if (capacityBound) detachProfile(m, before, after);
         }
         if (body.getCycleMinutes() != null && body.getCycleMinutes() != m.getCycleMinutes()) {
@@ -140,7 +167,11 @@ public class MachineService {
     @Transactional
     public MachineView setStatus(UUID id, Machine.AdminStatus status, String rawReason) {
         String reason = Reasons.require(rawReason);
-        Machine m = machines.lock(id).orElseThrow(() -> BusinessException.notFound("máy"));
+        Optional<Machine> locked = machines.lock(id);
+        if (!locked.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        Machine m = locked.get();
         Machine.AdminStatus before = m.getAdminStatus();
         if (before == status) return view(id);
         m.setAdminStatus(status);
@@ -178,8 +209,11 @@ public class MachineService {
 
     @Transactional
     public PackView updatePack(UUID machineId, UUID packId, MachineDtos.PackBody body) {
-        DryerTimePack p = packs.findById(packId).filter(x -> x.getMachineId().equals(machineId))
-                .orElseThrow(() -> BusinessException.notFound("gói sấy"));
+        Optional<DryerTimePack> found = packs.findById(packId);
+        if (!found.isPresent() || !found.get().getMachineId().equals(machineId)) {
+            throw BusinessException.notFound("gói sấy");
+        }
+        DryerTimePack p = found.get();
         Map<String, Object> before = new LinkedHashMap<>(Map.of("minutes", p.getMinutes(), "priceVnd", p.getPriceVnd(), "active", p.isActive()));
         Map<String, Object> after = new LinkedHashMap<>(Map.of("minutes", body.getMinutes(), "priceVnd", body.getPriceVnd(), "active", body.isActive()));
         p.setMinutes(body.getMinutes());
@@ -193,7 +227,12 @@ public class MachineService {
     // ---- Lịch bảo trì (§6.3) ----
 
     public List<MaintenanceView> maintenance(UUID machineId) {
-        return reservations.upcomingMaintenance(machineId, clock.instant()).stream().map(MaintenanceView::of).toList();
+        List<MachineReservation> upcoming = reservations.upcomingMaintenance(machineId, clock.instant());
+        List<MaintenanceView> result = new ArrayList<>();
+        for (MachineReservation r : upcoming) {
+            result.add(MaintenanceView.of(r));
+        }
+        return result;
     }
 
     /** Trùng lượt đã đặt thì từ chối và liệt kê đơn bị trùng; chủ cửa hàng chuyển/hủy đơn trước (§16). */
@@ -202,11 +241,10 @@ public class MachineService {
         String reason = Reasons.require(rawReason);
         get(machineId);
         if (!endsAt.isAfter(startsAt)) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
-        List<String> clashing = jdbc.queryForList("""
-                select distinct coalesce(o.code, 'BẢO TRÌ') from machine_reservations r
-                left join order_legs l on l.reservation_id = r.id left join orders o on o.id = l.order_id
-                where r.machine_id = ? and r.active and r.starts_at < ? and r.ends_at > ?
-                """, String.class, machineId, Timestamp.from(endsAt), Timestamp.from(startsAt));
+        List<String> clashing = jdbc.queryForList("select distinct coalesce(o.code, 'BẢO TRÌ') from machine_reservations r\n"
+                + "left join order_legs l on l.reservation_id = r.id left join orders o on o.id = l.order_id\n"
+                + "where r.machine_id = ? and r.active and r.starts_at < ? and r.ends_at > ?\n",
+                String.class, machineId, Timestamp.from(endsAt), Timestamp.from(startsAt));
         if (!clashing.isEmpty()) {
             throw new BusinessException(ErrorCode.SCHEDULE_CONFLICT,
                     "Khoảng bảo trì trùng " + clashing.size() + " lượt đã có; chuyển hoặc hủy các đơn đó trước",
@@ -228,9 +266,14 @@ public class MachineService {
 
     @Transactional
     public void cancelMaintenance(UUID machineId, UUID reservationId, String reason) {
-        MachineReservation r = reservations.lock(reservationId)
-                .filter(x -> x.getMachineId().equals(machineId) && x.getKind() == MachineReservation.Kind.MAINTENANCE)
-                .orElseThrow(() -> BusinessException.notFound("lịch bảo trì"));
+        Optional<MachineReservation> locked = reservations.lock(reservationId);
+        if (!locked.isPresent()) {
+            throw BusinessException.notFound("lịch bảo trì");
+        }
+        MachineReservation r = locked.get();
+        if (!r.getMachineId().equals(machineId) || r.getKind() != MachineReservation.Kind.MAINTENANCE) {
+            throw BusinessException.notFound("lịch bảo trì");
+        }
         r.setActive(false);
         realtime.machineChanged(machineId, "MAINTENANCE_CANCELLED");
         audit.user("MACHINE_MAINTENANCE_CANCELLED", "machine", machineId.toString(), Reasons.require(reason),
@@ -239,7 +282,12 @@ public class MachineService {
 
     private List<PackView> packViews(Machine m) {
         if (m.getMachineType() != Machine.Type.DRYER) return List.of();
-        return packs.findByMachineIdOrderByDisplayOrderAscMinutesAsc(m.getId()).stream().map(PackView::of).toList();
+        List<DryerTimePack> machinePacks = packs.findByMachineIdOrderByDisplayOrderAscMinutesAsc(m.getId());
+        List<PackView> result = new ArrayList<>();
+        for (DryerTimePack pack : machinePacks) {
+            result.add(PackView.of(pack));
+        }
+        return result;
     }
 
     /** Bỏ khoảng trắng thừa; chuỗi rỗng thành null (chưa đặt tên). */

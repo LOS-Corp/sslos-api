@@ -66,8 +66,13 @@ public class PaymentService {
         Instant now = clock.instant();
         if (!expiresAt.isAfter(now)) throw new BusinessException(ErrorCode.PAYMENT_EXPIRED);
         if (purpose != PaymentIntent.Purpose.DRYER_EXTENSION) {
-            intents.pending(order.getId()).stream().filter(i -> i.getPurpose() == purpose
-                    || isOrderPayment(i.getPurpose()) && isOrderPayment(purpose)).forEach(this::cancelInternal);
+            for (PaymentIntent i : intents.pending(order.getId())) {
+                boolean samePurpose = i.getPurpose() == purpose
+                        || isOrderPayment(i.getPurpose()) && isOrderPayment(purpose);
+                if (samePurpose) {
+                    cancelInternal(i);
+                }
+            }
             intents.flush();
         }
         PaymentIntent intent = new PaymentIntent();
@@ -75,10 +80,17 @@ public class PaymentService {
         intent.setPurpose(purpose);
         intent.setAmount(amount);
         intent.setExpiresAt(expiresAt);
-        Optional.ofNullable(Actor.current()).ifPresent(a -> {
-            if (a instanceof Actor.User u) intent.setCreatedBy(u.getId());
-            if (a instanceof Actor.Kiosk k) intent.setKioskId(k.getId());
-        });
+        Actor a = Actor.current();
+        if (a != null) {
+            if (a instanceof Actor.User) {
+                Actor.User u = (Actor.User) a;
+                intent.setCreatedBy(u.getId());
+            }
+            if (a instanceof Actor.Kiosk) {
+                Actor.Kiosk k = (Actor.Kiosk) a;
+                intent.setKioskId(k.getId());
+            }
+        }
         long fromWallet = 0;
         if (useWallet && order.getCustomerId() != null && wallets.exists(order.getCustomerId())) {
             Wallet w = wallets.get(order.getCustomerId());
@@ -159,7 +171,7 @@ public class PaymentService {
         if (amount != intent.getGatewayAmount()) {
             return reject(p, Payment.RejectReason.AMOUNT_MISMATCH, Refund.Reason.AMOUNT_MISMATCH);
         }
-        Order order = orders.lock(intent.getOrderId()).orElseThrow();
+        Order order = orders.lock(intent.getOrderId()).get();
         p.setStatus(Payment.Status.CAPTURED);
         payments.saveAndFlush(p);
         order.setPaidAmount(order.getPaidAmount() + amount);
@@ -177,15 +189,23 @@ public class PaymentService {
         if (gateway == null || !gateways.available().contains(gateway)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Cổng thanh toán này chưa được bật");
         }
-        PaymentIntent i = intents.lock(intentId).orElseThrow(() -> BusinessException.notFound("phiếu thu"));
+        Optional<PaymentIntent> locked = intents.lock(intentId);
+        if (!locked.isPresent()) {
+            throw BusinessException.notFound("phiếu thu");
+        }
+        PaymentIntent i = locked.get();
         if (i.getStatus() != PaymentIntent.Status.PENDING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Phiếu thanh toán không còn chờ trả");
         }
         if (i.getGatewayAmount() == 0 || gateway == i.getGateway()) return i;
         if (!clock.instant().isBefore(i.getExpiresAt())) throw new BusinessException(ErrorCode.PAYMENT_EXPIRED);
-        PaymentIntent.Gateway oldGateway = i.getGateway();
-        Long oldCode = i.getPayosOrderCode();
-        String orderCode = orders.findById(i.getOrderId()).map(Order::getCode).orElse("");
+        final PaymentIntent.Gateway oldGateway = i.getGateway();
+        final Long oldCode = i.getPayosOrderCode();
+        String orderCode = "";
+        Optional<Order> order = orders.findById(i.getOrderId());
+        if (order.isPresent() && order.get().getCode() != null) {
+            orderCode = order.get().getCode();
+        }
         Long code = jdbc.queryForObject("select nextval('payos_order_code_seq')", Long.class);
         PaymentGateways.Created link = gateways.create(gateway, code, i.getGatewayAmount(), "SSLOS " + orderCode, i.getExpiresAt());
         i.setPayosOrderCode(code);
@@ -193,24 +213,42 @@ public class PaymentService {
         i.setCheckoutUrl(link.getCheckoutUrl());
         i.setQrCode(link.getQrCode());
         i.setPayosPaymentLinkId(link.getPaymentLinkId());
-        AfterCommit.run(() -> gateways.cancel(oldGateway, oldCode, "Khách đổi cổng thanh toán"));
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                gateways.cancel(oldGateway, oldCode, "Khách đổi cổng thanh toán");
+            }
+        });
         return i;
     }
 
     /** Phiếu quá hạn: EXPIRED, hủy link payOS (SePay không có link), báo module đơn. */
     @Transactional
     public void expire(UUID intentId) {
-        intents.lock(intentId).filter(i -> i.getStatus() == PaymentIntent.Status.PENDING).ifPresent(i -> {
-            i.setStatus(PaymentIntent.Status.EXPIRED);
-            AfterCommit.run(() -> gateways.cancel(i, "Hết hạn"));
-            events.publishEvent(new PaymentEvents.IntentExpired(i.getId(), i.getOrderId(), i.getPurpose()));
+        Optional<PaymentIntent> locked = intents.lock(intentId);
+        if (!locked.isPresent()) {
+            return;
+        }
+        final PaymentIntent i = locked.get();
+        if (i.getStatus() != PaymentIntent.Status.PENDING) {
+            return;
+        }
+        i.setStatus(PaymentIntent.Status.EXPIRED);
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                gateways.cancel(i, "Hết hạn");
+            }
         });
+        events.publishEvent(new PaymentEvents.IntentExpired(i.getId(), i.getOrderId(), i.getPurpose()));
     }
 
     /** Hủy các phiếu đang mở của đơn (đơn bị hủy / nhả chỗ). */
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelPending(UUID orderId) {
-        intents.pending(orderId).forEach(this::cancelInternal);
+        for (PaymentIntent i : intents.pending(orderId)) {
+            cancelInternal(i);
+        }
     }
 
     public List<UUID> expiredIntents() {
@@ -226,13 +264,22 @@ public class PaymentService {
     }
 
     public PaymentIntent intent(UUID id) {
-        return intents.findById(id).orElseThrow(() -> BusinessException.notFound("phiếu thu"));
+        Optional<PaymentIntent> found = intents.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("phiếu thu");
+        }
+        return found.get();
     }
 
     /** Tổng đã trừ ví cho một phiếu (để hoàn khi phiếu bị bỏ dở). */
     public long walletCaptured(UUID orderId, UUID intentId) {
-        return payments.capturedFor(orderId, intentId).stream()
-                .filter(p -> p.getMethod() == Payment.Method.WALLET).mapToLong(Payment::getAmount).sum();
+        long total = 0;
+        for (Payment p : payments.capturedFor(orderId, intentId)) {
+            if (p.getMethod() == Payment.Method.WALLET) {
+                total += p.getAmount();
+            }
+        }
+        return total;
     }
 
     private void markPaid(PaymentIntent intent, Instant now) {
@@ -250,10 +297,15 @@ public class PaymentService {
         return p;
     }
 
-    private void cancelInternal(PaymentIntent i) {
+    private void cancelInternal(final PaymentIntent i) {
         if (i.getStatus() != PaymentIntent.Status.PENDING) return;
         i.setStatus(PaymentIntent.Status.CANCELLED);
-        AfterCommit.run(() -> gateways.cancel(i, "Thay bằng phiếu mới"));
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                gateways.cancel(i, "Thay bằng phiếu mới");
+            }
+        });
     }
 
     private Payment newPayment(UUID orderId, UUID intentId, Payment.Method method, long amount, Instant now) {

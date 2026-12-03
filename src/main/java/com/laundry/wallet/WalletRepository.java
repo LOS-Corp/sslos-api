@@ -21,13 +21,11 @@ public interface WalletRepository extends JpaRepository<Wallet, UUID> {
     void insertIfMissing(UUID userId);
 
     /** Ví có số dư khác tổng sổ cái (đối soát §15.2). */
-    @Query(value = """
-            select w.user_id as userId, w.balance as balance, w.held_balance as held,
-                   coalesce(sum(t.amount), 0) as ledgerBalance, coalesce(sum(t.held_delta), 0) as ledgerHeld
-            from wallets w left join wallet_transactions t on t.user_id = w.user_id
-            group by w.user_id, w.balance, w.held_balance
-            having w.balance <> coalesce(sum(t.amount), 0) or w.held_balance <> coalesce(sum(t.held_delta), 0)
-            """, nativeQuery = true)
+    @Query(value = "select w.user_id as userId, w.balance as balance, w.held_balance as held,\n"
+            + "       coalesce(sum(t.amount), 0) as ledgerBalance, coalesce(sum(t.held_delta), 0) as ledgerHeld\n"
+            + "from wallets w left join wallet_transactions t on t.user_id = w.user_id\n"
+            + "group by w.user_id, w.balance, w.held_balance\n"
+            + "having w.balance <> coalesce(sum(t.amount), 0) or w.held_balance <> coalesce(sum(t.held_delta), 0)\n", nativeQuery = true)
     List<Mismatch> mismatches();
 
     interface Mismatch {

@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Mỗi đêm so số dư ví với tổng sổ cái (§15.2). Lệch thì ghi wallet_reconciliations để chủ cửa hàng xem. */
@@ -32,15 +33,21 @@ public class WalletReconciliationJob {
         LocalDate day = LocalDate.now(clock.withZone(ZoneId.of("Asia/Ho_Chi_Minh")));
         List<WalletRepository.Mismatch> mismatches = wallets.mismatches();
         long checked = wallets.count();
-        String json = mapper.writeValueAsString(mismatches.stream().map(m -> java.util.Map.of(
-                "userId", m.getUserId(), "balance", m.getBalance(), "held", m.getHeld(),
-                "ledgerBalance", m.getLedgerBalance(), "ledgerHeld", m.getLedgerHeld())).toList());
-        jdbc.update("""
-                insert into wallet_reconciliations (run_date, finished_at, wallets_checked, mismatch_count, mismatches)
-                values (?, now(), ?, ?, cast(? as jsonb))
-                on conflict (run_date) do update set finished_at = now(), wallets_checked = excluded.wallets_checked,
-                    mismatch_count = excluded.mismatch_count, mismatches = excluded.mismatches
-                """, day, checked, mismatches.size(), json);
+        List<java.util.Map<String, Object>> rows = new ArrayList<>();
+        for (WalletRepository.Mismatch m : mismatches) {
+            java.util.Map<String, Object> row = java.util.Map.of(
+                    "userId", m.getUserId(), "balance", m.getBalance(), "held", m.getHeld(),
+                    "ledgerBalance", m.getLedgerBalance(), "ledgerHeld", m.getLedgerHeld());
+            rows.add(row);
+        }
+        String json = mapper.writeValueAsString(rows);
+        jdbc.update("insert into wallet_reconciliations (run_date, finished_at, wallets_checked, mismatch_count,"
+                + " mismatches)\n"
+                + "values (?, now(), ?, ?, cast(? as jsonb))\n"
+                + "on conflict (run_date) do update set finished_at = now(),"
+                + " wallets_checked = excluded.wallets_checked,\n"
+                + "    mismatch_count = excluded.mismatch_count, mismatches = excluded.mismatches\n",
+                day, checked, mismatches.size(), json);
         if (!mismatches.isEmpty()) log.error("Wallet reconciliation {}: {} wallet(s) differ from the ledger", day, mismatches.size());
     }
 }
