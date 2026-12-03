@@ -13,13 +13,19 @@ import lombok.ToString;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryUsage;
+import java.lang.management.RuntimeMXBean;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -92,14 +98,18 @@ public class SystemController {
         components.add(database());
         components.add(broker());
         components.add(devices());
-        Level overall = components.stream().map(Component::getLevel)
-                .reduce(Level.UP, (a, b) -> a.ordinal() >= b.ordinal() ? a : b);
+        // Mức chung là mức tệ nhất trong các thành phần.
+        Level overall = Level.UP;
+        for (Component component : components) {
+            Level level = component.getLevel();
+            overall = overall.ordinal() >= level.ordinal() ? overall : level;
+        }
         return new Health(overall, clock.instant(), components);
     }
 
     private Component backend() {
-        var runtime = ManagementFactory.getRuntimeMXBean();
-        var memory = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
+        RuntimeMXBean runtime = ManagementFactory.getRuntimeMXBean();
+        MemoryUsage memory = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage();
         Map<String, Object> d = new LinkedHashMap<>();
         d.put("application", appName);
         d.put("startedAt", Instant.ofEpochMilli(runtime.getStartTime()).toString());
@@ -151,35 +161,38 @@ public class SystemController {
         boolean tls = reachable(mqtt.getHost(), mqtt.getDeviceTlsPort());
         d.put("backendSession", session);
         d.put("deviceTlsListener", tls);
-        if (session && tls) return new Component("broker", "EMQX (MQTT)", Level.UP, "Backend đã nối broker; cổng TLS cho bo đang mở", d);
-        if (!session) return new Component("broker", "EMQX (MQTT)", Level.DOWN, "Backend chưa nối được broker: bo không nhận lệnh", d);
+        if (session && tls) {
+            return new Component("broker", "EMQX (MQTT)", Level.UP, "Backend đã nối broker; cổng TLS cho bo đang mở", d);
+        }
+        if (!session) {
+            return new Component("broker", "EMQX (MQTT)", Level.DOWN, "Backend chưa nối được broker: bo không nhận lệnh", d);
+        }
         return new Component("broker", "EMQX (MQTT)", Level.DEGRADED,
                 "Không mở được cổng TLS " + mqtt.getDeviceTlsPort() + ": bo mới không kết nối được", d);
     }
 
     private Component devices() {
-        Map<String, Object> d = new LinkedHashMap<>();
+        final Map<String, Object> d = new LinkedHashMap<>();
         try {
-            jdbc.query("""
-                    select count(*) filter (where link_state = 'BOUND'),
-                           count(*) filter (where link_state = 'BOUND' and online),
-                           count(*) filter (where link_state = 'PENDING'),
-                           count(*) filter (where link_state = 'VERIFIED'),
-                           max(last_seen_at)
-                    from devices
-                    """, rs -> {
-                d.put("bound", rs.getLong(1));
-                d.put("online", rs.getLong(2));
-                d.put("pendingApproval", rs.getLong(3));
-                d.put("approvedUnbound", rs.getLong(4));
-                Timestamp last = rs.getTimestamp(5);
-                d.put("lastSeenAt", last == null ? null : last.toInstant().toString());
+            jdbc.query("select count(*) filter (where link_state = 'BOUND'),\n"
+                    + "       count(*) filter (where link_state = 'BOUND' and online),\n"
+                    + "       count(*) filter (where link_state = 'PENDING'),\n"
+                    + "       count(*) filter (where link_state = 'VERIFIED'),\n"
+                    + "       max(last_seen_at)\n"
+                    + "from devices\n", new RowCallbackHandler() {
+                @Override
+                public void processRow(ResultSet rs) throws SQLException {
+                    d.put("bound", rs.getLong(1));
+                    d.put("online", rs.getLong(2));
+                    d.put("pendingApproval", rs.getLong(3));
+                    d.put("approvedUnbound", rs.getLong(4));
+                    Timestamp last = rs.getTimestamp(5);
+                    d.put("lastSeenAt", last == null ? null : last.toInstant().toString());
+                }
             });
-            List<String> offline = jdbc.queryForList("""
-                    select coalesce(m.code, l.code, d.id) from devices d
-                    left join machines m on m.id = d.machine_id left join lockers l on l.id = d.locker_id
-                    where d.link_state = 'BOUND' and not d.online order by 1 limit 20
-                    """, String.class);
+            List<String> offline = jdbc.queryForList("select coalesce(m.code, l.code, d.id) from devices d\n"
+                    + "left join machines m on m.id = d.machine_id left join lockers l on l.id = d.locker_id\n"
+                    + "where d.link_state = 'BOUND' and not d.online order by 1 limit 20\n", String.class);
             d.put("offline", offline);
             long bound = (long) d.get("bound");
             long online = (long) d.get("online");
@@ -250,84 +263,116 @@ public class SystemController {
         Timestamp since = Timestamp.from(now.minus(Duration.ofDays(span)));
         ZoneId zone = ZoneId.of(jdbc.queryForObject("select timezone from store_settings where id = 1", String.class));
 
-        Map<String, Long> users = jdbc.queryForObject("""
-                select count(*),
-                       count(*) filter (where exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'CUSTOMER')),
-                       count(*) filter (where exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'STAFF')),
-                       count(*) filter (where exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'OWNER')),
-                       count(*) filter (where exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'ADMIN')),
-                       count(*) filter (where status <> 'ACTIVE'),
-                       count(*) filter (where created_at >= ?),
-                       count(*) filter (where last_login_at >= ?),
-                       count(*) filter (where booking_banned_until > now())
-                from users u
-                """, (rs, i) -> map("total", rs.getLong(1), "customers", rs.getLong(2), "staff", rs.getLong(3),
-                "owners", rs.getLong(4), "admins", rs.getLong(5), "locked", rs.getLong(6), "newInPeriod", rs.getLong(7),
-                "activeInPeriod", rs.getLong(8), "bookingBanned", rs.getLong(9)), since, since);
+        Map<String, Long> users = jdbc.queryForObject("select count(*),\n"
+                + "       count(*) filter (where exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'CUSTOMER')),\n"
+                + "       count(*) filter (where exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'STAFF')),\n"
+                + "       count(*) filter (where exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'OWNER')),\n"
+                + "       count(*) filter (where exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'ADMIN')),\n"
+                + "       count(*) filter (where status <> 'ACTIVE'),\n"
+                + "       count(*) filter (where created_at >= ?),\n"
+                + "       count(*) filter (where last_login_at >= ?),\n"
+                + "       count(*) filter (where booking_banned_until > now())\n"
+                + "from users u\n", new RowMapper<Map<String, Long>>() {
+            @Override
+            public Map<String, Long> mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return map("total", rs.getLong(1), "customers", rs.getLong(2), "staff", rs.getLong(3),
+                        "owners", rs.getLong(4), "admins", rs.getLong(5), "locked", rs.getLong(6),
+                        "newInPeriod", rs.getLong(7), "activeInPeriod", rs.getLong(8), "bookingBanned", rs.getLong(9));
+            }
+        }, since, since);
 
-        Map<String, Long> orders = jdbc.queryForObject("""
-                select count(*),
-                       count(*) filter (where created_at >= ?),
-                       count(*) filter (where status = 'COMPLETED'),
-                       count(*) filter (where status in ('CONFIRMED', 'IN_PROGRESS')),
-                       count(*) filter (where status = 'CANCELLED'),
-                       count(*) filter (where status = 'NO_SHOW'),
-                       count(*) filter (where channel = 'APP' and created_at >= ?),
-                       count(*) filter (where channel = 'KIOSK' and created_at >= ?)
-                from orders where status <> 'EXPIRED'
-                """, (rs, i) -> map("total", rs.getLong(1), "inPeriod", rs.getLong(2), "completed", rs.getLong(3),
-                "open", rs.getLong(4), "cancelled", rs.getLong(5), "noShow", rs.getLong(6), "appInPeriod", rs.getLong(7),
-                "kioskInPeriod", rs.getLong(8)), since, since, since);
+        Map<String, Long> orders = jdbc.queryForObject("select count(*),\n"
+                + "       count(*) filter (where created_at >= ?),\n"
+                + "       count(*) filter (where status = 'COMPLETED'),\n"
+                + "       count(*) filter (where status in ('CONFIRMED', 'IN_PROGRESS')),\n"
+                + "       count(*) filter (where status = 'CANCELLED'),\n"
+                + "       count(*) filter (where status = 'NO_SHOW'),\n"
+                + "       count(*) filter (where channel = 'APP' and created_at >= ?),\n"
+                + "       count(*) filter (where channel = 'KIOSK' and created_at >= ?)\n"
+                + "from orders where status <> 'EXPIRED'\n", new RowMapper<Map<String, Long>>() {
+            @Override
+            public Map<String, Long> mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return map("total", rs.getLong(1), "inPeriod", rs.getLong(2), "completed", rs.getLong(3),
+                        "open", rs.getLong(4), "cancelled", rs.getLong(5), "noShow", rs.getLong(6),
+                        "appInPeriod", rs.getLong(7), "kioskInPeriod", rs.getLong(8));
+            }
+        }, since, since, since);
 
-        Map<String, Long> money = jdbc.queryForObject("""
-                select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED'),
-                       (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ?),
-                       (select count(*) from payments where status = 'CAPTURED' and received_at >= ?),
-                       (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ?),
-                       (select count(*) from refunds where status = 'PENDING_APPROVAL'),
-                       (select coalesce(sum(balance), 0) from wallets)
-                """, (rs, i) -> map("capturedTotalVnd", rs.getLong(1), "capturedInPeriodVnd", rs.getLong(2),
-                "paymentsInPeriod", rs.getLong(3), "refundedInPeriodVnd", rs.getLong(4),
-                "refundsAwaitingApproval", rs.getLong(5),
-                "walletBalanceVnd", rs.getLong(6)), since, since, since);
+        Map<String, Long> money = jdbc.queryForObject("select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED'),\n"
+                + "       (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ?),\n"
+                + "       (select count(*) from payments where status = 'CAPTURED' and received_at >= ?),\n"
+                + "       (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ?),\n"
+                + "       (select count(*) from refunds where status = 'PENDING_APPROVAL'),\n"
+                + "       (select coalesce(sum(balance), 0) from wallets)\n", new RowMapper<Map<String, Long>>() {
+            @Override
+            public Map<String, Long> mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return map("capturedTotalVnd", rs.getLong(1), "capturedInPeriodVnd", rs.getLong(2),
+                        "paymentsInPeriod", rs.getLong(3), "refundedInPeriodVnd", rs.getLong(4),
+                        "refundsAwaitingApproval", rs.getLong(5),
+                        "walletBalanceVnd", rs.getLong(6));
+            }
+        }, since, since, since);
 
-        Map<String, Long> service = jdbc.queryForObject("""
-                select (select count(*) from machines where admin_status <> 'RETIRED'),
-                       (select count(*) from machines where admin_status = 'ACTIVE'),
-                       (select count(*) from machines where admin_status in ('ERROR', 'MAINTENANCE')),
-                       (select count(*) from devices where link_state = 'BOUND'),
-                       (select count(*) from devices where link_state = 'BOUND' and online),
-                       (select count(*) from devices where link_state = 'PENDING'),
-                       (select count(*) from incidents where status in ('OPEN', 'INVESTIGATING')),
-                       (select count(*) from incidents where status in ('OPEN', 'INVESTIGATING') and severity in ('HIGH', 'CRITICAL'))
-                """, (rs, i) -> map("machines", rs.getLong(1), "machinesActive", rs.getLong(2),
-                "machinesDown", rs.getLong(3), "devicesBound", rs.getLong(4), "devicesOnline", rs.getLong(5),
-                "devicesPending", rs.getLong(6), "openIncidents", rs.getLong(7), "seriousIncidents", rs.getLong(8)));
+        Map<String, Long> service = jdbc.queryForObject("select (select count(*) from machines where admin_status <> 'RETIRED'),\n"
+                + "       (select count(*) from machines where admin_status = 'ACTIVE'),\n"
+                + "       (select count(*) from machines where admin_status in ('ERROR', 'MAINTENANCE')),\n"
+                + "       (select count(*) from devices where link_state = 'BOUND'),\n"
+                + "       (select count(*) from devices where link_state = 'BOUND' and online),\n"
+                + "       (select count(*) from devices where link_state = 'PENDING'),\n"
+                + "       (select count(*) from incidents where status in ('OPEN', 'INVESTIGATING')),\n"
+                + "       (select count(*) from incidents where status in ('OPEN', 'INVESTIGATING') and severity in ('HIGH', 'CRITICAL'))\n",
+                new RowMapper<Map<String, Long>>() {
+                    @Override
+                    public Map<String, Long> mapRow(ResultSet rs, int rowNum) throws SQLException {
+                        return map("machines", rs.getLong(1), "machinesActive", rs.getLong(2),
+                                "machinesDown", rs.getLong(3), "devicesBound", rs.getLong(4),
+                                "devicesOnline", rs.getLong(5), "devicesPending", rs.getLong(6),
+                                "openIncidents", rs.getLong(7), "seriousIncidents", rs.getLong(8));
+                    }
+                });
 
         Map<LocalDate, long[]> byDay = new LinkedHashMap<>();
         LocalDate today = LocalDate.ofInstant(now, zone);
-        for (int i = span - 1; i >= 0; i--) byDay.put(today.minusDays(i), new long[3]);
+        for (int i = span - 1; i >= 0; i--) {
+            byDay.put(today.minusDays(i), new long[3]);
+        }
         String tz = zone.getId();
-        jdbc.query("select (created_at at time zone ?)::date, count(*) from orders where created_at >= ? and status <> 'EXPIRED' group by 1",
-                rs -> { long[] v = byDay.get(rs.getObject(1, LocalDate.class)); if (v != null) v[0] = rs.getLong(2); }, tz, since);
-        jdbc.query("""
-                select d, sum(v) from (
-                    select (received_at at time zone ?)::date d, amount v from payments where status = 'CAPTURED' and received_at >= ?
-                    union all
-                    select (created_at at time zone ?)::date, -amount from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ?
-                ) x group by d
-                """, rs -> { long[] v = byDay.get(rs.getObject(1, LocalDate.class)); if (v != null) v[1] = rs.getLong(2); },
+        jdbc.query("select (created_at at time zone ?)::date, count(*) from orders where created_at >= ?"
+                + " and status <> 'EXPIRED' group by 1", dayCounter(byDay, 0), tz, since);
+        jdbc.query("select d, sum(v) from (\n"
+                + "    select (received_at at time zone ?)::date d, amount v from payments where status = 'CAPTURED' and received_at >= ?\n"
+                + "    union all\n"
+                + "    select (created_at at time zone ?)::date, -amount from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ?\n"
+                + ") x group by d\n", dayCounter(byDay, 1),
                 tz, since, tz, since);
         jdbc.query("select (created_at at time zone ?)::date, count(*) from users where created_at >= ? group by 1",
-                rs -> { long[] v = byDay.get(rs.getObject(1, LocalDate.class)); if (v != null) v[2] = rs.getLong(2); }, tz, since);
-        List<DayPoint> daily = byDay.entrySet().stream()
-                .map(e -> new DayPoint(e.getKey(), e.getValue()[0], e.getValue()[1], e.getValue()[2])).toList();
+                dayCounter(byDay, 2), tz, since);
+        List<DayPoint> daily = new ArrayList<>();
+        for (Map.Entry<LocalDate, long[]> e : byDay.entrySet()) {
+            long[] v = e.getValue();
+            daily.add(new DayPoint(e.getKey(), v[0], v[1], v[2]));
+        }
         return new Stats(now, users, orders, money, service, daily);
+    }
+
+    /** Ghi cột 2 của mỗi dòng (ngày ở cột 1) vào ô {@code index} của ngày tương ứng; ngày ngoài khoảng thì bỏ qua. */
+    private static RowCallbackHandler dayCounter(final Map<LocalDate, long[]> byDay, final int index) {
+        return new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                long[] v = byDay.get(rs.getObject(1, LocalDate.class));
+                if (v != null) {
+                    v[index] = rs.getLong(2);
+                }
+            }
+        };
     }
 
     private static Map<String, Long> map(Object... kv) {
         Map<String, Long> m = new LinkedHashMap<>();
-        for (int i = 0; i < kv.length; i += 2) m.put((String) kv[i], (Long) kv[i + 1]);
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put((String) kv[i], (Long) kv[i + 1]);
+        }
         return m;
     }
 

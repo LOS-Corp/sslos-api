@@ -8,6 +8,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.UUID;
+import java.util.function.Function;
 
 public final class UserControllers {
 
@@ -56,7 +58,13 @@ public final class UserControllers {
                                              @RequestParam(required = false) String q,
                                              @RequestParam(defaultValue = "0") int page,
                                              @RequestParam(defaultValue = "20") int size) {
-            return PageResponse.of(service.search(role, q, page, size), UserView::of);
+            Page<User> users = service.search(role, q, page, size);
+            return PageResponse.of(users, new Function<User, UserView>() {
+                @Override
+                public UserView apply(User user) {
+                    return UserView.of(user);
+                }
+            });
         }
 
         @PostMapping

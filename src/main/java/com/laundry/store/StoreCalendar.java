@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.ToString;
@@ -64,7 +63,12 @@ public final class StoreCalendar {
     }
 
     public boolean hasOpeningHours() {
-        return open.values().stream().anyMatch(l -> !l.isEmpty());
+        for (List<Window> windows : open.values()) {
+            if (!windows.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -72,7 +76,11 @@ public final class StoreCalendar {
      * Dùng với end = lúc xong phần lấy đồ (§6.3).
      */
     public boolean fitsOpen(Instant start, Instant end) {
-        return Optional.ofNullable(windowContaining(start)).filter(w -> !end.isAfter(w[1])).isPresent() && !closed(start, end);
+        Instant[] window = windowContaining(start);
+        if (window == null || end.isAfter(window[1])) {
+            return false;
+        }
+        return !closed(start, end);
     }
 
     /** Giờ đóng cửa của khung đang mở lúc {@code t}; rỗng khi đang đóng cửa. */
@@ -95,8 +103,13 @@ public final class StoreCalendar {
     public boolean isStaffed(Instant t) {
         ZonedDateTime local = t.atZone(zone);
         LocalTime time = local.toLocalTime();
-        return staffed.getOrDefault(local.getDayOfWeek(), List.of()).stream()
-                .anyMatch(w -> !time.isBefore(w.getOpens()) && time.isBefore(w.getCloses()));
+        List<Window> windows = staffed.getOrDefault(local.getDayOfWeek(), List.<Window>of());
+        for (Window w : windows) {
+            if (!time.isBefore(w.getOpens()) && time.isBefore(w.getCloses())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Các khung mở cửa của một ngày (theo giờ cửa hàng), đã trừ ngày nghỉ ở mức "cả khung". */
@@ -111,7 +124,12 @@ public final class StoreCalendar {
     }
 
     public boolean closed(Instant start, Instant end) {
-        return closures.stream().anyMatch(c -> c.getStartsAt().isBefore(end) && c.getEndsAt().isAfter(start));
+        for (Closure c : closures) {
+            if (c.getStartsAt().isBefore(end) && c.getEndsAt().isAfter(start)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Khung giờ mở cửa chứa t: [mở, đóng]; null nếu t nằm ngoài giờ mở cửa. */
@@ -132,9 +150,16 @@ public final class StoreCalendar {
     private static Map<DayOfWeek, List<Window>> group(List<StoreHour> hours, StoreHour.Kind kind) {
         Map<DayOfWeek, List<Window>> map = new EnumMap<>(DayOfWeek.class);
         for (StoreHour h : hours) {
-            if (h.getKind() != kind) continue;
-            map.computeIfAbsent(DayOfWeek.of(h.getDayOfWeek()), d -> new ArrayList<>())
-                    .add(new Window(h.getOpensAt(), h.getClosesAt()));
+            if (h.getKind() != kind) {
+                continue;
+            }
+            DayOfWeek day = DayOfWeek.of(h.getDayOfWeek());
+            List<Window> windows = map.get(day);
+            if (windows == null) {
+                windows = new ArrayList<>();
+                map.put(day, windows);
+            }
+            windows.add(new Window(h.getOpensAt(), h.getClosesAt()));
         }
         return map;
     }

@@ -138,7 +138,7 @@ public final class StoreControllers {
             java.util.Map<String, Object> values = new java.util.TreeMap<>();
             try {
                 for (String name : StoreDtos.POLICY_FIELDS) {
-                    var field = StoreSettings.class.getDeclaredField(name);
+                    java.lang.reflect.Field field = StoreSettings.class.getDeclaredField(name);
                     field.setAccessible(true);
                     values.put(name, field.get(s));
                 }

@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -124,13 +125,19 @@ public class KioskAuthService {
     }
 
     public List<KioskView> list() {
-        return kiosks.findAll().stream().map(KioskView::of).toList();
+        List<KioskView> views = new ArrayList<>();
+        for (Kiosk k : kiosks.findAll()) {
+            views.add(KioskView.of(k));
+        }
+        return views;
     }
 
     /** Tạo kiosk chưa có khóa; kiosk nhận khóa khi Quản trị viên ghép bằng mã 6 số trên màn hình kiosk. */
     @Transactional
     public KioskView create(String code, String name) {
-        if (kiosks.existsByCode(code)) throw new BusinessException(ErrorCode.CONFLICT, "Mã kiosk đã tồn tại");
+        if (kiosks.existsByCode(code)) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Mã kiosk đã tồn tại");
+        }
         Kiosk k = new Kiosk();
         k.setCode(code);
         k.setName(name);
@@ -145,9 +152,15 @@ public class KioskAuthService {
      */
     @Transactional
     public KioskView revokeKey(UUID id, String reason) {
-        Kiosk k = kiosks.findById(id).orElseThrow(() -> BusinessException.notFound("kiosk"));
+        Optional<Kiosk> found = kiosks.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("kiosk");
+        }
+        Kiosk k = found.get();
         String why = Reasons.require(reason);
-        if (k.getApiKeyHash() == null) throw new BusinessException(ErrorCode.CONFLICT, "Kiosk chưa ghép, không có khóa để thu hồi");
+        if (k.getApiKeyHash() == null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Kiosk chưa ghép, không có khóa để thu hồi");
+        }
         k.setApiKeyHash(null);
         lastTouch.remove(id);
         audit.user("KIOSK_KEY_REVOKED", "kiosk", id.toString(), why, null, null);
@@ -156,7 +169,11 @@ public class KioskAuthService {
 
     @Transactional
     public KioskView setStatus(UUID id, boolean active, String reason) {
-        Kiosk k = kiosks.findById(id).orElseThrow(() -> BusinessException.notFound("kiosk"));
+        Optional<Kiosk> found = kiosks.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("kiosk");
+        }
+        Kiosk k = found.get();
         String before = k.getStatus();
         k.setStatus(active ? "ACTIVE" : "DISABLED");
         audit.user("KIOSK_STATUS", "kiosk", id.toString(), Reasons.require(reason),

@@ -9,10 +9,8 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
-import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /** Tạo tài khoản quản trị đầu tiên từ BOOTSTRAP_ADMIN_* nếu email đó chưa có. Không bao giờ ghi đè. */
 @Component
@@ -34,10 +32,19 @@ public class AdminBootstrap {
 
     @EventListener(ApplicationReadyEvent.class)
     public void run() {
-        if (email == null || email.isBlank() || password == null || password.isBlank()) return;
-        if (repository.findByEmail(email.trim()).isPresent()) return;
-        Set<Role> set = Arrays.stream(roles.split(",")).map(String::trim).filter(s -> !s.isEmpty())
-                .map(Role::valueOf).collect(Collectors.toCollection(() -> EnumSet.noneOf(Role.class)));
+        if (email == null || email.isBlank() || password == null || password.isBlank()) {
+            return;
+        }
+        if (repository.findByEmail(email.trim()).isPresent()) {
+            return;
+        }
+        Set<Role> set = EnumSet.noneOf(Role.class);
+        for (String part : roles.split(",")) {
+            String name = part.trim();
+            if (!name.isEmpty()) {
+                set.add(Role.valueOf(name));
+            }
+        }
         try {
             users.create("Quản trị", email.trim(), phone, password, set);
             log.info("Bootstrap account {} created with roles {}", email, set);

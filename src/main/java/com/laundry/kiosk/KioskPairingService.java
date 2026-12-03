@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -97,7 +98,9 @@ public class KioskPairingService {
                 Map.of("now", nowTs));
         Integer pending = jdbc.queryForObject("select count(*) from kiosk_pairings where status = 'PENDING' and expires_at > :now",
                 Map.of("now", nowTs), Integer.class);
-        if (pending != null && pending >= MAX_PENDING) throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
+        if (pending != null && pending >= MAX_PENDING) {
+            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
+        }
 
         String pollToken = "kpt_" + Tokens.random(32);
         Instant expiresAt = now.plus(TTL);
@@ -108,13 +111,14 @@ public class KioskPairingService {
                     Map.of("code", code, "now", nowTs));
             UUID id = UUID.randomUUID();
             // Trùng mã đang chờ thì bỏ qua (không ném lỗi, để không hỏng transaction) và thử mã khác.
-            int inserted = jdbc.update("""
-                    insert into kiosk_pairings (id, code, poll_token_hash, expires_at)
-                    values (:id, :code, :hash, :expires)
-                    on conflict (code) where status = 'PENDING' do nothing
-                    """, new MapSqlParameterSource("id", id).addValue("code", code)
+            int inserted = jdbc.update("insert into kiosk_pairings (id, code, poll_token_hash, expires_at)\n"
+                    + "values (:id, :code, :hash, :expires)\n"
+                    + "on conflict (code) where status = 'PENDING' do nothing\n",
+                    new MapSqlParameterSource("id", id).addValue("code", code)
                     .addValue("hash", Tokens.sha256Hex(pollToken)).addValue("expires", Timestamp.from(expiresAt)));
-            if (inserted == 1) return new Started(id, code, pollToken, expiresAt);
+            if (inserted == 1) {
+                return new Started(id, code, pollToken, expiresAt);
+            }
         }
         throw new BusinessException(ErrorCode.CONFLICT, "Chưa tạo được mã ghép, vui lòng thử lại");
     }
@@ -122,11 +126,9 @@ public class KioskPairingService {
     /** Kiosk hỏi trạng thái; khóa trả đúng một lần (lần sau là CLAIMED, không kèm khóa). */
     @Transactional
     public Status poll(UUID pairingId, String pollToken) {
-        List<Map<String, Object>> rows = jdbc.queryForList("""
-                select p.poll_token_hash, p.status, p.expires_at, p.issued_key, k.code as kiosk_code, k.name as kiosk_name
-                from kiosk_pairings p left join kiosks k on k.id = p.kiosk_id
-                where p.id = :id for update of p
-                """, Map.of("id", pairingId));
+        List<Map<String, Object>> rows = jdbc.queryForList("select p.poll_token_hash, p.status, p.expires_at, p.issued_key, k.code as kiosk_code, k.name as kiosk_name\n"
+                + "from kiosk_pairings p left join kiosks k on k.id = p.kiosk_id\n"
+                + "where p.id = :id for update of p\n", Map.of("id", pairingId));
         if (rows.isEmpty() || pollToken == null || !sameHash((String) rows.get(0).get("poll_token_hash"), Tokens.sha256Hex(pollToken))) {
             throw BusinessException.notFound("mã ghép");
         }
@@ -141,8 +143,12 @@ public class KioskPairingService {
                     Map.of("id", pairingId, "now", Timestamp.from(clock.instant())));
             return new Status("APPROVED", expiresAt, (String) row.get("issued_key"), kioskCode, kioskName);
         }
-        if ("CLAIMED".equals(status)) return new Status("CLAIMED", expiresAt, null, kioskCode, kioskName);
-        if (expired) return new Status("EXPIRED", expiresAt, null, null, null);
+        if ("CLAIMED".equals(status)) {
+            return new Status("CLAIMED", expiresAt, null, kioskCode, kioskName);
+        }
+        if (expired) {
+            return new Status("EXPIRED", expiresAt, null, null, null);
+        }
         return new Status("PENDING", expiresAt, null, null, null);
     }
 
@@ -154,16 +160,23 @@ public class KioskPairingService {
     public KioskAuthService.KioskView approve(UUID kioskId, String code, String reason) {
         String why = Reasons.require(reason);
         String normalized = code == null ? "" : code.replaceAll("\\s", "");
-        if (!normalized.matches("\\d{6}")) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Mã ghép gồm 6 chữ số");
-        Kiosk k = kiosks.findById(kioskId).orElseThrow(() -> BusinessException.notFound("kiosk"));
-        if (!k.isActive()) throw new BusinessException(ErrorCode.CONFLICT, "Kiosk đang tắt; bật kiosk trước khi ghép");
+        if (!normalized.matches("\\d{6}")) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Mã ghép gồm 6 chữ số");
+        }
+        Optional<Kiosk> foundKiosk = kiosks.findById(kioskId);
+        if (!foundKiosk.isPresent()) {
+            throw BusinessException.notFound("kiosk");
+        }
+        Kiosk k = foundKiosk.get();
+        if (!k.isActive()) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Kiosk đang tắt; bật kiosk trước khi ghép");
+        }
         if (k.getApiKeyHash() != null) {
             throw new BusinessException(ErrorCode.CONFLICT, "Kiosk " + k.getCode() + " đang có khóa (đã ghép). Thu hồi khóa trước khi ghép lại.");
         }
-        List<UUID> found = jdbc.queryForList("""
-                select id from kiosk_pairings
-                where code = :code and status = 'PENDING' and expires_at > :now for update
-                """, Map.of("code", normalized, "now", Timestamp.from(clock.instant())), UUID.class);
+        List<UUID> found = jdbc.queryForList("select id from kiosk_pairings\n"
+                + "where code = :code and status = 'PENDING' and expires_at > :now for update\n",
+                Map.of("code", normalized, "now", Timestamp.from(clock.instant())), UUID.class);
         if (found.isEmpty()) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "Mã ghép không đúng hoặc đã hết hạn. Xem lại mã đang hiện trên kiosk.");
         }
@@ -172,13 +185,11 @@ public class KioskPairingService {
         if (kiosks.assignKeyIfUnpaired(kioskId, Tokens.sha256Hex(key)) == 0) {
             throw new BusinessException(ErrorCode.CONFLICT, "Kiosk " + k.getCode() + " vừa được ghép. Thu hồi khóa trước khi ghép lại.");
         }
-        jdbc.update("""
-                update kiosk_pairings set status = 'APPROVED', kiosk_id = :kiosk, issued_key = :key, approved_at = :now
-                where id = :id
-                """, new MapSqlParameterSource("kiosk", kioskId).addValue("key", key)
+        jdbc.update("update kiosk_pairings set status = 'APPROVED', kiosk_id = :kiosk, issued_key = :key, approved_at = :now\n"
+                + "where id = :id\n", new MapSqlParameterSource("kiosk", kioskId).addValue("key", key)
                 .addValue("now", Timestamp.from(clock.instant())).addValue("id", found.get(0)));
         audit.user("KIOSK_PAIRED", "kiosk", kioskId.toString(), why, null, Map.of("code", k.getCode()));
-        return KioskAuthService.KioskView.of(kiosks.findById(kioskId).orElseThrow());
+        return KioskAuthService.KioskView.of(kiosks.findById(kioskId).get());
     }
 
     private static boolean sameHash(String a, String b) {

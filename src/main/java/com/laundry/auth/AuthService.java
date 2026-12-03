@@ -78,7 +78,7 @@ public class AuthService {
     @Transactional
     public AuthTokens login(String rawEmail, String password, String userAgent, String ip) {
         Optional<User> found = users.findByEmail(rawEmail.trim());
-        if (found.isEmpty()) {
+        if (!found.isPresent()) {
             passwordEncoder.matches(password, DUMMY_HASH);
             loginEvents.record(null, rawEmail, LoginEventService.Failure.UNKNOWN_EMAIL, ip, userAgent);
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
@@ -101,20 +101,34 @@ public class AuthService {
     /** Xoay vòng: token cũ bị thu hồi; dùng lại một token đã thu hồi = bị lộ, thu hồi cả chuỗi. */
     @Transactional(noRollbackFor = BusinessException.class)
     public AuthTokens refresh(String rawToken, String userAgent, String ip) {
-        RefreshToken token = refreshTokens.findByTokenHash(Tokens.sha256Hex(rawToken))
-                .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TOKEN));
+        Optional<RefreshToken> foundToken = refreshTokens.findByTokenHash(Tokens.sha256Hex(rawToken));
+        if (!foundToken.isPresent()) {
+            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+        }
+        RefreshToken token = foundToken.get();
         Instant now = clock.instant();
         if (token.getRevokedAt() != null) {
             refreshTokens.revokeFamily(token.getFamilyId(), now);
             log.warn("Refresh token reuse detected for user {}; family revoked", token.getUserId());
             throw new BusinessException(ErrorCode.INVALID_TOKEN);
         }
-        if (token.getExpiresAt().isBefore(now)) throw new BusinessException(ErrorCode.INVALID_TOKEN);
-        User user = users.findById(token.getUserId()).orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TOKEN));
-        if (!user.isActive()) throw new BusinessException(ErrorCode.ACCOUNT_LOCKED);
+        if (token.getExpiresAt().isBefore(now)) {
+            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+        }
+        Optional<User> foundUser = users.findById(token.getUserId());
+        if (!foundUser.isPresent()) {
+            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+        }
+        User user = foundUser.get();
+        if (!user.isActive()) {
+            throw new BusinessException(ErrorCode.ACCOUNT_LOCKED);
+        }
         AuthTokens next = issue(user, token.getFamilyId(), userAgent, ip);
         token.setRevokedAt(now);
-        refreshTokens.findByTokenHash(Tokens.sha256Hex(next.getRefreshToken())).ifPresent(n -> token.setReplacedBy(n.getId()));
+        Optional<RefreshToken> replacement = refreshTokens.findByTokenHash(Tokens.sha256Hex(next.getRefreshToken()));
+        if (replacement.isPresent()) {
+            token.setReplacedBy(replacement.get().getId());
+        }
         return next;
     }
 
@@ -126,29 +140,44 @@ public class AuthService {
     /** Luôn trả lời giống nhau, không cho biết email có tồn tại hay không. */
     @Transactional
     public void forgotPassword(String rawEmail) {
-        users.findByEmail(rawEmail.trim()).filter(User::isActive).ifPresent(user -> {
-            Instant now = clock.instant();
-            resetTokens.invalidateAll(user.getId(), now);
-            String raw = Tokens.random(32);
-            PasswordResetToken t = new PasswordResetToken();
-            t.setUserId(user.getId());
-            t.setTokenHash(Tokens.sha256Hex(raw));
-            t.setExpiresAt(now.plusSeconds(resetSeconds));
-            resetTokens.save(t);
-            email.sendAsync(user.getEmail(), "LaundryOS - Đặt lại mật khẩu",
-                    "Chào " + user.getFullName() + ",\n\nMở liên kết sau để đặt lại mật khẩu (hết hạn sau "
-                            + resetSeconds / 60 + " phút):\n" + resetUrl + "?token=" + raw
-                            + "\n\nNếu bạn không yêu cầu, hãy bỏ qua email này.");
-        });
+        Optional<User> found = users.findByEmail(rawEmail.trim());
+        if (!found.isPresent()) {
+            return;
+        }
+        User user = found.get();
+        if (!user.isActive()) {
+            return;
+        }
+        Instant now = clock.instant();
+        resetTokens.invalidateAll(user.getId(), now);
+        String raw = Tokens.random(32);
+        PasswordResetToken t = new PasswordResetToken();
+        t.setUserId(user.getId());
+        t.setTokenHash(Tokens.sha256Hex(raw));
+        t.setExpiresAt(now.plusSeconds(resetSeconds));
+        resetTokens.save(t);
+        email.sendAsync(user.getEmail(), "LaundryOS - Đặt lại mật khẩu",
+                "Chào " + user.getFullName() + ",\n\nMở liên kết sau để đặt lại mật khẩu (hết hạn sau "
+                        + resetSeconds / 60 + " phút):\n" + resetUrl + "?token=" + raw
+                        + "\n\nNếu bạn không yêu cầu, hãy bỏ qua email này.");
     }
 
     @Transactional
     public void resetPassword(String rawToken, String newPassword) {
-        PasswordResetToken t = resetTokens.findByTokenHash(Tokens.sha256Hex(rawToken))
-                .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TOKEN));
+        Optional<PasswordResetToken> foundToken = resetTokens.findByTokenHash(Tokens.sha256Hex(rawToken));
+        if (!foundToken.isPresent()) {
+            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+        }
+        PasswordResetToken t = foundToken.get();
         Instant now = clock.instant();
-        if (t.getUsedAt() != null || t.getExpiresAt().isBefore(now)) throw new BusinessException(ErrorCode.INVALID_TOKEN);
-        User user = users.findById(t.getUserId()).orElseThrow(() -> new BusinessException(ErrorCode.INVALID_TOKEN));
+        if (t.getUsedAt() != null || t.getExpiresAt().isBefore(now)) {
+            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+        }
+        Optional<User> foundUser = users.findById(t.getUserId());
+        if (!foundUser.isPresent()) {
+            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+        }
+        User user = foundUser.get();
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         t.setUsedAt(now);
         refreshTokens.revokeAll(user.getId(), now);
@@ -157,7 +186,9 @@ public class AuthService {
     @Transactional
     public void changePassword(UUID userId, String current, String next) {
         User user = userService.get(userId);
-        if (!passwordEncoder.matches(current, user.getPasswordHash())) throw new BusinessException(ErrorCode.WRONG_PASSWORD);
+        if (!passwordEncoder.matches(current, user.getPasswordHash())) {
+            throw new BusinessException(ErrorCode.WRONG_PASSWORD);
+        }
         user.setPasswordHash(passwordEncoder.encode(next));
         refreshTokens.revokeAll(userId, clock.instant());
     }

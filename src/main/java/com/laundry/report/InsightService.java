@@ -11,6 +11,8 @@ import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.DayOfWeek;
@@ -20,6 +22,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -163,35 +166,40 @@ public class InsightService {
     private List<MaintenanceSuggestion> maintenance(double[][] util) {
         Instant now = clock.instant();
         Timestamp since30 = Timestamp.from(now.minus(Duration.ofDays(30)));
-        List<MaintenanceSuggestion> out = new ArrayList<>();
-        Instant[] slot = quietestWindow(util, 2);
-        jdbc.query("""
-                select m.id, m.code, m.machine_type,
-                       (select max(r.ends_at) from machine_reservations r
-                         where r.machine_id = m.id and r.kind = 'MAINTENANCE' and r.ends_at <= now()) last_maint,
-                       m.created_at
-                from machines m where m.admin_status in ('ACTIVE', 'ERROR')
-                order by m.machine_type desc, m.display_order, m.code
-                """, rs -> {
-            UUID id = rs.getObject(1, UUID.class);
-            Timestamp last = rs.getTimestamp(4);
-            Timestamp from = last != null ? last : rs.getTimestamp(5);
-            Long runs = jdbc.queryForObject("select count(*) from order_legs where machine_id = ? and started_at >= ?",
-                    Long.class, id, from);
-            Long interrupted = jdbc.queryForObject("""
-                    select count(*) from order_legs where machine_id = ? and status = 'INTERRUPTED' and updated_at >= ?
-                    """, Long.class, id, since30);
-            long r = runs == null ? 0 : runs;
-            long i = interrupted == null ? 0 : interrupted;
-            String reason = null;
-            if (r >= MAINTENANCE_RUNS) reason = r + " lượt kể từ lần bảo trì gần nhất";
-            if (i >= MAINTENANCE_INTERRUPTIONS) {
-                reason = (reason == null ? "" : reason + "; ") + i + " lượt bị gián đoạn trong 30 ngày";
-            }
-            if (reason != null) {
-                out.add(new MaintenanceSuggestion(id, rs.getString(2), rs.getString(3), r,
-                        last == null ? null : last.toInstant(), i, reason, slot == null ? null : slot[0],
-                        slot == null ? null : slot[1]));
+        final List<MaintenanceSuggestion> out = new ArrayList<>();
+        final Instant[] slot = quietestWindow(util, 2);
+        jdbc.query("select m.id, m.code, m.machine_type,\n"
+                + "       (select max(r.ends_at) from machine_reservations r\n"
+                + "         where r.machine_id = m.id and r.kind = 'MAINTENANCE' and r.ends_at <= now()) last_maint,\n"
+                + "       m.created_at\n"
+                + "from machines m where m.admin_status in ('ACTIVE', 'ERROR')\n"
+                + "order by m.machine_type desc, m.display_order, m.code\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                UUID id = rs.getObject(1, UUID.class);
+                Timestamp last = rs.getTimestamp(4);
+                Timestamp from = last != null ? last : rs.getTimestamp(5);
+                Long runs = jdbc.queryForObject(
+                        "select count(*) from order_legs where machine_id = ? and started_at >= ?",
+                        Long.class, id, from);
+                Long interrupted = jdbc.queryForObject("select count(*) from order_legs where machine_id = ?"
+                        + " and status = 'INTERRUPTED' and updated_at >= ?\n", Long.class, id, since30);
+                long r = runs == null ? 0 : runs;
+                long i = interrupted == null ? 0 : interrupted;
+                String reason = null;
+                if (r >= MAINTENANCE_RUNS) {
+                    reason = r + " lượt kể từ lần bảo trì gần nhất";
+                }
+                if (i >= MAINTENANCE_INTERRUPTIONS) {
+                    reason = (reason == null ? "" : reason + "; ") + i + " lượt bị gián đoạn trong 30 ngày";
+                }
+                if (reason != null) {
+                    Instant lastMaintenanceAt = last == null ? null : last.toInstant();
+                    Instant suggestedStart = slot == null ? null : slot[0];
+                    Instant suggestedEnd = slot == null ? null : slot[1];
+                    out.add(new MaintenanceSuggestion(id, rs.getString(2), rs.getString(3), r,
+                            lastMaintenanceAt, i, reason, suggestedStart, suggestedEnd));
+                }
             }
         });
         return out;
@@ -217,7 +225,9 @@ public class InsightService {
                     score += util[dow - 1][h + k];
                 }
                 Instant start = date.atTime(h, 0).atZone(zone).toInstant();
-                if (!ok || !start.isAfter(now.plus(Duration.ofHours(1)))) continue;
+                if (!ok || !start.isAfter(now.plus(Duration.ofHours(1)))) {
+                    continue;
+                }
                 if (score < bestScore) {
                     bestScore = score;
                     best = start;
@@ -244,7 +254,10 @@ public class InsightService {
                 }
                 int start = h;
                 double sum = 0;
-                while (h < 24 && o[h] && util[dow - 1][h] < OFF_PEAK_UTILIZATION) sum += util[dow - 1][h++];
+                while (h < 24 && o[h] && util[dow - 1][h] < OFF_PEAK_UTILIZATION) {
+                    sum += util[dow - 1][h];
+                    h++;
+                }
                 int len = h - start;
                 if (len >= 2) {
                     double avg = Math.round(sum / len * 10) / 10.0;
@@ -255,7 +268,13 @@ public class InsightService {
                 }
             }
         }
-        out.sort(Comparator.comparingDouble(PromotionSuggestion::getAverageUtilizationPercent));
+        // Sắp theo hiệu suất trung bình tăng dần.
+        Collections.sort(out, new Comparator<PromotionSuggestion>() {
+            @Override
+            public int compare(PromotionSuggestion first, PromotionSuggestion second) {
+                return Double.compare(first.getAverageUtilizationPercent(), second.getAverageUtilizationPercent());
+            }
+        });
         return out;
     }
 
@@ -266,80 +285,96 @@ public class InsightService {
     @Transactional(readOnly = true)
     public List<Anomaly> anomalies() {
         Instant now = clock.instant();
-        List<Anomaly> out = new ArrayList<>();
+        final List<Anomaly> out = new ArrayList<>();
         Timestamp since14 = Timestamp.from(now.minus(Duration.ofDays(14)));
         Timestamp since30 = Timestamp.from(now.minus(Duration.ofDays(30)));
 
         // 1. Lượt chạy dài hoặc ngắn bất thường so với thời gian chương trình (khách tự dừng không tính).
-        jdbc.query("""
-                select m.id, m.code, count(*) filter (where actual > planned * 1.5),
-                       count(*) filter (where actual < planned * 0.5), max(l_end)
-                from (select l.machine_id, l.finished_at l_end,
-                             extract(epoch from (l.finished_at - l.started_at)) / 60 actual,
-                             (l.cycle_minutes + l.extra_minutes) planned
-                      from order_legs l
-                      where l.started_at >= ? and l.finished_at is not null and not l.stopped_by_customer) x
-                join machines m on m.id = x.machine_id
-                group by m.id, m.code
-                having count(*) filter (where actual > planned * 1.5) >= 2
-                    or count(*) filter (where actual < planned * 0.5) >= 2
-                """, rs -> {
-            long longRuns = rs.getLong(3), shortRuns = rs.getLong(4);
-            out.add(new Anomaly("RUN_DURATION", rs.getObject(1, UUID.class), rs.getString(2),
-                    longRuns + shortRuns >= 5 ? "HIGH" : "MEDIUM",
-                    (longRuns > 0 ? longRuns + " lượt chạy lâu hơn 1,5 lần thời gian chương trình" : "")
-                            + (longRuns > 0 && shortRuns > 0 ? "; " : "")
-                            + (shortRuns > 0 ? shortRuns + " lượt kết thúc sớm hơn một nửa thời gian" : "")
-                            + " trong 14 ngày", ts(rs.getTimestamp(5))));
+        jdbc.query("select m.id, m.code, count(*) filter (where actual > planned * 1.5),\n"
+                + "       count(*) filter (where actual < planned * 0.5), max(l_end)\n"
+                + "from (select l.machine_id, l.finished_at l_end,\n"
+                + "             extract(epoch from (l.finished_at - l.started_at)) / 60 actual,\n"
+                + "             (l.cycle_minutes + l.extra_minutes) planned\n"
+                + "      from order_legs l\n"
+                + "      where l.started_at >= ? and l.finished_at is not null and not l.stopped_by_customer) x\n"
+                + "join machines m on m.id = x.machine_id\n"
+                + "group by m.id, m.code\n"
+                + "having count(*) filter (where actual > planned * 1.5) >= 2\n"
+                + "    or count(*) filter (where actual < planned * 0.5) >= 2\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                long longRuns = rs.getLong(3);
+                long shortRuns = rs.getLong(4);
+                UUID machineId = rs.getObject(1, UUID.class);
+                String code = rs.getString(2);
+                String severity = longRuns + shortRuns >= 5 ? "HIGH" : "MEDIUM";
+                String detail = (longRuns > 0 ? longRuns + " lượt chạy lâu hơn 1,5 lần thời gian chương trình" : "")
+                        + (longRuns > 0 && shortRuns > 0 ? "; " : "")
+                        + (shortRuns > 0 ? shortRuns + " lượt kết thúc sớm hơn một nửa thời gian" : "")
+                        + " trong 14 ngày";
+                out.add(new Anomaly("RUN_DURATION", machineId, code, severity, detail, ts(rs.getTimestamp(5))));
+            }
         }, since14);
 
         // 2. Tỷ lệ gián đoạn cao.
-        jdbc.query("""
-                select m.id, m.code, count(*) filter (where l.status = 'INTERRUPTED'), count(*), max(l.updated_at)
-                from order_legs l join machines m on m.id = l.machine_id
-                where l.started_at >= ?
-                group by m.id, m.code
-                having count(*) filter (where l.status = 'INTERRUPTED') >= 2
-                   and count(*) filter (where l.status = 'INTERRUPTED') * 5 >= count(*)
-                """, (RowCallbackHandler) rs -> out.add(new Anomaly("INTERRUPTION_RATE", rs.getObject(1, UUID.class),
-                rs.getString(2), "HIGH", rs.getLong(3) + "/" + rs.getLong(4) + " lượt bị gián đoạn trong 30 ngày",
-                ts(rs.getTimestamp(5)))), since30);
+        jdbc.query("select m.id, m.code, count(*) filter (where l.status = 'INTERRUPTED'), count(*),"
+                + " max(l.updated_at)\n"
+                + "from order_legs l join machines m on m.id = l.machine_id\n"
+                + "where l.started_at >= ?\n"
+                + "group by m.id, m.code\n"
+                + "having count(*) filter (where l.status = 'INTERRUPTED') >= 2\n"
+                + "   and count(*) filter (where l.status = 'INTERRUPTED') * 5 >= count(*)\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                UUID machineId = rs.getObject(1, UUID.class);
+                String code = rs.getString(2);
+                String detail = rs.getLong(3) + "/" + rs.getLong(4) + " lượt bị gián đoạn trong 30 ngày";
+                out.add(new Anomaly("INTERRUPTION_RATE", machineId, code, "HIGH", detail, ts(rs.getTimestamp(5))));
+            }
+        }, since30);
 
         // 3. Số lượt hôm qua lệch xa trung bình 28 ngày trước đó của chính máy (|z| >= 3), hoặc máy thường đông mà
         //    hôm qua không chạy lượt nào trong khi máy khác vẫn chạy.
         ZoneId zone = store.settings().zone();
-        LocalDate yesterday = LocalDate.ofInstant(now, zone).minusDays(1);
+        final LocalDate yesterday = LocalDate.ofInstant(now, zone).minusDays(1);
         Timestamp a = Timestamp.from(yesterday.minusDays(28).atStartOfDay(zone).toInstant());
         Timestamp b = Timestamp.from(yesterday.atStartOfDay(zone).toInstant());
         Timestamp c = Timestamp.from(yesterday.plusDays(1).atStartOfDay(zone).toInstant());
-        Long storeRunsYesterday = jdbc.queryForObject("select count(*) from order_legs where started_at >= ? and started_at < ?",
-                Long.class, b, c);
-        Map<UUID, double[]> stats = new HashMap<>();
-        Map<UUID, String> codes = new LinkedHashMap<>();
-        jdbc.query("""
-                select m.id, m.code, d.day, coalesce(count(l.id), 0)
-                from machines m
-                cross join generate_series(?::date, ?::date, interval '1 day') d(day)
-                left join order_legs l on l.machine_id = m.id and (l.started_at at time zone ?)::date = d.day::date
-                where m.admin_status = 'ACTIVE' and m.created_at < ?
-                group by m.id, m.code, d.day
-                """, rs -> {
-            UUID id = rs.getObject(1, UUID.class);
-            codes.put(id, rs.getString(2));
-            double[] s = stats.computeIfAbsent(id, k -> new double[4]);   // n, sum, sumSq, yesterday
-            long runs = rs.getLong(4);
-            if (rs.getDate(3).toLocalDate().equals(yesterday)) {
-                s[3] = runs;
-            } else {
-                s[0]++;
-                s[1] += runs;
-                s[2] += runs * runs;
+        Long storeRunsYesterday = jdbc.queryForObject(
+                "select count(*) from order_legs where started_at >= ? and started_at < ?", Long.class, b, c);
+        final Map<UUID, double[]> stats = new HashMap<>();
+        final Map<UUID, String> codes = new LinkedHashMap<>();
+        jdbc.query("select m.id, m.code, d.day, coalesce(count(l.id), 0)\n"
+                + "from machines m\n"
+                + "cross join generate_series(?::date, ?::date, interval '1 day') d(day)\n"
+                + "left join order_legs l on l.machine_id = m.id and (l.started_at at time zone ?)::date = d.day::date\n"
+                + "where m.admin_status = 'ACTIVE' and m.created_at < ?\n"
+                + "group by m.id, m.code, d.day\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                UUID id = rs.getObject(1, UUID.class);
+                codes.put(id, rs.getString(2));
+                double[] s = stats.get(id);   // n, sum, sumSq, yesterday
+                if (s == null) {
+                    s = new double[4];
+                    stats.put(id, s);
+                }
+                long runs = rs.getLong(4);
+                if (rs.getDate(3).toLocalDate().equals(yesterday)) {
+                    s[3] = runs;
+                } else {
+                    s[0]++;
+                    s[1] += runs;
+                    s[2] += runs * runs;
+                }
             }
         }, java.sql.Date.valueOf(yesterday.minusDays(28)), java.sql.Date.valueOf(yesterday), zone.getId(), a);
         Instant at = yesterday.atStartOfDay(zone).toInstant();
         for (Map.Entry<UUID, double[]> e : stats.entrySet()) {
             double[] s = e.getValue();
-            if (s[0] < 7) continue;
+            if (s[0] < 7) {
+                continue;
+            }
             double mean = s[1] / s[0];
             double sd = Math.sqrt(Math.max(0, s[2] / s[0] - mean * mean));
             String code = codes.get(e.getKey());
@@ -351,8 +386,21 @@ public class InsightService {
                         + " lượt, lệch xa trung bình " + round1(mean) + " lượt/ngày", at));
             }
         }
-        out.sort(Comparator.comparing((Anomaly x) -> x.getSeverity().equals("HIGH") ? 0 : 1)
-                .thenComparing(x -> x.getCode() == null ? "" : x.getCode()));
+        // Sắp: mức HIGH trước, rồi theo mã máy (null coi như chuỗi rỗng).
+        Collections.sort(out, new Comparator<Anomaly>() {
+            @Override
+            public int compare(Anomaly first, Anomaly second) {
+                Integer firstRank = first.getSeverity().equals("HIGH") ? 0 : 1;
+                Integer secondRank = second.getSeverity().equals("HIGH") ? 0 : 1;
+                int byRank = firstRank.compareTo(secondRank);
+                if (byRank != 0) {
+                    return byRank;
+                }
+                String firstCode = first.getCode() == null ? "" : first.getCode();
+                String secondCode = second.getCode() == null ? "" : second.getCode();
+                return firstCode.compareTo(secondCode);
+            }
+        });
         return out;
     }
 
@@ -367,18 +415,21 @@ public class InsightService {
         LocalDate today = LocalDate.ofInstant(clock.instant(), zone);
         Timestamp from = Timestamp.from(today.minusWeeks(HISTORY_WEEKS).atStartOfDay(zone).toInstant());
         Timestamp to = Timestamp.from(today.atStartOfDay(zone).toInstant());
-        double[][] runs = new double[7][24];
-        jdbc.query("""
-                select extract(isodow from planned_start_at at time zone ?)::int,
-                       extract(hour from planned_start_at at time zone ?)::int, count(*)
-                from order_legs l join orders o on o.id = l.order_id
-                where l.planned_start_at >= ? and l.planned_start_at < ? and o.status not in ('HOLD', 'EXPIRED')
-                group by 1, 2
-                """, rs -> {
-            runs[rs.getInt(1) - 1][rs.getInt(2)] += rs.getLong(3);
+        final double[][] runs = new double[7][24];
+        jdbc.query("select extract(isodow from planned_start_at at time zone ?)::int,\n"
+                + "       extract(hour from planned_start_at at time zone ?)::int, count(*)\n"
+                + "from order_legs l join orders o on o.id = l.order_id\n"
+                + "where l.planned_start_at >= ? and l.planned_start_at < ? and o.status not in ('HOLD', 'EXPIRED')\n"
+                + "group by 1, 2\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                runs[rs.getInt(1) - 1][rs.getInt(2)] += rs.getLong(3);
+            }
         }, zone.getId(), zone.getId(), from, to);
-        Integer machineCount = jdbc.queryForObject("select count(*) from machines where admin_status = 'ACTIVE'", Integer.class);
-        Double cycle = jdbc.queryForObject("select avg(cycle_minutes) from machines where admin_status = 'ACTIVE'", Double.class);
+        Integer machineCount = jdbc.queryForObject(
+                "select count(*) from machines where admin_status = 'ACTIVE'", Integer.class);
+        Double cycle = jdbc.queryForObject(
+                "select avg(cycle_minutes) from machines where admin_status = 'ACTIVE'", Double.class);
         int machines = machineCount == null || machineCount == 0 ? 1 : machineCount;
         double avgCycle = cycle == null ? 45 : cycle;
         double[][] util = new double[7][24];
@@ -392,16 +443,28 @@ public class InsightService {
     }
 
     private Map<Integer, boolean[]> openHours() {
-        Map<Integer, boolean[]> open = new HashMap<>();
-        jdbc.query("select day_of_week, opens_at, closes_at from store_hours where kind = 'OPEN'", (RowCallbackHandler) rs -> {
-            boolean[] hours = open.computeIfAbsent(rs.getInt(1), k -> new boolean[24]);
-            LocalTime o = rs.getObject(2, LocalTime.class), c = rs.getObject(3, LocalTime.class);
-            for (int h = 0; h < 24; h++) {
-                LocalTime slotStart = LocalTime.of(h, 0);
-                LocalTime slotEnd = h == 23 ? LocalTime.MAX : LocalTime.of(h + 1, 0);
-                if (o.isBefore(slotEnd) && c.isAfter(slotStart)) hours[h] = true;
-            }
-        });
+        final Map<Integer, boolean[]> open = new HashMap<>();
+        jdbc.query("select day_of_week, opens_at, closes_at from store_hours where kind = 'OPEN'",
+                new RowCallbackHandler() {
+                    @Override
+                    public void processRow(ResultSet rs) throws SQLException {
+                        Integer dayOfWeek = rs.getInt(1);
+                        boolean[] hours = open.get(dayOfWeek);
+                        if (hours == null) {
+                            hours = new boolean[24];
+                            open.put(dayOfWeek, hours);
+                        }
+                        LocalTime o = rs.getObject(2, LocalTime.class);
+                        LocalTime c = rs.getObject(3, LocalTime.class);
+                        for (int h = 0; h < 24; h++) {
+                            LocalTime slotStart = LocalTime.of(h, 0);
+                            LocalTime slotEnd = h == 23 ? LocalTime.MAX : LocalTime.of(h + 1, 0);
+                            if (o.isBefore(slotEnd) && c.isAfter(slotStart)) {
+                                hours[h] = true;
+                            }
+                        }
+                    }
+                });
         return open;
     }
 

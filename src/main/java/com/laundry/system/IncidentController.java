@@ -17,6 +17,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,6 +29,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -226,18 +229,21 @@ public class IncidentController {
         }
     }
 
-    private static final String SELECT = """
-            select i.id, i.code, i.title, i.description, i.category, i.severity, i.status, i.reported_by, r.full_name,
-                   i.assignee_id, a.full_name, i.resolution, i.occurred_at, i.resolved_at, i.created_at, i.updated_at
-            from incidents i join users r on r.id = i.reported_by left join users a on a.id = i.assignee_id
-            """;
+    private static final String SELECT = "select i.id, i.code, i.title, i.description, i.category, i.severity, i.status, i.reported_by, r.full_name,\n"
+            + "       i.assignee_id, a.full_name, i.resolution, i.occurred_at, i.resolved_at, i.created_at, i.updated_at\n"
+            + "from incidents i join users r on r.id = i.reported_by left join users a on a.id = i.assignee_id\n";
 
-    private static final RowMapper<IncidentView> ROW = (rs, i) -> new IncidentView(rs.getObject(1, UUID.class),
-            rs.getString(2), rs.getString(3), rs.getString(4), Category.valueOf(rs.getString(5)),
-            Severity.valueOf(rs.getString(6)), Status.valueOf(rs.getString(7)), rs.getObject(8, UUID.class),
-            rs.getString(9), rs.getObject(10, UUID.class), rs.getString(11), rs.getString(12),
-            rs.getTimestamp(13).toInstant(), instant(rs.getTimestamp(14)), rs.getTimestamp(15).toInstant(),
-            rs.getTimestamp(16).toInstant());
+    private static final RowMapper<IncidentView> ROW = new RowMapper<IncidentView>() {
+        @Override
+        public IncidentView mapRow(ResultSet rs, int rowNum) throws SQLException {
+            return new IncidentView(rs.getObject(1, UUID.class),
+                    rs.getString(2), rs.getString(3), rs.getString(4), Category.valueOf(rs.getString(5)),
+                    Severity.valueOf(rs.getString(6)), Status.valueOf(rs.getString(7)), rs.getObject(8, UUID.class),
+                    rs.getString(9), rs.getObject(10, UUID.class), rs.getString(11), rs.getString(12),
+                    rs.getTimestamp(13).toInstant(), instant(rs.getTimestamp(14)), rs.getTimestamp(15).toInstant(),
+                    rs.getTimestamp(16).toInstant());
+        }
+    };
 
     @GetMapping("/api/admin/incidents")
     @Operation(summary = "Sự cố, mới nhất trước; status/severity/category để lọc, q tìm theo mã hoặc tiêu đề")
@@ -249,8 +255,15 @@ public class IncidentController {
         StringBuilder where = new StringBuilder(" where true");
         List<Object> args = new ArrayList<>();
         if (status != null && !status.isEmpty()) {
-            where.append(" and i.status in (").append(String.join(",", status.stream().map(s -> "?").toList())).append(")");
-            status.forEach(s -> args.add(s.name()));
+            // Mỗi trạng thái một dấu ?, giá trị thêm vào args theo cùng thứ tự duyệt.
+            List<String> placeholders = new ArrayList<>();
+            for (Status s : status) {
+                placeholders.add("?");
+            }
+            where.append(" and i.status in (").append(String.join(",", placeholders)).append(")");
+            for (Status s : status) {
+                args.add(s.name());
+            }
         }
         if (severity != null) {
             where.append(" and i.severity = ?");
@@ -266,11 +279,9 @@ public class IncidentController {
             args.add(like);
             args.add(like);
         }
-        return jdbc.query(SELECT + where + """
-                 order by case when i.status in ('OPEN', 'INVESTIGATING') then 0 else 1 end,
-                          case i.severity when 'CRITICAL' then 0 when 'HIGH' then 1 when 'MEDIUM' then 2 else 3 end,
-                          i.occurred_at desc limit 500
-                """, ROW, args.toArray());
+        return jdbc.query(SELECT + where + " order by case when i.status in ('OPEN', 'INVESTIGATING') then 0 else 1 end,\n"
+                + "          case i.severity when 'CRITICAL' then 0 when 'HIGH' then 1 when 'MEDIUM' then 2 else 3 end,\n"
+                + "          i.occurred_at desc limit 500\n", ROW, args.toArray());
     }
 
     @GetMapping("/api/admin/incidents/{id}")
@@ -284,17 +295,20 @@ public class IncidentController {
     @Transactional
     public DetailView create(@Valid @RequestBody CreateBody body) {
         UUID me = Actor.userId();
-        if (body.getAssigneeId() != null) requireAdmin(body.getAssigneeId());
+        if (body.getAssigneeId() != null) {
+            requireAdmin(body.getAssigneeId());
+        }
         Instant now = clock.instant();
         Instant occurred = body.getOccurredAt() == null ? now : body.getOccurredAt();
-        if (occurred.isAfter(now.plusSeconds(60))) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Thời điểm xảy ra không được ở tương lai");
+        if (occurred.isAfter(now.plusSeconds(60))) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Thời điểm xảy ra không được ở tương lai");
+        }
         Long seq = jdbc.queryForObject("select nextval('incident_code_seq')", Long.class);
         String code = String.format("INC-%05d", seq);
         UUID id = UUID.randomUUID();
-        jdbc.update("""
-                insert into incidents (id, code, title, description, category, severity, reported_by, assignee_id, occurred_at)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, code, body.getTitle().trim(), blank(body.getDescription()), body.getCategory().name(),
+        jdbc.update("insert into incidents (id, code, title, description, category, severity, reported_by, assignee_id, occurred_at)\n"
+                + "values (?, ?, ?, ?, ?, ?, ?, ?, ?)\n",
+                id, code, body.getTitle().trim(), blank(body.getDescription()), body.getCategory().name(),
                 body.getSeverity().name(), me, body.getAssigneeId(), Timestamp.from(occurred));
         addNote(id, me, "NOTE", "Ghi nhận sự cố", null, Status.OPEN.name());
         audit.user("INCIDENT_CREATED", "incident", id.toString(), "Ghi nhận sự cố " + code, null,
@@ -332,12 +346,16 @@ public class IncidentController {
         UUID assignee = Boolean.TRUE.equals(body.getClearAssignee()) ? null
                 : body.getAssigneeId() != null ? body.getAssigneeId() : before.getAssigneeId();
         if (!java.util.Objects.equals(assignee, before.getAssigneeId())) {
-            if (assignee != null) requireAdmin(assignee);
+            if (assignee != null) {
+                requireAdmin(assignee);
+            }
             b.put("assigneeId", before.getAssigneeId());
             a.put("assigneeId", assignee);
             jdbc.update("update incidents set assignee_id = ? where id = ?", assignee, id);
         }
-        if (a.isEmpty()) return get(id);
+        if (a.isEmpty()) {
+            return get(id);
+        }
         touch(id);
         addNote(id, Actor.userId(), "NOTE", "Cập nhật: " + String.join(", ", a.keySet()) + " — " + reason, null, null);
         audit.user("INCIDENT_UPDATED", "incident", id.toString(), reason, b, a);
@@ -349,7 +367,9 @@ public class IncidentController {
     public DetailView status(@PathVariable UUID id, @Valid @RequestBody StatusBody body) {
         String reason = Reasons.require(body.getReason());
         IncidentView before = lock(id);
-        if (body.getStatus() == before.getStatus()) return get(id);
+        if (body.getStatus() == before.getStatus()) {
+            return get(id);
+        }
         if (!NEXT.get(before.getStatus()).contains(body.getStatus())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "Không chuyển được từ " + before.getStatus() + " sang " + body.getStatus());
         }
@@ -359,11 +379,9 @@ public class IncidentController {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Ghi kết luận xử lý trước khi đóng sự cố");
         }
         Instant now = clock.instant();
-        jdbc.update("""
-                update incidents set status = ?, resolution = coalesce(?, resolution),
-                       resolved_at = case when ? then coalesce(resolved_at, ?) else null end
-                where id = ?
-                """, body.getStatus().name(), resolution, closing, Timestamp.from(now), id);
+        jdbc.update("update incidents set status = ?, resolution = coalesce(?, resolution),\n"
+                + "       resolved_at = case when ? then coalesce(resolved_at, ?) else null end\n"
+                + "where id = ?\n", body.getStatus().name(), resolution, closing, Timestamp.from(now), id);
         touch(id);
         addNote(id, Actor.userId(), "STATUS", resolution != null ? reason + " — Kết luận: " + resolution : reason,
                 before.getStatus().name(), body.getStatus().name());
@@ -383,21 +401,34 @@ public class IncidentController {
     }
 
     private IncidentView load(UUID id) {
-        return jdbc.query(SELECT + " where i.id = ?", ROW, id).stream().findFirst()
-                .orElseThrow(() -> BusinessException.notFound("sự cố"));
+        List<IncidentView> found = jdbc.query(SELECT + " where i.id = ?", ROW, id);
+        if (found.isEmpty()) {
+            throw BusinessException.notFound("sự cố");
+        }
+        return found.get(0);
     }
 
     private IncidentView lock(UUID id) {
-        jdbc.query("select id from incidents where id = ? for update", rs -> { }, id);
+        jdbc.query("select id from incidents where id = ? for update", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) {
+                // Chỉ khóa dòng, không cần đọc dữ liệu.
+            }
+        }, id);
         return load(id);
     }
 
     private List<NoteView> notes(UUID id) {
-        return jdbc.query("""
-                select n.id, n.kind, n.body, n.from_status, n.to_status, n.author_id, u.full_name, n.created_at
-                from incident_notes n join users u on u.id = n.author_id where n.incident_id = ? order by n.id
-                """, (rs, i) -> new NoteView(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                rs.getString(5), rs.getObject(6, UUID.class), rs.getString(7), rs.getTimestamp(8).toInstant()), id);
+        return jdbc.query("select n.id, n.kind, n.body, n.from_status, n.to_status, n.author_id, u.full_name, n.created_at\n"
+                + "from incident_notes n join users u on u.id = n.author_id where n.incident_id = ? order by n.id\n",
+                new RowMapper<NoteView>() {
+                    @Override
+                    public NoteView mapRow(ResultSet rs, int rowNum) throws SQLException {
+                        return new NoteView(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4),
+                                rs.getString(5), rs.getObject(6, UUID.class), rs.getString(7),
+                                rs.getTimestamp(8).toInstant());
+                    }
+                }, id);
     }
 
     private void addNote(UUID id, UUID author, String kind, String body, String from, String to) {
@@ -412,7 +443,9 @@ public class IncidentController {
 
     private void requireAdmin(UUID userId) {
         Integer n = jdbc.queryForObject("select count(*) from user_roles where user_id = ? and role = 'ADMIN'", Integer.class, userId);
-        if (n == null || n == 0) throw new BusinessException(ErrorCode.BAD_REQUEST, "Chỉ phân công sự cố cho Quản trị viên");
+        if (n == null || n == 0) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Chỉ phân công sự cố cho Quản trị viên");
+        }
     }
 
     private static String blank(String s) {

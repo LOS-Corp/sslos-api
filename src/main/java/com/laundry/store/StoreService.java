@@ -13,18 +13,25 @@ import com.laundry.store.StoreDtos.ReadinessCheck;
 import com.laundry.store.StoreDtos.UpdateSettings;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.lang.reflect.RecordComponent;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -39,15 +46,21 @@ public class StoreService {
     private final Clock clock;
 
     public StoreSettings settings() {
-        return settingsRepository.findById(1).orElseThrow(() -> new IllegalStateException("store_settings row missing"));
+        Optional<StoreSettings> found = settingsRepository.findById(1);
+        if (!found.isPresent()) {
+            throw new IllegalStateException("store_settings row missing");
+        }
+        return found.get();
     }
 
     @Transactional(readOnly = true)
     public StoreCalendar calendar() {
         StoreSettings s = settings();
         List<StoreHour> all = hours.findAll();
-        List<StoreCalendar.Closure> cs = closures.upcoming(clock.instant().minusSeconds(86_400)).stream()
-                .map(c -> new StoreCalendar.Closure(c.getStartsAt(), c.getEndsAt())).toList();
+        List<StoreCalendar.Closure> cs = new ArrayList<>();
+        for (StoreClosure c : closures.upcoming(clock.instant().minusSeconds(86_400))) {
+            cs.add(new StoreCalendar.Closure(c.getStartsAt(), c.getEndsAt()));
+        }
         return new StoreCalendar(s.zone(), all, cs);
     }
 
@@ -75,15 +88,34 @@ public class StoreService {
         Map<String, Object> before = new LinkedHashMap<>();
         Map<String, Object> after = new LinkedHashMap<>();
         try {
-            for (RecordComponent c : UpdateSettings.class.getRecordComponents()) {
-                if (c.getName().equals("reason")) continue;
-                Object value = c.getAccessor().invoke(body);
-                if (value == null) continue;
-                var field = StoreSettings.class.getDeclaredField(c.getName());
+            // Duyệt các trường của UpdateSettings theo thứ tự khai báo (trước đây là các thành phần của record).
+            for (Field c : UpdateSettings.class.getDeclaredFields()) {
+                if (Modifier.isStatic(c.getModifiers()) || c.isSynthetic()) {
+                    continue;
+                }
+                if (c.getName().equals("reason")) {
+                    continue;
+                }
+                c.setAccessible(true);
+                Object value = c.get(body);
+                if (value == null) {
+                    continue;
+                }
+                Field field = StoreSettings.class.getDeclaredField(c.getName());
                 field.setAccessible(true);
                 Object old = field.get(s);
-                if (value instanceof String str) value = str.trim();
-                boolean same = value instanceof BigDecimal d && old instanceof BigDecimal o ? d.compareTo(o) == 0 : value.equals(old);
+                if (value instanceof String) {
+                    String text = (String) value;
+                    value = text.trim();
+                }
+                boolean same;
+                if (value instanceof BigDecimal && old instanceof BigDecimal) {
+                    BigDecimal newDecimal = (BigDecimal) value;
+                    BigDecimal oldDecimal = (BigDecimal) old;
+                    same = newDecimal.compareTo(oldDecimal) == 0;
+                } else {
+                    same = value.equals(old);
+                }
                 // Gửi lại đúng giá trị đang lưu thì bỏ qua; chỉ chặn khi thật sự đổi trường ngoài quyền.
                 boolean policy = StoreDtos.POLICY_FIELDS.contains(c.getName());
                 if (!same && policy && scope == SettingsScope.OWNER) {
@@ -98,11 +130,21 @@ public class StoreService {
                 String service = SERVICE_FLAGS.get(c.getName());
                 if (!same && service != null && Boolean.FALSE.equals(value) && Boolean.TRUE.equals(old)) {
                     StoreDtos.ServiceImpact impact = serviceImpact(service);
-                    if (!impact.getInUse().isEmpty()) {
-                        throw new BusinessException(ErrorCode.SERVICE_IN_USE, "Đang có " + impact.getInUse().size()
-                                + " khách dùng dịch vụ này (" + String.join(", ", impact.getInUse().stream().limit(10)
-                                .map(StoreDtos.ImpactItem::getCode).toList()) + "); chờ xong hoặc xử lý các đơn đó rồi tắt",
-                                Map.of("orders", impact.getInUse().stream().map(StoreDtos.ImpactItem::getCode).toList()));
+                    List<StoreDtos.ImpactItem> inUse = impact.getInUse();
+                    if (!inUse.isEmpty()) {
+                        // Tối đa 10 mã đơn trong câu thông báo; chi tiết lỗi kèm toàn bộ mã đơn.
+                        List<String> firstCodes = new ArrayList<>();
+                        List<String> allCodes = new ArrayList<>();
+                        for (StoreDtos.ImpactItem item : inUse) {
+                            if (firstCodes.size() < 10) {
+                                firstCodes.add(item.getCode());
+                            }
+                            allCodes.add(item.getCode());
+                        }
+                        throw new BusinessException(ErrorCode.SERVICE_IN_USE, "Đang có " + inUse.size()
+                                + " khách dùng dịch vụ này (" + String.join(", ", firstCodes)
+                                + "); chờ xong hoặc xử lý các đơn đó rồi tắt",
+                                Map.of("orders", allCodes));
                     }
                 }
                 if (!same) {
@@ -114,13 +156,21 @@ public class StoreService {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("UpdateSettings does not match StoreSettings", e);
         }
-        if (after.isEmpty()) return s;
+        if (after.isEmpty()) {
+            return s;
+        }
         if (s.getStartWindowMinutes() > s.getGraceMinutes() + 30) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Thời hạn bấm START quá dài");
         }
         s.setUpdatedBy(Actor.userId());
-        boolean priceRelated = after.keySet().stream().anyMatch(k -> k.startsWith("deposit") || k.startsWith("laundry")
-                || k.endsWith("Vnd") || k.endsWith("PerDay") || k.endsWith("PerKg"));
+        boolean priceRelated = false;
+        for (String k : after.keySet()) {
+            if (k.startsWith("deposit") || k.startsWith("laundry")
+                    || k.endsWith("Vnd") || k.endsWith("PerDay") || k.endsWith("PerKg")) {
+                priceRelated = true;
+                break;
+            }
+        }
         String action = scope == SettingsScope.ADMIN ? "SYSTEM_POLICY_CHANGED"
                 : priceRelated ? "STORE_PRICING_CHANGED" : "STORE_SETTINGS_CHANGED";
         audit.user(action, "store_settings", "1", reason, before, after);
@@ -139,55 +189,108 @@ public class StoreService {
      */
     @Transactional(readOnly = true)
     public StoreDtos.ServiceImpact serviceImpact(String service) {
-        if (!SERVICE_FLAGS.containsValue(service)) throw new BusinessException(ErrorCode.BAD_REQUEST, "Dịch vụ không hợp lệ");
+        if (!SERVICE_FLAGS.containsValue(service)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Dịch vụ không hợp lệ");
+        }
         // Đơn bắt đầu trong 1 giờ qua vẫn có thể đang trong ân hạn check-in: tính là sắp tới.
         java.sql.Timestamp now = java.sql.Timestamp.from(clock.instant().minusSeconds(3600));
         List<StoreDtos.ImpactItem> inUse;
         List<StoreDtos.ImpactItem> upcoming;
         if (service.equals("LAUNDRY")) {
-            inUse = jdbc.query("""
-                    select o.code, j.stage, coalesce(j.dropped_off_at, o.scheduled_start_at) from laundry_jobs j
-                    join orders o on o.id = j.order_id
-                    where j.stage in ('DROPPED_OFF', 'RECEIVED', 'QUOTED', 'PROCESSING', 'READY')
-                    order by 3
-                    """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1), switch (rs.getString(2)) {
-                case "DROPPED_OFF" -> "Đồ đã gửi vào tủ";
-                case "READY" -> "Xong, chờ khách lấy";
-                default -> "Đang giặt";
-            }, rs.getTimestamp(3).toInstant()));
-            upcoming = jdbc.query("""
-                    select o.code, o.status, o.scheduled_start_at from laundry_jobs j join orders o on o.id = j.order_id
-                    where j.stage = 'AWAITING_DROP_OFF' and o.status in ('HOLD', 'CONFIRMED')
-                    order by o.scheduled_start_at limit 500
-                    """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1),
-                    rs.getString(2).equals("HOLD") ? "Đang thanh toán" : "Chờ gửi đồ", rs.getTimestamp(3).toInstant()));
+            inUse = jdbc.query("select o.code, j.stage, coalesce(j.dropped_off_at, o.scheduled_start_at)"
+                    + " from laundry_jobs j\n"
+                    + "join orders o on o.id = j.order_id\n"
+                    + "where j.stage in ('DROPPED_OFF', 'RECEIVED', 'QUOTED', 'PROCESSING', 'READY')\n"
+                    + "order by 3\n", new RowMapper<StoreDtos.ImpactItem>() {
+                @Override
+                public StoreDtos.ImpactItem mapRow(ResultSet rs, int rowNum) throws SQLException {
+                    String code = rs.getString(1);
+                    String note = laundryStageNote(rs.getString(2));
+                    return new StoreDtos.ImpactItem(code, note, rs.getTimestamp(3).toInstant());
+                }
+            });
+            upcoming = jdbc.query("select o.code, o.status, o.scheduled_start_at from laundry_jobs j"
+                    + " join orders o on o.id = j.order_id\n"
+                    + "where j.stage = 'AWAITING_DROP_OFF' and o.status in ('HOLD', 'CONFIRMED')\n"
+                    + "order by o.scheduled_start_at limit 500\n", new RowMapper<StoreDtos.ImpactItem>() {
+                @Override
+                public StoreDtos.ImpactItem mapRow(ResultSet rs, int rowNum) throws SQLException {
+                    String code = rs.getString(1);
+                    String note = rs.getString(2).equals("HOLD") ? "Đang thanh toán" : "Chờ gửi đồ";
+                    return new StoreDtos.ImpactItem(code, note, rs.getTimestamp(3).toInstant());
+                }
+            });
         } else {
-            inUse = jdbc.query("""
-                    select o.code, min(l.status), o.scheduled_start_at from orders o join order_legs l on l.order_id = o.id
-                    where o.service = ? and o.status in ('CONFIRMED', 'IN_PROGRESS')
-                      and l.status in ('ACTIVATED', 'RUNNING', 'AWAITING_UNLOAD')
-                    group by o.code, o.scheduled_start_at order by o.scheduled_start_at
-                    """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1), switch (rs.getString(2)) {
-                case "ACTIVATED" -> "Chờ bấm START";
-                case "RUNNING" -> "Máy đang chạy";
-                default -> "Chờ lấy đồ";
-            }, rs.getTimestamp(3).toInstant()), service);
-            java.util.Set<String> busy = new java.util.HashSet<>(inUse.stream().map(StoreDtos.ImpactItem::getCode).toList());
-            upcoming = jdbc.query("""
-                    select code, status, scheduled_start_at from orders
-                    where service = ? and status in ('HOLD', 'CONFIRMED', 'IN_PROGRESS') and scheduled_start_at >= ?
-                    order by scheduled_start_at limit 500
-                    """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1),
-                    rs.getString(2).equals("HOLD") ? "Đang thanh toán" : "Đã đặt", rs.getTimestamp(3).toInstant()), service, now)
-                    .stream().filter(x -> !busy.contains(x.getCode())).toList();
+            inUse = jdbc.query("select o.code, min(l.status), o.scheduled_start_at from orders o"
+                    + " join order_legs l on l.order_id = o.id\n"
+                    + "where o.service = ? and o.status in ('CONFIRMED', 'IN_PROGRESS')\n"
+                    + "  and l.status in ('ACTIVATED', 'RUNNING', 'AWAITING_UNLOAD')\n"
+                    + "group by o.code, o.scheduled_start_at order by o.scheduled_start_at\n",
+                    new RowMapper<StoreDtos.ImpactItem>() {
+                        @Override
+                        public StoreDtos.ImpactItem mapRow(ResultSet rs, int rowNum) throws SQLException {
+                            String code = rs.getString(1);
+                            String note = legStatusNote(rs.getString(2));
+                            return new StoreDtos.ImpactItem(code, note, rs.getTimestamp(3).toInstant());
+                        }
+                    }, service);
+            java.util.Set<String> busy = new java.util.HashSet<>();
+            for (StoreDtos.ImpactItem item : inUse) {
+                busy.add(item.getCode());
+            }
+            List<StoreDtos.ImpactItem> booked = jdbc.query("select code, status, scheduled_start_at from orders\n"
+                    + "where service = ? and status in ('HOLD', 'CONFIRMED', 'IN_PROGRESS') and scheduled_start_at >= ?\n"
+                    + "order by scheduled_start_at limit 500\n", new RowMapper<StoreDtos.ImpactItem>() {
+                @Override
+                public StoreDtos.ImpactItem mapRow(ResultSet rs, int rowNum) throws SQLException {
+                    String code = rs.getString(1);
+                    String note = rs.getString(2).equals("HOLD") ? "Đang thanh toán" : "Đã đặt";
+                    return new StoreDtos.ImpactItem(code, note, rs.getTimestamp(3).toInstant());
+                }
+            }, service, now);
+            // Bỏ các đơn đã nằm trong danh sách đang dùng.
+            upcoming = new ArrayList<>();
+            for (StoreDtos.ImpactItem item : booked) {
+                if (!busy.contains(item.getCode())) {
+                    upcoming.add(item);
+                }
+            }
         }
         return new StoreDtos.ServiceImpact(service, inUse, upcoming);
+    }
+
+    /** Mô tả trạng thái đồ giặt hộ cho danh sách ảnh hưởng. */
+    private static String laundryStageNote(String stage) {
+        switch (stage) {
+            case "DROPPED_OFF":
+                return "Đồ đã gửi vào tủ";
+            case "READY":
+                return "Xong, chờ khách lấy";
+            default:
+                return "Đang giặt";
+        }
+    }
+
+    /** Mô tả trạng thái lượt máy cho danh sách ảnh hưởng. */
+    private static String legStatusNote(String status) {
+        switch (status) {
+            case "ACTIVATED":
+                return "Chờ bấm START";
+            case "RUNNING":
+                return "Máy đang chạy";
+            default:
+                return "Chờ lấy đồ";
+        }
     }
 
     // ---- Giờ mở cửa ----
 
     public List<HourView> hours(StoreHour.Kind kind) {
-        return hours.findByKindOrderByDayOfWeekAscOpensAtAsc(kind).stream().map(HourView::of).toList();
+        List<HourView> views = new ArrayList<>();
+        for (StoreHour h : hours.findByKindOrderByDayOfWeekAscOpensAtAsc(kind)) {
+            views.add(HourView.of(h));
+        }
+        return views;
     }
 
     /** Thay toàn bộ khung giờ của một loại. Giờ mở cửa mới làm đơn đã đặt không chạy được thì từ chối (§16). */
@@ -198,14 +301,15 @@ public class StoreService {
         List<HourView> before = hours(kind);
         hours.deleteByKind(kind);
         hours.flush();
-        List<StoreHour> created = slots.stream().map(slot -> {
+        List<StoreHour> created = new ArrayList<>();
+        for (HourSlot slot : slots) {
             StoreHour h = new StoreHour();
             h.setKind(kind);
             h.setDayOfWeek(slot.getDayOfWeek());
             h.setOpensAt(slot.getOpensAt());
             h.setClosesAt(slot.getClosesAt());
-            return h;
-        }).toList();
+            created.add(h);
+        }
         hours.saveAllAndFlush(created);
         if (kind == StoreHour.Kind.OPEN) {
             List<String> broken = ordersOutside(calendar());
@@ -215,18 +319,27 @@ public class StoreService {
                         Map.of("orders", broken));
             }
         }
-        audit.user("STORE_HOURS_CHANGED", "store_hours", kind.name(), reason, before,
-                created.stream().map(HourView::of).toList());
+        List<HourView> createdViews = new ArrayList<>();
+        for (StoreHour h : created) {
+            createdViews.add(HourView.of(h));
+        }
+        audit.user("STORE_HOURS_CHANGED", "store_hours", kind.name(), reason, before, createdViews);
         return hours(kind);
     }
 
     public List<ClosureView> upcomingClosures() {
-        return closures.upcoming(clock.instant()).stream().map(ClosureView::of).toList();
+        List<ClosureView> views = new ArrayList<>();
+        for (StoreClosure c : closures.upcoming(clock.instant())) {
+            views.add(ClosureView.of(c));
+        }
+        return views;
     }
 
     @Transactional
     public ClosureView addClosure(Instant startsAt, Instant endsAt, String reason) {
-        if (!endsAt.isAfter(startsAt)) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
+        if (!endsAt.isAfter(startsAt)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
+        }
         StoreClosure c = new StoreClosure();
         c.setStartsAt(startsAt);
         c.setEndsAt(endsAt);
@@ -245,7 +358,11 @@ public class StoreService {
 
     @Transactional
     public void removeClosure(UUID id, String reason) {
-        StoreClosure c = closures.findById(id).orElseThrow(() -> BusinessException.notFound("ngày nghỉ"));
+        Optional<StoreClosure> found = closures.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("ngày nghỉ");
+        }
+        StoreClosure c = found.get();
         closures.delete(c);
         audit.user("STORE_CLOSURE_REMOVED", "store_closure", id.toString(), Reasons.require(reason),
                 Map.of("startsAt", c.getStartsAt().toString(), "endsAt", c.getEndsAt().toString()), null);
@@ -266,20 +383,32 @@ public class StoreService {
                 Integer.class);
         checks.add(new ReadinessCheck("PRICED_MACHINE", priced != null && priced > 0,
                 priced != null && priced > 0 ? priced + " máy đã có giá" : "Chưa có máy nào có giá"));
-        Integer online = jdbc.queryForObject("""
-                select count(*) from machines m join devices d on d.machine_id = m.id
-                where m.admin_status = 'ACTIVE' and m.deployment_status = 'ACTIVE' and d.link_state = 'BOUND' and d.online
-                """, Integer.class);
+        Integer online = jdbc.queryForObject("select count(*) from machines m join devices d on d.machine_id = m.id\n"
+                + "where m.admin_status = 'ACTIVE' and m.deployment_status = 'ACTIVE' and d.link_state = 'BOUND' and d.online\n",
+                Integer.class);
         checks.add(new ReadinessCheck("ONLINE_MACHINE", online != null && online > 0,
                 online != null && online > 0 ? online + " máy đang online" : "Chưa có máy nào online"));
-        return new Readiness(checks.stream().allMatch(ReadinessCheck::isOk), checks);
+        boolean allOk = true;
+        for (ReadinessCheck check : checks) {
+            if (!check.isOk()) {
+                allOk = false;
+                break;
+            }
+        }
+        return new Readiness(allOk, checks);
     }
 
     public void requireReady() {
         Readiness r = readiness();
         if (!r.isReady()) {
+            List<String> failed = new ArrayList<>();
+            for (ReadinessCheck c : r.getChecks()) {
+                if (!c.isOk()) {
+                    failed.add(c.getMessage());
+                }
+            }
             throw new BusinessException(ErrorCode.STORE_NOT_READY, ErrorCode.STORE_NOT_READY.message(),
-                    Map.of("checks", r.getChecks().stream().filter(c -> !c.isOk()).map(ReadinessCheck::getMessage).toList()));
+                    Map.of("checks", failed));
         }
     }
 
@@ -301,18 +430,31 @@ public class StoreService {
      */
     private List<String> ordersOutside(StoreCalendar cal) {
         Instant now = clock.instant();
-        List<Object[]> rows = jdbc.query("""
-                select o.code, r.starts_at, r.ends_at, coalesce((o.policy_snapshot->>'cleanupMinutes')::int, 0)
-                from machine_reservations r
-                join order_legs l on l.reservation_id = r.id
-                join orders o on o.id = l.order_id
-                where r.active and r.ends_at > ? and o.status in ('HOLD', 'CONFIRMED', 'IN_PROGRESS')
-                  and l.status in ('SCHEDULED', 'ACTIVATED')
-                """, (rs, i) -> new Object[]{rs.getString(1), rs.getTimestamp(2).toInstant(),
-                rs.getTimestamp(3).toInstant(), rs.getInt(4)}, java.sql.Timestamp.from(now));
-        return rows.stream()
-                .filter(r -> !cal.fitsOpen((Instant) r[1], ((Instant) r[2]).minusSeconds(60L * (int) r[3])))
-                .map(r -> (String) r[0]).distinct().sorted(Comparator.naturalOrder()).toList();
+        List<Object[]> rows = jdbc.query("select o.code, r.starts_at, r.ends_at,"
+                + " coalesce((o.policy_snapshot->>'cleanupMinutes')::int, 0)\n"
+                + "from machine_reservations r\n"
+                + "join order_legs l on l.reservation_id = r.id\n"
+                + "join orders o on o.id = l.order_id\n"
+                + "where r.active and r.ends_at > ? and o.status in ('HOLD', 'CONFIRMED', 'IN_PROGRESS')\n"
+                + "  and l.status in ('SCHEDULED', 'ACTIVATED')\n", new RowMapper<Object[]>() {
+            @Override
+            public Object[] mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return new Object[]{rs.getString(1), rs.getTimestamp(2).toInstant(),
+                        rs.getTimestamp(3).toInstant(), rs.getInt(4)};
+            }
+        }, java.sql.Timestamp.from(now));
+        // Mã đơn không còn nằm trọn trong giờ mở cửa, bỏ trùng (giữ lần xuất hiện đầu) rồi sắp tăng dần.
+        Set<String> codes = new LinkedHashSet<>();
+        for (Object[] r : rows) {
+            Instant start = (Instant) r[1];
+            Instant pickupEnd = ((Instant) r[2]).minusSeconds(60L * (int) r[3]);
+            if (!cal.fitsOpen(start, pickupEnd)) {
+                codes.add((String) r[0]);
+            }
+        }
+        List<String> broken = new ArrayList<>(codes);
+        Collections.sort(broken);
+        return broken;
     }
 
     private static void validateSlots(List<HourSlot> slots) {

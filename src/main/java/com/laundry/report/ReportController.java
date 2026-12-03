@@ -12,11 +12,15 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.DayOfWeek;
@@ -27,6 +31,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -211,77 +216,114 @@ public class ReportController {
         LocalDate today = LocalDate.ofInstant(clock.instant(), zone);
         LocalDate end = to != null ? to : today;
         LocalDate start = from != null ? from : end.minusDays(29);
-        if (end.isBefore(start)) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Ngày kết thúc phải sau ngày bắt đầu");
+        if (end.isBefore(start)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Ngày kết thúc phải sau ngày bắt đầu");
+        }
         long span = ChronoUnit.DAYS.between(start, end) + 1;
-        if (span > MAX_DAYS) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Tối đa " + MAX_DAYS + " ngày mỗi báo cáo");
-        Timestamp a = ts(start, zone), b = ts(end.plusDays(1), zone);
+        if (span > MAX_DAYS) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Tối đa " + MAX_DAYS + " ngày mỗi báo cáo");
+        }
+        Timestamp a = ts(start, zone);
+        Timestamp b = ts(end.plusDays(1), zone);
         String tz = zone.getId();
 
         Totals totals = totals(s, a, b);
         Totals previous = totals(s, ts(start.minusDays(span), zone), a);
 
-        Map<LocalDate, long[]> days = new LinkedHashMap<>();
-        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) days.put(d, new long[4]);
-        jdbc.query("""
-                select d, sum(gross), sum(refunded) from (
-                    select (received_at at time zone ?)::date d, amount gross, 0 refunded from payments
-                    where status = 'CAPTURED' and received_at >= ? and received_at < ?
-                    union all
-                    select (created_at at time zone ?)::date, 0, amount from refunds
-                    where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?
-                ) x group by d
-                """, rs -> {
-            long[] v = days.get(rs.getObject(1, LocalDate.class));
-            if (v != null) { v[0] = rs.getLong(2); v[1] = rs.getLong(3); }
+        final Map<LocalDate, long[]> days = new LinkedHashMap<>();
+        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+            days.put(d, new long[4]);
+        }
+        jdbc.query("select d, sum(gross), sum(refunded) from (\n"
+                + "    select (received_at at time zone ?)::date d, amount gross, 0 refunded from payments\n"
+                + "    where status = 'CAPTURED' and received_at >= ? and received_at < ?\n"
+                + "    union all\n"
+                + "    select (created_at at time zone ?)::date, 0, amount from refunds\n"
+                + "    where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?\n"
+                + ") x group by d\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                long[] v = days.get(rs.getObject(1, LocalDate.class));
+                if (v != null) {
+                    v[0] = rs.getLong(2);
+                    v[1] = rs.getLong(3);
+                }
+            }
         }, tz, a, b, tz, a, b);
-        jdbc.query("""
-                select (started_at at time zone ?)::date, count(*) from order_legs
-                where started_at >= ? and started_at < ? group by 1
-                """, rs -> {
-            long[] v = days.get(rs.getObject(1, LocalDate.class));
-            if (v != null) v[2] = rs.getLong(2);
+        jdbc.query("select (started_at at time zone ?)::date, count(*) from order_legs\n"
+                + "where started_at >= ? and started_at < ? group by 1\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                long[] v = days.get(rs.getObject(1, LocalDate.class));
+                if (v != null) {
+                    v[2] = rs.getLong(2);
+                }
+            }
         }, tz, a, b);
-        jdbc.query("""
-                select (created_at at time zone ?)::date, count(*) from orders
-                where created_at >= ? and created_at < ? and status not in ('HOLD', 'EXPIRED') group by 1
-                """, rs -> {
-            long[] v = days.get(rs.getObject(1, LocalDate.class));
-            if (v != null) v[3] = rs.getLong(2);
-        }, tz, a, b);
-        List<DayRow> daily = days.entrySet().stream().map(e -> new DayRow(e.getKey(), e.getValue()[0],
-                e.getValue()[1], e.getValue()[0] - e.getValue()[1], e.getValue()[2], e.getValue()[3])).toList();
+        jdbc.query("select (created_at at time zone ?)::date, count(*) from orders\n"
+                + "where created_at >= ? and created_at < ? and status not in ('HOLD', 'EXPIRED') group by 1\n",
+                new RowCallbackHandler() {
+                    @Override
+                    public void processRow(ResultSet rs) throws SQLException {
+                        long[] v = days.get(rs.getObject(1, LocalDate.class));
+                        if (v != null) {
+                            v[3] = rs.getLong(2);
+                        }
+                    }
+                }, tz, a, b);
+        List<DayRow> daily = new ArrayList<>();
+        for (Map.Entry<LocalDate, long[]> e : days.entrySet()) {
+            long[] v = e.getValue();
+            daily.add(new DayRow(e.getKey(), v[0], v[1], v[0] - v[1], v[2], v[3]));
+        }
 
-        List<ServiceRow> byService = new ArrayList<>(jdbc.query("""
-                select o.service, coalesce(sum(p.amount), 0), count(distinct o.id) from payments p join orders o on o.id = p.order_id
-                where p.status = 'CAPTURED' and p.received_at >= ? and p.received_at < ? group by o.service
-                """, (rs, i) -> new ServiceRow(rs.getString(1), rs.getLong(2), rs.getLong(3)), a, b));
-        byService.sort(Comparator.comparingLong(ServiceRow::getRevenueVnd).reversed());
+        List<ServiceRow> serviceRows = jdbc.query("select o.service, coalesce(sum(p.amount), 0), count(distinct o.id)"
+                + " from payments p join orders o on o.id = p.order_id\n"
+                + "where p.status = 'CAPTURED' and p.received_at >= ? and p.received_at < ? group by o.service\n",
+                new RowMapper<ServiceRow>() {
+                    @Override
+                    public ServiceRow mapRow(ResultSet rs, int rowNum) throws SQLException {
+                        return new ServiceRow(rs.getString(1), rs.getLong(2), rs.getLong(3));
+                    }
+                }, a, b);
+        List<ServiceRow> byService = new ArrayList<>(serviceRows);
+        // Doanh thu giảm dần.
+        Collections.sort(byService, new Comparator<ServiceRow>() {
+            @Override
+            public int compare(ServiceRow first, ServiceRow second) {
+                return Long.compare(second.getRevenueVnd(), first.getRevenueVnd());
+            }
+        });
 
-        long openMinutes = openMinutes(start, end);
-        List<MachineRow> byMachine = jdbc.query("""
-                select m.id, m.code, m.display_name, m.machine_type,
-                       count(l.id) filter (where l.started_at is not null),
-                       coalesce(sum(extract(epoch from (coalesce(l.finished_at, least(l.expected_end_at, now())) - l.started_at)) / 60)
-                                filter (where l.started_at is not null), 0)::bigint,
-                       coalesce(sum(l.price_amount) filter (where l.status in ('RUNNING', 'AWAITING_UNLOAD', 'DONE')), 0),
-                       count(l.id) filter (where l.status = 'INTERRUPTED')
-                from machines m
-                left join order_legs l on l.machine_id = m.id and l.started_at >= ? and l.started_at < ?
-                where m.admin_status <> 'RETIRED' or l.id is not null
-                group by m.id, m.code, m.display_name, m.machine_type, m.display_order
-                order by m.machine_type desc, m.display_order, m.code
-                """, (rs, i) -> {
-            long minutes = Math.max(0, rs.getLong(6));
-            return new MachineRow(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
-                    rs.getLong(5), minutes, rs.getLong(7), rs.getLong(8), percent(minutes, openMinutes));
+        final long openMinutes = openMinutes(start, end);
+        List<MachineRow> byMachine = jdbc.query("select m.id, m.code, m.display_name, m.machine_type,\n"
+                + "       count(l.id) filter (where l.started_at is not null),\n"
+                + "       coalesce(sum(extract(epoch from (coalesce(l.finished_at, least(l.expected_end_at, now())) - l.started_at)) / 60)\n"
+                + "                filter (where l.started_at is not null), 0)::bigint,\n"
+                + "       coalesce(sum(l.price_amount) filter (where l.status in ('RUNNING', 'AWAITING_UNLOAD', 'DONE')), 0),\n"
+                + "       count(l.id) filter (where l.status = 'INTERRUPTED')\n"
+                + "from machines m\n"
+                + "left join order_legs l on l.machine_id = m.id and l.started_at >= ? and l.started_at < ?\n"
+                + "where m.admin_status <> 'RETIRED' or l.id is not null\n"
+                + "group by m.id, m.code, m.display_name, m.machine_type, m.display_order\n"
+                + "order by m.machine_type desc, m.display_order, m.code\n", new RowMapper<MachineRow>() {
+            @Override
+            public MachineRow mapRow(ResultSet rs, int rowNum) throws SQLException {
+                long minutes = Math.max(0, rs.getLong(6));
+                return new MachineRow(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
+                        rs.getLong(5), minutes, rs.getLong(7), rs.getLong(8), percent(minutes, openMinutes));
+            }
         }, a, b);
 
         long machines = Math.max(1, byMachine.size());
-        long[] hourRuns = new long[24];
-        jdbc.query("""
-                select extract(hour from started_at at time zone ?)::int, count(*) from order_legs
-                where started_at >= ? and started_at < ? group by 1
-                """, rs -> { hourRuns[rs.getInt(1)] = rs.getLong(2); }, tz, a, b);
+        final long[] hourRuns = new long[24];
+        jdbc.query("select extract(hour from started_at at time zone ?)::int, count(*) from order_legs\n"
+                + "where started_at >= ? and started_at < ? group by 1\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                hourRuns[rs.getInt(1)] = rs.getLong(2);
+            }
+        }, tz, a, b);
         double avgCycle = averageCycle(a, b);
         List<HourRow> byHour = new ArrayList<>();
         for (int h = 0; h < 24; h++) {
@@ -292,44 +334,68 @@ public class ReportController {
                 s.getWashCostPerRunVnd(), s.getDryCostPerRunVnd());
     }
 
-    private Totals totals(StoreSettings s, Timestamp a, Timestamp b) {
-        return jdbc.queryForObject("""
-                select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ? and received_at < ?),
-                       (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?),
-                       (select count(*) filter (where machine_type = 'WASHER') from order_legs where started_at >= ? and started_at < ?),
-                       (select count(*) filter (where machine_type = 'DRYER') from order_legs where started_at >= ? and started_at < ?),
-                       (select count(*) from orders where created_at >= ? and created_at < ? and status not in ('HOLD', 'EXPIRED')),
-                       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'COMPLETED'),
-                       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'CANCELLED'),
-                       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'NO_SHOW')
-                """, (rs, i) -> {
-            long gross = rs.getLong(1), refunded = rs.getLong(2);
-            long wash = rs.getLong(3), dry = rs.getLong(4);
-            long net = gross - refunded;
-            long cost = wash * s.getWashCostPerRunVnd() + dry * s.getDryCostPerRunVnd();
-            long orders = rs.getLong(5);
-            return new Totals(gross, gross, refunded, net, wash + dry, wash, dry, cost, net - cost, orders,
-                    rs.getLong(6), rs.getLong(7), rs.getLong(8), orders == 0 ? 0 : Math.round(gross / (double) orders));
-        }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
+    private Totals totals(final StoreSettings s, Timestamp a, Timestamp b) {
+        return jdbc.queryForObject("select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ? and received_at < ?),\n"
+                + "       (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?),\n"
+                + "       (select count(*) filter (where machine_type = 'WASHER') from order_legs where started_at >= ? and started_at < ?),\n"
+                + "       (select count(*) filter (where machine_type = 'DRYER') from order_legs where started_at >= ? and started_at < ?),\n"
+                + "       (select count(*) from orders where created_at >= ? and created_at < ? and status not in ('HOLD', 'EXPIRED')),\n"
+                + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'COMPLETED'),\n"
+                + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'CANCELLED'),\n"
+                + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'NO_SHOW')\n",
+                new RowMapper<Totals>() {
+                    @Override
+                    public Totals mapRow(ResultSet rs, int rowNum) throws SQLException {
+                        long gross = rs.getLong(1);
+                        long refunded = rs.getLong(2);
+                        long wash = rs.getLong(3);
+                        long dry = rs.getLong(4);
+                        long net = gross - refunded;
+                        long cost = wash * s.getWashCostPerRunVnd() + dry * s.getDryCostPerRunVnd();
+                        long orders = rs.getLong(5);
+                        long averageOrder = orders == 0 ? 0 : Math.round(gross / (double) orders);
+                        return new Totals(gross, gross, refunded, net, wash + dry, wash, dry, cost, net - cost, orders,
+                                rs.getLong(6), rs.getLong(7), rs.getLong(8), averageOrder);
+                    }
+                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
     }
 
     /** Tổng số phút mở cửa trong khoảng ngày theo khung giờ OPEN (không trừ ngày nghỉ đột xuất). */
     private long openMinutes(LocalDate start, LocalDate end) {
-        Map<Integer, Long> perDay = new HashMap<>();
-        jdbc.query("select day_of_week, opens_at, closes_at from store_hours where kind = 'OPEN'", rs -> {
-            LocalTime open = rs.getObject(2, LocalTime.class), close = rs.getObject(3, LocalTime.class);
-            perDay.merge(rs.getInt(1), Duration.between(open, close).toMinutes(), Long::sum);
-        });
+        final Map<Integer, Long> perDay = new HashMap<>();
+        jdbc.query("select day_of_week, opens_at, closes_at from store_hours where kind = 'OPEN'",
+                new RowCallbackHandler() {
+                    @Override
+                    public void processRow(ResultSet rs) throws SQLException {
+                        LocalTime open = rs.getObject(2, LocalTime.class);
+                        LocalTime close = rs.getObject(3, LocalTime.class);
+                        Integer dayOfWeek = rs.getInt(1);
+                        long minutes = Duration.between(open, close).toMinutes();
+                        // Cộng dồn số phút của các khung OPEN trong cùng một thứ.
+                        Long current = perDay.get(dayOfWeek);
+                        if (current == null) {
+                            perDay.put(dayOfWeek, minutes);
+                        } else {
+                            perDay.put(dayOfWeek, current + minutes);
+                        }
+                    }
+                });
         long total = 0;
-        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) total += perDay.getOrDefault(d.getDayOfWeek().getValue(), 0L);
+        for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+            total += perDay.getOrDefault(d.getDayOfWeek().getValue(), 0L);
+        }
         return total;
     }
 
     private double averageCycle(Timestamp a, Timestamp b) {
-        Double avg = jdbc.queryForObject("select avg(cycle_minutes + extra_minutes) from order_legs where started_at >= ? and started_at < ?",
+        Double avg = jdbc.queryForObject(
+                "select avg(cycle_minutes + extra_minutes) from order_legs where started_at >= ? and started_at < ?",
                 Double.class, a, b);
-        if (avg != null) return avg;
-        Double machines = jdbc.queryForObject("select avg(cycle_minutes) from machines where admin_status = 'ACTIVE'", Double.class);
+        if (avg != null) {
+            return avg;
+        }
+        Double machines = jdbc.queryForObject(
+                "select avg(cycle_minutes) from machines where admin_status = 'ACTIVE'", Double.class);
         return machines == null ? 45 : machines;
     }
 
@@ -398,27 +464,34 @@ public class ReportController {
         if (end.isBefore(start) || ChronoUnit.DAYS.between(start, end) >= MAX_DAYS) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khoảng ngày không hợp lệ (tối đa " + MAX_DAYS + " ngày)");
         }
-        Timestamp a = ts(start, zone), b = ts(end.plusDays(1), zone);
-        String union = """
-                select 'PAYMENT'::text source, p.id, p.receipt_no::text reference, o.code::text order_code,
-                       o.service::text service, p.method::text method, p.status::text status, p.amount,
-                       p.received_at at_time, p.reject_reason::text note
-                from payments p left join orders o on o.id = p.order_id
-                where p.received_at >= ? and p.received_at < ?
-                union all
-                select 'REFUND', r.id, r.reason_code, o.code::text, o.service, r.destination, r.status, r.amount, r.created_at,
-                       r.reason_text
-                from refunds r left join orders o on o.id = r.order_id
-                where r.created_at >= ? and r.created_at < ?
-                """;
-        String filter = switch (kind.toUpperCase()) {
-            case "IN" -> " where source = 'PAYMENT'";
-            case "REFUND" -> " where source = 'REFUND'";
-            default -> " where true";
-        };
+        Timestamp a = ts(start, zone);
+        Timestamp b = ts(end.plusDays(1), zone);
+        String union ="select 'PAYMENT'::text source, p.id, p.receipt_no::text reference, o.code::text order_code,\n"
+                + "       o.service::text service, p.method::text method, p.status::text status, p.amount,\n"
+                + "       p.received_at at_time, p.reject_reason::text note\n"
+                + "from payments p left join orders o on o.id = p.order_id\n"
+                + "where p.received_at >= ? and p.received_at < ?\n"
+                + "union all\n"
+                + "select 'REFUND', r.id, r.reason_code, o.code::text, o.service, r.destination, r.status, r.amount, r.created_at,\n"
+                + "       r.reason_text\n"
+                + "from refunds r left join orders o on o.id = r.order_id\n"
+                + "where r.created_at >= ? and r.created_at < ?\n";
+        String filter;
+        switch (kind.toUpperCase()) {
+            case "IN":
+                filter = " where source = 'PAYMENT'";
+                break;
+            case "REFUND":
+                filter = " where source = 'REFUND'";
+                break;
+            default:
+                filter = " where true";
+                break;
+        }
         List<Object> args = new ArrayList<>(List.of(a, b, a, b));
         if (q != null && !q.isBlank()) {
-            filter += " and (lower(coalesce(reference, '')) like ? or lower(coalesce(order_code, '')) like ? or lower(coalesce(note, '')) like ?)";
+            filter += " and (lower(coalesce(reference, '')) like ? or lower(coalesce(order_code, '')) like ?"
+                    + " or lower(coalesce(note, '')) like ?)";
             String like = "%" + q.trim().toLowerCase() + "%";
             args.add(like);
             args.add(like);
@@ -432,17 +505,33 @@ public class ReportController {
         pageArgs.add(limit);
         pageArgs.add(offset);
         List<TransactionRow> rows = jdbc.query("select * " + base + " order by at_time desc limit ? offset ?",
-                (rs, i) -> new TransactionRow(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3),
-                        rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getLong(8),
-                        rs.getTimestamp(9).toInstant(), rs.getString(10)), pageArgs.toArray());
-        long[] sums = new long[3];
-        jdbc.query("select source, status, coalesce(sum(amount), 0) from (" + union + ") t group by source, status", rs -> {
-            String source = rs.getString(1), status = rs.getString(2);
-            long amount = rs.getLong(3);
-            if ("PAYMENT".equals(source) && "CAPTURED".equals(status)) sums[0] += amount;
-            if ("PAYMENT".equals(source) && "REJECTED".equals(status)) sums[1] += amount;
-            if ("REFUND".equals(source) && ("APPROVED".equals(status) || "COMPLETED".equals(status))) sums[2] += amount;
-        }, a, b, a, b);
+                new RowMapper<TransactionRow>() {
+                    @Override
+                    public TransactionRow mapRow(ResultSet rs, int rowNum) throws SQLException {
+                        return new TransactionRow(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3),
+                                rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getLong(8),
+                                rs.getTimestamp(9).toInstant(), rs.getString(10));
+                    }
+                }, pageArgs.toArray());
+        final long[] sums = new long[3];
+        jdbc.query("select source, status, coalesce(sum(amount), 0) from (" + union + ") t group by source, status",
+                new RowCallbackHandler() {
+                    @Override
+                    public void processRow(ResultSet rs) throws SQLException {
+                        String source = rs.getString(1);
+                        String status = rs.getString(2);
+                        long amount = rs.getLong(3);
+                        if ("PAYMENT".equals(source) && "CAPTURED".equals(status)) {
+                            sums[0] += amount;
+                        }
+                        if ("PAYMENT".equals(source) && "REJECTED".equals(status)) {
+                            sums[1] += amount;
+                        }
+                        if ("REFUND".equals(source) && ("APPROVED".equals(status) || "COMPLETED".equals(status))) {
+                            sums[2] += amount;
+                        }
+                    }
+                }, a, b, a, b);
         long totalItems = total == null ? 0 : total;
         return new TransactionPage(new PageResponse<>(rows, Math.max(page, 0), limit, totalItems,
                 (int) Math.ceil(totalItems / (double) limit)), sums[0], sums[1], sums[2]);
@@ -523,47 +612,65 @@ public class ReportController {
     @Transactional(readOnly = true)
     public Forecast forecast(@RequestParam(defaultValue = "7") int days, @RequestParam(defaultValue = "8") int weeks) {
         int horizon = Math.max(1, Math.min(days, 14));
-        int history = Math.max(2, Math.min(weeks, 26));
+        final int history = Math.max(2, Math.min(weeks, 26));
         StoreSettings s = store.settings();
         ZoneId zone = s.zone();
-        LocalDate today = LocalDate.ofInstant(clock.instant(), zone);
+        final LocalDate today = LocalDate.ofInstant(clock.instant(), zone);
         LocalDate historyStart = today.minusWeeks(history);
-        Timestamp a = ts(historyStart, zone), b = ts(today, zone);
+        Timestamp a = ts(historyStart, zone);
+        Timestamp b = ts(today, zone);
 
         // counts[w][d][h]: tuần w (0 = gần nhất), thứ d, giờ h. Lượt tính theo giờ bắt đầu dự kiến của chặng.
-        long[][][] counts = new long[history][7][24];
-        long[] total = new long[1];
-        jdbc.query("""
-                select (l.planned_start_at at time zone ?)::date, extract(hour from l.planned_start_at at time zone ?)::int, count(*)
-                from order_legs l join orders o on o.id = l.order_id
-                where l.planned_start_at >= ? and l.planned_start_at < ? and o.status not in ('HOLD', 'EXPIRED')
-                group by 1, 2
-                """, rs -> {
-            LocalDate d = rs.getObject(1, LocalDate.class);
-            int week = (int) (ChronoUnit.DAYS.between(d, today) - 1) / 7;
-            if (week < 0 || week >= history) return;
-            long n = rs.getLong(3);
-            counts[week][d.getDayOfWeek().getValue() - 1][rs.getInt(2)] += n;
-            total[0] += n;
+        final long[][][] counts = new long[history][7][24];
+        final long[] total = new long[1];
+        jdbc.query("select (l.planned_start_at at time zone ?)::date,"
+                + " extract(hour from l.planned_start_at at time zone ?)::int, count(*)\n"
+                + "from order_legs l join orders o on o.id = l.order_id\n"
+                + "where l.planned_start_at >= ? and l.planned_start_at < ? and o.status not in ('HOLD', 'EXPIRED')\n"
+                + "group by 1, 2\n", new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                LocalDate d = rs.getObject(1, LocalDate.class);
+                int week = (int) (ChronoUnit.DAYS.between(d, today) - 1) / 7;
+                if (week < 0 || week >= history) {
+                    return;
+                }
+                long n = rs.getLong(3);
+                counts[week][d.getDayOfWeek().getValue() - 1][rs.getInt(2)] += n;
+                total[0] += n;
+            }
         }, zone.getId(), zone.getId(), a, b);
 
         double[][] heat = new double[7][24];
         double weightSum = 0;
-        for (int w = 0; w < history; w++) weightSum += history - w;
+        for (int w = 0; w < history; w++) {
+            weightSum += history - w;
+        }
         for (int d = 0; d < 7; d++) {
             for (int h = 0; h < 24; h++) {
                 double v = 0;
-                for (int w = 0; w < history; w++) v += (history - w) * counts[w][d][h];
+                for (int w = 0; w < history; w++) {
+                    v += (history - w) * counts[w][d][h];
+                }
                 heat[d][h] = round2(v / weightSum);
             }
         }
 
         // Xu hướng: 2 tuần gần nhất so với trung bình các tuần trước, giới hạn 0,7–1,3 để không phóng đại.
-        double recent = 0, older = 0;
+        double recent = 0;
+        double older = 0;
         for (int w = 0; w < history; w++) {
             long sum = 0;
-            for (int d = 0; d < 7; d++) for (int h = 0; h < 24; h++) sum += counts[w][d][h];
-            if (w < 2) recent += sum; else older += sum;
+            for (int d = 0; d < 7; d++) {
+                for (int h = 0; h < 24; h++) {
+                    sum += counts[w][d][h];
+                }
+            }
+            if (w < 2) {
+                recent += sum;
+            } else {
+                older += sum;
+            }
         }
         double trend = 1.0;
         if (history > 2 && older > 0) {
@@ -572,19 +679,33 @@ public class ReportController {
         }
         trend = round2(trend);
 
-        Map<Integer, boolean[]> openHours = new HashMap<>();
-        jdbc.query("select day_of_week, opens_at, closes_at from store_hours where kind = 'OPEN'", rs -> {
-            boolean[] hours = openHours.computeIfAbsent(rs.getInt(1), k -> new boolean[24]);
-            LocalTime open = rs.getObject(2, LocalTime.class), close = rs.getObject(3, LocalTime.class);
-            for (int h = 0; h < 24; h++) {
-                LocalTime slotStart = LocalTime.of(h, 0);
-                LocalTime slotEnd = h == 23 ? LocalTime.MAX : LocalTime.of(h + 1, 0);
-                if (open.isBefore(slotEnd) && close.isAfter(slotStart)) hours[h] = true;
-            }
-        });
-        Integer machineCount = jdbc.queryForObject("select count(*) from machines where admin_status = 'ACTIVE'", Integer.class);
+        final Map<Integer, boolean[]> openHours = new HashMap<>();
+        jdbc.query("select day_of_week, opens_at, closes_at from store_hours where kind = 'OPEN'",
+                new RowCallbackHandler() {
+                    @Override
+                    public void processRow(ResultSet rs) throws SQLException {
+                        Integer dayOfWeek = rs.getInt(1);
+                        boolean[] hours = openHours.get(dayOfWeek);
+                        if (hours == null) {
+                            hours = new boolean[24];
+                            openHours.put(dayOfWeek, hours);
+                        }
+                        LocalTime open = rs.getObject(2, LocalTime.class);
+                        LocalTime close = rs.getObject(3, LocalTime.class);
+                        for (int h = 0; h < 24; h++) {
+                            LocalTime slotStart = LocalTime.of(h, 0);
+                            LocalTime slotEnd = h == 23 ? LocalTime.MAX : LocalTime.of(h + 1, 0);
+                            if (open.isBefore(slotEnd) && close.isAfter(slotStart)) {
+                                hours[h] = true;
+                            }
+                        }
+                    }
+                });
+        Integer machineCount = jdbc.queryForObject(
+                "select count(*) from machines where admin_status = 'ACTIVE'", Integer.class);
         int machines = machineCount == null ? 0 : machineCount;
-        Double cycle = jdbc.queryForObject("select avg(cycle_minutes) from machines where admin_status = 'ACTIVE'", Double.class);
+        Double cycle = jdbc.queryForObject(
+                "select avg(cycle_minutes) from machines where admin_status = 'ACTIVE'", Double.class);
         double avgCycle = cycle == null ? 45 : cycle;
 
         List<DayForecast> out = new ArrayList<>();
@@ -600,9 +721,7 @@ public class ReportController {
                 double util = machines == 0 ? 0 : Math.min(100, round2(expected * avgCycle / (60.0 * machines) * 100));
                 hours.add(new HourForecast(h, expected, util, open[h]));
             }
-            List<Integer> peaks = hours.stream().filter(x -> x.getExpectedRuns() > 0)
-                    .sorted(Comparator.comparingDouble(HourForecast::getExpectedRuns).reversed())
-                    .limit(3).map(HourForecast::getHour).sorted().toList();
+            List<Integer> peaks = peakHours(hours);
             out.add(new DayForecast(date, date.getDayOfWeek(), round2(sum), hours, peaks));
         }
 
@@ -616,10 +735,37 @@ public class ReportController {
         } else {
             confidence = "HIGH";
         }
-        if (trend != 1.0) notes.add("Hai tuần gần nhất " + (trend > 1 ? "đông hơn" : "vắng hơn") + " trung bình; đã nhân hệ số " + trend + ".");
+        if (trend != 1.0) {
+            notes.add("Hai tuần gần nhất " + (trend > 1 ? "đông hơn" : "vắng hơn") + " trung bình; đã nhân hệ số "
+                    + trend + ".");
+        }
         notes.add("Không tính ngày lễ, thời tiết hay khuyến mãi; ngày nghỉ đột xuất vẫn hiện dự báo.");
-        return new Forecast("Trung bình có trọng số theo thứ và giờ trong " + history + " tuần gần nhất (tuần gần hơn nặng hơn), nhân hệ số xu hướng",
-                history, total[0], confidence, trend, machines, round2(avgCycle), out, heat, notes);
+        String method = "Trung bình có trọng số theo thứ và giờ trong " + history
+                + " tuần gần nhất (tuần gần hơn nặng hơn), nhân hệ số xu hướng";
+        return new Forecast(method, history, total[0], confidence, trend, machines, round2(avgCycle), out, heat, notes);
+    }
+
+    /** Tối đa 3 giờ đông nhất (số lượt dự kiến > 0), trả về theo thứ tự giờ tăng dần. */
+    private static List<Integer> peakHours(List<HourForecast> hours) {
+        List<HourForecast> busy = new ArrayList<>();
+        for (HourForecast hour : hours) {
+            if (hour.getExpectedRuns() > 0) {
+                busy.add(hour);
+            }
+        }
+        // Số lượt dự kiến giảm dần (sắp xếp ổn định: giờ bằng nhau giữ thứ tự cũ).
+        Collections.sort(busy, new Comparator<HourForecast>() {
+            @Override
+            public int compare(HourForecast first, HourForecast second) {
+                return Double.compare(second.getExpectedRuns(), first.getExpectedRuns());
+            }
+        });
+        List<Integer> peaks = new ArrayList<>();
+        for (int i = 0; i < busy.size() && i < 3; i++) {
+            peaks.add(busy.get(i).getHour());
+        }
+        Collections.sort(peaks);
+        return peaks;
     }
 
     private static Timestamp ts(LocalDate date, ZoneId zone) {
