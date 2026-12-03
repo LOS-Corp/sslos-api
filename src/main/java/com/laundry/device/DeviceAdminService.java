@@ -193,7 +193,21 @@ public class DeviceAdminService {
         }
     }
 
-    /** Thu hồi: tài khoản broker bị khóa, bo phải được duyệt lại. */
+    /**
+     * Quản trị viên thu hồi (API /api/admin/devices/{id}/revoke): chỉ thiết bị chưa gắn. Quản trị viên không đụng vào máy /
+     * tủ, nên thiết bị đang gắn phải được chủ cửa hàng gỡ, thay hoặc hủy liên kết trước.
+     */
+    @Transactional
+    public DeviceView revokeUnbound(String id, String rawReason) {
+        Device d = locked(id);
+        if (d.getLinkState() == Device.LinkState.BOUND || d.getMachineId() != null || d.getLockerId() != null) {
+            throw new BusinessException(ErrorCode.DEVICE_STATE,
+                    "Thiết bị đang gắn vào máy / tủ: chủ cửa hàng gỡ hoặc thay thiết bị trước rồi mới thu hồi");
+        }
+        return revoke(id, rawReason);
+    }
+
+    /** Thu hồi: tài khoản broker bị khóa, bo phải được duyệt lại. Hủy liên kết của chủ cửa hàng cũng đi qua đây. */
     @Transactional
     public DeviceView revoke(String id, String rawReason) {
         String reason = Reasons.require(rawReason);

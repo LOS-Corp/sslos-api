@@ -37,7 +37,7 @@ public final class DeviceAssetControllers {
         public record ModelBody(@NotBlank @Size(max = 80) String name, String machineType) {
         }
 
-        @GetMapping("/api/admin/machine-brands")
+        @GetMapping({"/api/admin/machine-brands", "/api/owner/machine-brands"})
         @Operation(summary = "Mọi hãng kèm model, xếp theo tên; deviceCount = số bo đang dùng model")
         public List<MachineCatalogService.BrandView> list() {
             return catalog.list();
@@ -82,28 +82,32 @@ public final class DeviceAssetControllers {
 
     @RestController
     @RequiredArgsConstructor
-    @Tag(name = "Admin · Tài sản thiết bị")
+    @Tag(name = "Tài sản thiết bị")
+    /**
+     * Máy là tài sản của cửa hàng: Chủ cửa hàng xem và sửa giá mua, bảo hành, xem hoàn vốn (/api/owner). Quản trị viên
+     * (kỹ thuật) cũng sửa được khi lắp đặt. Danh mục hãng / model: Quản trị viên quản lý, Chủ cửa hàng chỉ đọc để chọn.
+     */
     public static class DeviceAssetController {
         private final DeviceAssetService assets;
 
-        @GetMapping("/api/admin/devices/assets")
+        @GetMapping({"/api/admin/devices/assets", "/api/owner/devices/assets"})
         @Operation(summary = "Tài sản của mọi bo (ghép với GET /api/admin/devices theo deviceId)")
         public List<DeviceAssetService.AssetView> list() {
             return assets.list();
         }
 
-        @GetMapping("/api/admin/devices/{id}/asset")
+        @GetMapping({"/api/admin/devices/{id}/asset", "/api/owner/devices/{id}/asset"})
         public DeviceAssetService.AssetView get(@PathVariable String id) {
             return assets.get(id);
         }
 
-        @PutMapping("/api/admin/devices/{id}/asset")
+        @PutMapping({"/api/admin/devices/{id}/asset", "/api/owner/devices/{id}/asset"})
         @Operation(summary = "Sửa model, giá mua, hạn bảo hành, thông số (ghi nhật ký trước/sau)")
         public DeviceAssetService.AssetView update(@PathVariable String id, @Valid @RequestBody DeviceAssetService.AssetInput body) {
             return assets.update(id, body, "Sửa thông tin tài sản của bo");
         }
 
-        @GetMapping("/api/admin/devices/{id}/stats")
+        @GetMapping({"/api/admin/devices/{id}/stats", "/api/owner/devices/{id}/stats"})
         @Operation(summary = "Hoàn vốn: lượt chạy và doanh thu của máy đang gắn bo, tính từ lúc gắn, so với giá mua")
         public DeviceAssetService.StatsView stats(@PathVariable String id) {
             return assets.stats(id);
