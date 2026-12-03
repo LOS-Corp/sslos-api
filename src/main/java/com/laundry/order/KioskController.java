@@ -44,6 +44,7 @@ public class KioskController {
     private final DryerTimePackRepository packs;
     private final OrderViews views;
     private final MachineSwitchService switcher;
+    private final MachineRunService runs;
 
     public record WalkInBody(@NotNull Order.Service service, UUID washerId, UUID dryerId, @Size(max = 16) String phone) {
     }
@@ -95,14 +96,14 @@ public class KioskController {
                                    @Valid @RequestBody LegSwitchBody body) {
         MachineSwitchService.Result r = switcher.change(id, legNo, body.machineId(), body.reason(), false,
                 new MachineSwitchService.Requester(null, Actor.kiosk().id()));
-        return new LegSwitchView(views.view(r.order(), false), r.change().getStatus(), r.change().getPriceDiff(),
+        return new LegSwitchView(views.kiosk(r.order()), r.change().getStatus(), r.change().getPriceDiff(),
                 OrderViews.IntentView.of(r.intent()));
     }
 
     @PostMapping("/orders/{id}/legs/{legNo}/refund")
     @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách chọn hoàn 100% giá lượt đó ở kiosk")
     public OrderViews.OrderView refundInterruptedLeg(@PathVariable UUID id, @PathVariable int legNo) {
-        return views.view(switcher.refundInterrupted(id, legNo, new MachineSwitchService.Requester(null, Actor.kiosk().id())), false);
+        return views.kiosk(switcher.refundInterrupted(id, legNo, new MachineSwitchService.Requester(null, Actor.kiosk().id())));
     }
 
     @GetMapping("/machines")
@@ -123,13 +124,13 @@ public class KioskController {
     @GetMapping("/orders/{id}")
     @Operation(summary = "Kiosk hỏi lại trạng thái (sau khi hiện QR thanh toán / kích hoạt)")
     public OrderViews.OrderView get(@PathVariable UUID id) {
-        return views.view(find(id), false);
+        return views.kiosk(find(id));
     }
 
     @PostMapping("/orders/{id}/cancel")
     @Operation(summary = "Hủy đơn đặt ngay: chưa trả miễn phí; đã trả mà máy chưa chạy hoàn 100%")
     public OrderViews.OrderView cancel(@PathVariable UUID id) {
-        return views.view(booking.cancelAtKiosk(id), false);
+        return views.kiosk(booking.cancelAtKiosk(id));
     }
 
     @PostMapping("/payments/{intentId}/gateway")
@@ -150,6 +151,13 @@ public class KioskController {
         return view(checkIn.switchMachine(Actor.kiosk().id(), id, body.machineId()));
     }
 
+    @PostMapping("/orders/{id}/unloaded")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": kết thúc phần lấy đồ sớm, máy nhường ngay cho khách sau")
+    public void unloaded(@PathVariable UUID id) {
+        runs.unloadedByCustomer(id);
+    }
+
     @PostMapping("/lookup")
     @Operation(summary = "Quét QR để mua thêm phút sấy: trả đơn và các gói của máy sấy đang chạy")
     public LookupView lookup(@RequestBody ScanBody body) {
@@ -160,7 +168,7 @@ public class KioskController {
         List<MachineDtos.PackView> list = dryer == null ? List.of()
                 : packs.findByMachineIdAndActiveTrueOrderByMinutesAsc(dryer.getMachineId()).stream()
                 .map(p -> new MachineDtos.PackView(p.getId(), p.getMinutes(), p.getPriceVnd(), p.isActive())).toList();
-        return new LookupView(views.view(o, false), list, dryer == null ? null : dryer.getLegNo());
+        return new LookupView(views.kiosk(o), list, dryer == null ? null : dryer.getLegNo());
     }
 
     @PostMapping("/orders/{id}/extensions")
@@ -176,7 +184,7 @@ public class KioskController {
     }
 
     private ScanView view(CheckInService.Result r) {
-        return new ScanView(r.outcome(), r.message(), r.machineCode(), r.until(), views.view(r.order(), false),
+        return new ScanView(r.outcome(), r.message(), r.machineCode(), r.until(), views.kiosk(r.order()),
                 OrderViews.IntentView.of(r.payment()), r.alternatives());
     }
 }

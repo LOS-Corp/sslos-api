@@ -20,9 +20,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -51,7 +53,12 @@ public class CheckInService {
         /** Máy được gán hỏng, không có máy thay thế: đã hoàn 100%. */
         REFUNDED,
         /** Không gửi được lệnh xuống máy: gặp nhân viên. */
-        MACHINE_PROBLEM
+        MACHINE_PROBLEM,
+        /**
+         * Vé của đơn đã đóng mà nhân viên còn giữ đồ khách để quên: kiosk hiện đồ đang giữ ({@code order.foundItems}) để
+         * khách đưa mã đơn cho nhân viên. Chỉ để xem, không mở máy.
+         */
+        FOUND_ITEMS
     }
 
     public record Alternative(UUID machineId, String code, long priceVnd) {
@@ -71,7 +78,12 @@ public class CheckInService {
     private final DeviceCommandService devices;
     private final AuditService audit;
     private final QrCodes qr;
+    private final FoundItemRepository foundItems;
     private final Clock clock;
+
+    /** Đơn đã đóng: vé không còn mở được máy. */
+    private static final Set<Order.Status> CLOSED = EnumSet.of(Order.Status.COMPLETED, Order.Status.CANCELLED,
+            Order.Status.NO_SHOW, Order.Status.EXPIRED);
 
     /** Tìm đơn theo QR, hoặc mã đơn + 4 số cuối điện thoại (§8.1, mất điện thoại). */
     public Order find(String qrToken, String code, String phoneLast4) {
@@ -93,6 +105,11 @@ public class CheckInService {
     public Result scan(UUID kioskId, String qrToken, String code, String phoneLast4) {
         support.lockSchedule();
         Order o = orders.lock(find(qrToken, code, phoneLast4).getId()).orElseThrow();
+        // Khách quay lại nhận đồ bỏ quên thường mang vé của đơn đã xong: cho xem đồ đang giữ thay vì báo vé hết hạn.
+        if (CLOSED.contains(o.getStatus()) && foundItems.existsByOrderIdAndStatus(o.getId(), FoundItem.Status.STORED)) {
+            return new Result(Outcome.FOUND_ITEMS, o, null, null, null, List.of(),
+                    "Nhân viên cửa hàng đang giữ đồ bạn để quên. Đưa mã đơn " + o.getCode() + " cho nhân viên để nhận lại.");
+        }
         return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
     }
 
@@ -115,7 +132,10 @@ public class CheckInService {
         Alternative alt = alternatives(o, leg).stream().filter(a -> a.machineId().equals(machineId)).findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_UNAVAILABLE));
         Instant now = clock.instant();
+        Machine target = machines.findById(alt.machineId()).orElseThrow();
         support.move(leg, alt.machineId(), now, support.reservation(leg).getEndsAt());
+        // Máy cùng giá nhưng có thể khác chu kỳ / sức chứa: chặng chạy theo máy mới.
+        reassignment.applyMachine(o, leg, target);
         return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
     }
 
