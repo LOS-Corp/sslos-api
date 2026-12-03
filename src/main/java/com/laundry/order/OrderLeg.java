@@ -49,6 +49,13 @@ public class OrderLeg extends AssignedIdEntity<UUID> {
     private Instant expectedEndAt;
     private Instant finishedAt;
     private Instant doneAt;
+    /**
+     * Hết giờ lấy đồ mà khách không xác nhận lồng trống: nhân viên cần xem lồng trước lúc này (cuối phần dọn máy).
+     * Null: không cần (khách check-out / "Đã lấy hết đồ").
+     */
+    private Instant drumCheckDueAt;
+    /** Nhân viên đã xem lồng (lồng trống, hoặc đã cất đồ bỏ quên). */
+    private Instant drumCheckedAt;
     private int extraMinutes;
     private boolean stoppedByCustomer;
     private String interruptionReason;

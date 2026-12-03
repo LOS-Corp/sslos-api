@@ -291,7 +291,8 @@ public class StoreService {
                 readiness().ready(), cal.isOpen(clock.instant()), hours(StoreHour.Kind.OPEN), upcomingClosures(),
                 s.getMaxAdvanceBookingHours(), s.getDepositPercent(), s.getGraceMinutes(), s.getEarlyCheckinMinutes(),
                 s.getStartWindowMinutes(), s.getFreeCancelBeforeMinutes(), s.getFreeCancelAfterBookingMinutes(),
-                s.getKioskMaxWaitMinutes());
+                s.getKioskMaxWaitMinutes(), s.isCheckoutRewardEnabled() ? s.getCheckoutRewardVnd() : 0,
+                s.getVoucherMinOrderVnd());
     }
 
     /**

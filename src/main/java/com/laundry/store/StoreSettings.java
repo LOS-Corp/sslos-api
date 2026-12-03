@@ -73,6 +73,12 @@ public class StoreSettings {
 
     private long staffRefundLimitVnd;
 
+    // V27: mã giảm giá thưởng check-out (khách xác nhận lấy hết đồ, lồng sạch ở kiosk)
+    private boolean checkoutRewardEnabled;
+    private long checkoutRewardVnd;
+    private int voucherValidDays;
+    private long voucherMinOrderVnd;
+
     // V5: chi phí trung bình một lượt máy, chỉ dùng ước tính lợi nhuận
     private long washCostPerRunVnd;
     private long dryCostPerRunVnd;

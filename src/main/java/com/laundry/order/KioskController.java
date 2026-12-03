@@ -8,10 +8,12 @@ import com.laundry.security.Actor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -45,8 +47,12 @@ public class KioskController {
     private final OrderViews views;
     private final MachineSwitchService switcher;
     private final MachineRunService runs;
+    private final CheckoutService checkout;
+    private final VoucherService vouchers;
+    private final KioskReceiptService receipts;
 
-    public record WalkInBody(@NotNull Order.Service service, UUID washerId, UUID dryerId, @Size(max = 16) String phone) {
+    public record WalkInBody(@NotNull Order.Service service, UUID washerId, UUID dryerId,
+                             @NotBlank(message = "Nhập số điện thoại để đặt máy") @Size(max = 16) String phone) {
     }
 
     public record ScanBody(String qrToken, String orderCode, String phoneLast4) {
@@ -73,6 +79,19 @@ public class KioskController {
     }
 
     public record ExtensionView(UUID extensionId, int minutes, long price, OrderViews.IntentView payment) {
+    }
+
+    /** Hai ô khách tick trên màn check-out. */
+    public record CheckoutBody(boolean itemsTaken, boolean drumClean) {
+    }
+
+    /**
+     * Kết quả check-out: {@code voucher} là mã giảm giá khách vừa nhận (null nếu không có; {@code noRewardReason} nói vì
+     * sao, null khi chương trình đang tắt).
+     */
+    /** {@code printed}: mã này đã in trên hoá đơn của khách, vừa được kích hoạt. */
+    public record CheckoutView(OrderViews.OrderView order, VoucherService.VoucherView voucher, String noRewardReason,
+                               boolean printed) {
     }
 
     public record LegSwitchBody(@NotNull UUID machineId, @NotNull MachineSwitch.Reason reason) {
@@ -156,6 +175,36 @@ public class KioskController {
     @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": kết thúc phần lấy đồ sớm, máy nhường ngay cho khách sau")
     public void unloaded(@PathVariable UUID id) {
         runs.unloadedByCustomer(id);
+    }
+
+    @PostMapping("/orders/{id}/checkout")
+    @Operation(summary = "Check-out: khách xác nhận đã lấy hết đồ, lồng máy đã sạch; máy nhường ngay cho khách sau và khách"
+            + " nhận mã giảm giá cho lần sau")
+    public CheckoutView checkout(@PathVariable UUID id, @RequestBody CheckoutBody body) {
+        CheckoutService.Result r = checkout.checkout(id, body.itemsTaken(), body.drumClean());
+        return new CheckoutView(views.kiosk(r.order()), r.voucher() == null ? null : vouchers.viewOf(r.voucher()),
+                r.noRewardReason(), r.printed());
+    }
+
+    @PostMapping("/orders/{id}/receipt")
+    @Operation(summary = "Hoá đơn in sau khi trả xong / check-in: thông tin đơn, QR vé, mã giảm giá chờ check-out (in lại vẫn"
+            + " cùng mã)")
+    public KioskReceiptService.KioskReceipt receipt(@PathVariable UUID id) {
+        return receipts.receipt(id);
+    }
+
+    @PostMapping("/orders/{id}/voucher")
+    @Operation(summary = "Nhập mã giảm giá cho đơn đặt ngay đang chờ trả: trả về mã QR thanh toán mới theo số tiền sau giảm")
+    public WalkInView applyVoucher(@PathVariable UUID id, @Valid @RequestBody VoucherService.CodeBody body) {
+        VoucherService.KioskPayment r = vouchers.applyAtKiosk(id, body.code());
+        return new WalkInView(views.view(r.order(), true), OrderViews.IntentView.of(r.intent()));
+    }
+
+    @DeleteMapping("/orders/{id}/voucher")
+    @Operation(summary = "Bỏ mã giảm giá khỏi đơn đặt ngay đang chờ trả: trả về mã QR thanh toán mới theo giá gốc")
+    public WalkInView removeVoucher(@PathVariable UUID id) {
+        VoucherService.KioskPayment r = vouchers.removeAtKiosk(id);
+        return new WalkInView(views.view(r.order(), true), OrderViews.IntentView.of(r.intent()));
     }
 
     @PostMapping("/lookup")

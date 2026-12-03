@@ -16,13 +16,13 @@ import java.util.UUID;
 
 /**
  * Trạng thái hiển thị của máy (§16): Sẵn sàng · Đã giữ cho đơn · Chờ bấm START · Đang chạy · Xong, chờ lấy đồ ·
- * Lỗi · Bảo trì · Mất kết nối. Suy ra từ admin_status + thiết bị + chặng đang mở + lịch giữ máy, không lưu trùng.
+ * Cần kiểm tra lồng · Lỗi · Bảo trì · Mất kết nối. Suy ra từ admin_status + thiết bị + chặng đang mở + lịch giữ máy, không lưu trùng.
  */
 @Component
 @RequiredArgsConstructor
 public class MachineStatusResolver {
 
-    public enum DisplayStatus { READY, RESERVED, AWAITING_START, RUNNING, AWAITING_UNLOAD, ERROR, MAINTENANCE, OFFLINE, RETIRED }
+    public enum DisplayStatus { READY, RESERVED, AWAITING_START, RUNNING, AWAITING_UNLOAD, NEEDS_CHECK, ERROR, MAINTENANCE, OFFLINE, RETIRED }
 
     public record Live(DisplayStatus status, boolean online, String deviceId, Integer remainingSeconds,
                        Instant busyUntil) {
@@ -64,6 +64,17 @@ public class MachineStatusResolver {
             legs.merge(rs.getObject(1, UUID.class), rs.getString(2), (a, b) -> rank(a) >= rank(b) ? a : b);
         });
 
+        // Hết giờ lấy đồ mà không ai xác nhận lồng trống: chờ nhân viên ra xem lồng (DrumCheckService).
+        java.util.Set<UUID> drumChecks = new java.util.HashSet<>();
+        jdbc.query("""
+                select distinct l.machine_id from order_legs l
+                where l.machine_id in (:ids) and l.drum_check_due_at is not null and l.drum_checked_at is null
+                  and l.done_at > cast(:now as timestamptz) - interval '24 hours'
+                  and not exists (select 1 from order_legs x where x.machine_id = l.machine_id and x.started_at > l.done_at)
+                """, p, rs -> {
+            drumChecks.add(rs.getObject(1, UUID.class));
+        });
+
         Map<UUID, Object[]> reservations = new HashMap<>();
         jdbc.query("""
                 select machine_id, kind, ends_at from machine_reservations
@@ -92,6 +103,7 @@ public class MachineStatusResolver {
                 if ("RUNNING".equals(leg)) status = DisplayStatus.RUNNING;
                 else if ("AWAITING_UNLOAD".equals(leg)) status = DisplayStatus.AWAITING_UNLOAD;
                 else if ("ACTIVATED".equals(leg)) status = DisplayStatus.AWAITING_START;
+                else if (drumChecks.contains(m.getId())) status = DisplayStatus.NEEDS_CHECK;
                 else if (r != null) status = DisplayStatus.RESERVED;
                 else status = DisplayStatus.READY;
             }

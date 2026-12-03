@@ -58,6 +58,7 @@ public class BookingService {
     private final com.laundry.user.UserRepository users;
     private final com.laundry.assisted.LaundryService laundry;
     private final com.laundry.assisted.LockerAllocator lockers;
+    private final VoucherService vouchers;
     private final Clock clock;
 
     public enum PayOption { DEPOSIT, FULL, BALANCE }
@@ -138,6 +139,10 @@ public class BookingService {
 
     @Transactional
     public WalkIn createWalkIn(UUID kioskId, Order.Service service, UUID washerId, UUID dryerId, String rawPhone) {
+        // Bắt buộc: tra lại đơn khi mất vé, hoàn tiền khi máy lỗi, và gửi mã giảm giá check-out.
+        if (rawPhone == null || rawPhone.isBlank()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Nhập số điện thoại để đặt máy");
+        }
         support.lockSchedule();
         StoreSettings s = store.settings();
         store.requireReady();
@@ -169,7 +174,7 @@ public class BookingService {
         }
         Order o = newOrder(Order.Channel.KIOSK, service, p, immediate ? now : start);
         o.setKioskId(kioskId);
-        o.setGuestPhone(rawPhone == null || rawPhone.isBlank() ? null : Phones.normalize(rawPhone));
+        o.setGuestPhone(Phones.normalize(rawPhone));
         o.setHoldExpiresAt(now.plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)));
         // T thật của đơn rảnh ngay = lúc trả xong; trong lúc chờ trả, tính sẵn trường hợp trả muộn nhất.
         Instant worstT = immediate ? o.getHoldExpiresAt() : start;
@@ -498,6 +503,8 @@ public class BookingService {
         com.laundry.security.Actor.optionalUserId().ifPresent(o::setCancelledBy);
         orders.saveAndFlush(o);
         refunds.auto(o, outcome.refund(), outcome.reason(), why);
+        // Hủy miễn phí / chưa trả / lỗi cửa hàng mà máy chưa chạy: mã giảm giá đã dùng được trả lại cho khách.
+        vouchers.releaseOnClose(o);
         notifications.cancelReminders(o.getId());
         if (before != Order.Status.HOLD) {
             notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + " đã kết thúc",

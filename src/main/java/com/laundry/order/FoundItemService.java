@@ -88,6 +88,8 @@ public class FoundItemService {
     private final OrderEventLog events;
     private final AuditService audit;
     private final RealtimePublisher realtime;
+    private final VoucherService vouchers;
+    private final DrumCheckService drumChecks;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
@@ -95,7 +97,10 @@ public class FoundItemService {
     // View
     // ==================================================================================
 
-    /** Đơn có thể là chủ đồ: lượt đã chạy xong trên máy, mới nhất trước. */
+    /**
+     * Đơn có thể là chủ đồ: lượt đã chạy xong trên máy, mới nhất trước. Lượt đã có đồ bỏ quên ghi nhận ở máy này (sau khi
+     * lượt xong) thì không gợi ý lại: đồ của lượt đó đã được lấy ra, dù đang giữ, đã trả hay đã thanh lý.
+     */
     public record Candidate(UUID orderId, String orderCode, Order.Service service, OrderLeg.Status legStatus,
                             Instant finishedAt, String customerName, String phoneLast4) {
     }
@@ -128,6 +133,8 @@ public class FoundItemService {
         List<Object[]> rows = jdbc.query("""
                 select o.id, l.status, l.finished_at from order_legs l join orders o on o.id = l.order_id
                 where l.machine_id = ? and l.finished_at is not null and l.finished_at > ? and o.service <> 'LAUNDRY'
+                  and not exists (select 1 from found_items f where f.order_id = l.order_id
+                                  and f.machine_id = l.machine_id and f.found_at >= l.finished_at)
                 order by l.finished_at desc limit 5
                 """, (rs, i) -> new Object[]{rs.getObject(1, UUID.class), rs.getString(2),
                 rs.getTimestamp(3).toInstant()}, machineId, Timestamp.from(clock.instant().minus(CANDIDATE_WINDOW)));
@@ -225,15 +232,16 @@ public class FoundItemService {
                     .filter(l -> machineId.equals(l.getMachineId()) && l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD)
                     .toList();
             if (!unloading.isEmpty()) notifications.cancelUnloadReminders(o.getId());
-            for (OrderLeg leg : unloading) {
-                runs.completeUnload(leg.getId());
-                support.release(leg);
-            }
+            for (OrderLeg leg : unloading) runs.completeUnload(leg.getId());
             events.record(o.getId(), "FOUND_ITEM_STORED", o.getStatus(), o.getStatus(),
                     Map.of("machine", m.getCode(), "foundItemId", f.getId().toString()));
             notice(f, o, m.getCode(), s, true);
+            // Khách đã xác nhận ở kiosk "lồng sạch" mà vẫn còn đồ: mã thưởng chưa dùng bị thu hồi.
+            vouchers.revokeForFoundItem(o, m.getCode());
             realtime.orderChanged(o.getId(), "FOUND_ITEM");
         }
+        // Hết giờ lấy đồ, máy đang chờ nhân viên xem lồng: nhân viên vừa lấy đồ ra, lồng đã xem, máy nhả cho khách sau.
+        drumChecks.resolvedByFoundItem(machineId);
         audit.user("FOUND_ITEM_STORED", "found_item", f.getId().toString(),
                 "Cất đồ bỏ quên ở máy " + m.getCode() + (o == null ? " (chưa rõ chủ)" : " của đơn " + o.getCode()), null,
                 Map.of("machine", m.getCode(), "description", f.getDescription(), "valuables", f.isValuables()));

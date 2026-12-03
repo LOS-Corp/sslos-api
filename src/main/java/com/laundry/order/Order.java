@@ -62,6 +62,9 @@ public class Order extends AssignedIdEntity<UUID> {
     private long paidAmount;
     private long refundedAmount;
     private long forfeitedAmount;
+    /** Tiền giảm nhờ mã giảm giá ({@link #voucherId}); totalAmount đã trừ khoản này. */
+    private long discountAmount;
+    private UUID voucherId;
     private int rescheduleCount;
     private Instant checkedInAt;
     private Instant completedAt;

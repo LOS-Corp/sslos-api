@@ -13,6 +13,12 @@ import java.util.UUID;
 
 public interface OrderLegRepository extends JpaRepository<OrderLeg, UUID> {
 
+    /** Lượt hết giờ lấy đồ trên máy này mà nhân viên chưa xem lồng. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from OrderLeg l where l.machineId = :machineId and l.drumCheckDueAt is not null"
+            + " and l.drumCheckedAt is null")
+    List<OrderLeg> lockDrumChecks(UUID machineId);
+
     List<OrderLeg> findByOrderIdOrderByLegNo(UUID orderId);
 
     List<OrderLeg> findByOrderIdInOrderByLegNo(Collection<UUID> orderIds);

@@ -371,7 +371,7 @@ class LiveFlowTest {
         board("WASHER", same, "S" + run);
         board("WASHER", big, "B" + run);
 
-        JsonNode w = api.post("/api/kiosk/walk-in", kiosk(), Map.of("service", "WASH", "washerId", washer2));
+        JsonNode w = api.post("/api/kiosk/walk-in", kiosk(), Map.of("service", "WASH", "washerId", washer2, "phone", "0912345678"));
         String id = w.path("order").path("id").asString();
         api.post("/api/dev/payments/" + w.path("payment").path("id").asString() + "/simulate", null, Map.of());
         await(() -> "IN_PROGRESS".equals(api.get("/api/kiosk/orders/" + id, kiosk()).path("status").asString()), "walk-in paid");
@@ -449,6 +449,9 @@ class LiveFlowTest {
         assertThat(item.path("status").asString()).isEqualTo("STORED");
         assertThat(item.path("orderCode").asString()).isEqualTo(code);
         assertThat(item.path("disposeDue").asBoolean()).isFalse();
+        // Đã ghi nhận đồ của lượt này: không gợi ý lại đơn đó khi mở hộp lần sau.
+        assertThat(api.get("/api/staff/found-items/candidates?machineId=" + washer2, Api.bearer(owner)).toString())
+                .doesNotContain(id);
 
         // Lượt lấy đồ kết thúc ngay, máy nhường khách sau; khách thấy đồ đang được giữ (không lộ chỗ cất).
         assertThat(kioskLeg(id)).isEqualTo("DONE");
@@ -485,6 +488,87 @@ class LiveFlowTest {
         assertThat(api.get("/api/staff/found-items", Api.bearer(owner)).toString()).doesNotContain(itemId);
         assertThat(api.get("/api/public/track/" + id + "/" + track, null).path("foundItems").get(0).path("status")
                 .asString()).isEqualTo("RETURNED");
+    }
+
+    /**
+     * Mã giảm giá thưởng check-out: giặt xong, khách quét lại QR ở kiosk, tick "đã lấy hết đồ" + "lồng sạch" thì máy nhường
+     * ngay và khách nhận mã 5.000đ. Mã dùng cho đơn sau (kiosk hoặc app) trước khi trả; bỏ mã / hủy đơn chưa trả thì mã
+     * về lại. Nhân viên sau đó vẫn lấy được đồ bỏ quên của đơn đã nhận mã: mã chưa dùng bị thu hồi.
+     */
+    @Test
+    @Order(9)
+    void kioskCheckoutRewardsAVoucherForTheNextOrder() throws Exception {
+        JsonNode w = api.post("/api/kiosk/walk-in", kiosk(), Map.of("service", "WASH", "washerId", washer2,
+                "phone", "0987654321"));
+        String id = w.path("order").path("id").asString();
+        String code = w.path("order").path("code").asString();
+        String ticket = w.path("order").path("qrToken").asString();
+        String auth = washer2Board.authorizationId;
+        api.post("/api/dev/payments/" + w.path("payment").path("id").asString() + "/simulate", null, Map.of());
+        await(() -> !java.util.Objects.equals(washer2Board.authorizationId, auth), "walk-in activated");
+        washer2Board.pressStart();
+        await(() -> kioskLeg(id).equals("RUNNING"), "walk-in RUNNING");
+        washer2Board.complete();
+        await(() -> kioskLeg(id).equals("AWAITING_UNLOAD"), "walk-in finished");
+
+        // Quét lại QR: kiosk thấy máy đã xong (màn check-out). Phải tick đủ hai ô.
+        assertThat(api.post("/api/kiosk/scan", kiosk(), Map.of("qrToken", ticket)).path("outcome").asString())
+                .isEqualTo("RUNNING");
+        api.send("POST", "/api/kiosk/orders/" + id + "/checkout", kiosk(),
+                Map.of("itemsTaken", true, "drumClean", false), 400);
+        JsonNode out = api.post("/api/kiosk/orders/" + id + "/checkout", kiosk(),
+                Map.of("itemsTaken", true, "drumClean", true));
+        assertThat(out.path("order").path("status").asString()).isEqualTo("COMPLETED");
+        assertThat(machineView(washer2).path("displayStatus").asString()).isEqualTo("READY");
+        String voucher = out.path("voucher").path("code").asString();
+        assertThat(voucher).startsWith("SACH-");
+        assertThat(out.path("voucher").path("amount").asLong()).isEqualTo(5000);
+        assertThat(out.path("voucher").path("state").asString()).isEqualTo("ACTIVE");
+        assertThat(out.path("voucher").path("sourceOrderCode").asString()).isEqualTo(code);
+        api.send("POST", "/api/kiosk/orders/" + id + "/checkout", kiosk(),
+                Map.of("itemsTaken", true, "drumClean", true), 409);
+        JsonNode listed = api.get("/api/staff/vouchers?q=" + code, Api.bearer(owner));
+        assertThat(listed.path("items").get(0).path("code").asString()).isEqualTo(voucher);
+        assertThat(listed.path("items").get(0).path("phoneLast4").asString()).isEqualTo("4321");
+
+        // Đơn sau ở kiosk: nhập mã (gõ thường, không gạch) -> QR mới 25.000; bỏ mã -> 30.000; hủy đơn chưa trả -> mã về.
+        JsonNode next = api.post("/api/kiosk/walk-in", kiosk(), Map.of("service", "WASH", "washerId", washer2, "phone", "0912345678"));
+        String nextId = next.path("order").path("id").asString();
+        JsonNode applied = api.post("/api/kiosk/orders/" + nextId + "/voucher", kiosk(),
+                Map.of("code", voucher.replace("-", "").toLowerCase()));
+        assertThat(applied.path("payment").path("amount").asLong()).isEqualTo(25000);
+        assertThat(applied.path("order").path("totalAmount").asLong()).isEqualTo(25000);
+        assertThat(applied.path("order").path("discountAmount").asLong()).isEqualTo(5000);
+        assertThat(applied.path("order").path("voucherCode").asString()).isEqualTo(voucher);
+        assertThat(applied.path("payment").path("id").asString()).isNotEqualTo(next.path("payment").path("id").asString());
+        JsonNode removed = api.send("DELETE", "/api/kiosk/orders/" + nextId + "/voucher", kiosk(), null, 200);
+        assertThat(removed.path("payment").path("amount").asLong()).isEqualTo(30000);
+        api.post("/api/kiosk/orders/" + nextId + "/voucher", kiosk(), Map.of("code", voucher));
+        api.send("POST", "/api/kiosk/orders/" + nextId + "/voucher", kiosk(), Map.of("code", "SACH-XXXXXX"), 400);
+        api.post("/api/kiosk/orders/" + nextId + "/cancel", kiosk(), null);
+
+        // Trên app: đơn đặt trước nhập mã trước khi trả, tiền giữ chỗ tính theo giá sau giảm. Mã đang dùng thì đơn khác
+        // không dùng được; hủy đơn chưa trả thì mã về lại.
+        JsonNode adv = api.post("/api/orders", Api.bearer(customer), Map.of("service", "WASH",
+                "startAt", localAt(14, 5).plus(4, ChronoUnit.HOURS).toString(), "washerId", washer));
+        String advId = adv.path("id").asString();
+        JsonNode advApplied = api.post("/api/orders/" + advId + "/voucher", Api.bearer(customer), Map.of("code", voucher));
+        assertThat(advApplied.path("totalAmount").asLong()).isEqualTo(25000);
+        assertThat(advApplied.path("depositAmount").asLong()).isEqualTo(5000);
+        JsonNode other = api.post("/api/kiosk/walk-in", kiosk(), Map.of("service", "WASH", "washerId", washer2, "phone", "0912345678"));
+        api.send("POST", "/api/kiosk/orders/" + other.path("order").path("id").asString() + "/voucher", kiosk(),
+                Map.of("code", voucher), 400);
+        api.post("/api/kiosk/orders/" + other.path("order").path("id").asString() + "/cancel", kiosk(), null);
+        api.post("/api/orders/" + advId + "/cancel", Api.bearer(customer), null);
+        assertThat(api.get("/api/staff/vouchers?q=" + code, Api.bearer(owner)).path("items").get(0).path("state")
+                .asString()).isEqualTo("ACTIVE");
+
+        // Nhân viên vẫn lấy được đồ bỏ quên của đơn đã check-out: mã chưa dùng bị thu hồi.
+        api.post("/api/staff/found-items", Api.bearer(owner), Map.of("machineId", washer2, "orderId", id,
+                "items", List.of(Map.of("category", "TOWEL", "quantity", 1))));
+        JsonNode revoked = api.get("/api/staff/vouchers?q=" + code, Api.bearer(owner)).path("items").get(0);
+        assertThat(revoked.path("state").asString()).isEqualTo("REVOKED");
+        assertThat(revoked.path("revokeReason").asString()).contains("X" + run);
     }
 
     static String kioskLeg(String orderId) {

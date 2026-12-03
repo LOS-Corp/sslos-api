@@ -57,7 +57,9 @@ public class MachineRunService {
     private final NotificationService notifications;
     private final OrderEventLog events;
     private final AuditService audit;
+    private final com.laundry.store.StoreService store;
     private final ApplicationEventPublisher publisher;
+    private final com.laundry.realtime.RealtimePublisher realtime;
     private final Clock clock;
 
     // ==================================================================================
@@ -214,7 +216,8 @@ public class MachineRunService {
         leg.setStoppedByCustomer(stoppedByCustomer);
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
         notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
-                "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.unloadMinutes() + " phút.", null);
+                "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.unloadMinutes() + " phút."
+                        + (washerOfCombo(o, leg) ? "" : checkoutRewardHint()), null);
         // Khách thường ra ngoài trong lúc máy chạy: nhắc lần nữa trước khi hết giờ lấy đồ (máy giặt của đơn giặt + sấy
         // thì đã có nhắc chuyển đồ sang máy sấy).
         Instant unloadEnd = now.plus(Duration.ofMinutes(p.unloadMinutes()));
@@ -330,6 +333,13 @@ public class MachineRunService {
                 Refund.Reason.DRY_LEG_CANCELLED, "Quá thời gian chuyển đồ sang máy sấy");
     }
 
+    /** Mời khách ra kiosk xác nhận lấy hết đồ để nhận mã giảm giá (chương trình đang bật). */
+    private String checkoutRewardHint() {
+        var s = store.settings();
+        return s.isCheckoutRewardEnabled() ? " Lấy hết đồ rồi quét QR đơn tại kiosk để nhận mã giảm "
+                + com.laundry.common.Money.format(s.getCheckoutRewardVnd()) + " cho lần sau." : "";
+    }
+
     /**
      * Khách bấm "Đã lấy hết đồ" (kiosk, app, trang theo dõi đơn): kết thúc phần lấy đồ sớm, máy dùng được ngay cho khách
      * sau (như tiệm tự phục vụ, không chờ nhân viên kiểm tra).
@@ -348,14 +358,14 @@ public class MachineRunService {
             events.record(o.getId(), "UNLOADED_BY_CUSTOMER", o.getStatus(), o.getStatus(),
                     Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg)));
             completeUnload(leg.getId());
-            support.release(leg);
         }
         return unloading.size();
     }
 
     /**
-     * Hết giờ lấy đồ mà khách chưa bấm "Đã lấy hết đồ": chặng vẫn xong (máy nhận khách sau như thường), khách được nhắn
-     * phòng trường hợp còn ở ngoài: đồ còn trong máy thì nhân viên trực lấy ra cất giữ ({@link FoundItemService}).
+     * Hết giờ lấy đồ mà khách chưa bấm "Đã lấy hết đồ": chặng vẫn xong, khách được nhắn phòng trường hợp còn ở ngoài.
+     * Hệ thống không biết lồng đã trống chưa nên máy giữ tiếp phần dọn máy và nhân viên được nhắc ra xem lồng trước khi
+     * khách sau bỏ đồ ({@link DrumCheckService}); đồ còn trong máy thì nhân viên lấy ra cất giữ ({@link FoundItemService}).
      */
     @Transactional
     public void unloadTimedOut(UUID legId) {
@@ -367,18 +377,41 @@ public class MachineRunService {
                     "Đã hết giờ lấy đồ ở máy " + machineCode(leg) + ". Nếu bạn đã lấy đồ, bỏ qua tin này. Nếu chưa, máy"
                             + " có thể đã đến lượt khách sau: nhân viên sẽ lấy đồ ra cất giữ, vui lòng quay lại sớm.", null);
         }
-        completeUnload(legId);
+        completeUnload(legId, false);
     }
 
-    /** Hết thời gian lấy đồ: chặng xong; mọi chặng xong thì đơn hoàn tất. */
+    /**
+     * Có người xác nhận lồng đã trống (khách check-out / bấm "Đã lấy hết đồ", nhân viên cất đồ bỏ quên): chặng xong và
+     * nhả khoảng giữ máy ngay, kể cả phần dọn máy còn lại, để khách sau đặt / dùng máy liền. Mọi chặng xong thì đơn hoàn
+     * tất.
+     */
     @Transactional
     public void completeUnload(UUID legId) {
+        completeUnload(legId, true);
+    }
+
+    /**
+     * {@code confirmed} false (hết giờ lấy đồ, không ai xác nhận lồng trống): máy giữ tiếp phần dọn máy và nhân viên được
+     * nhắc ra xem lồng trước khi khách sau bỏ đồ ({@link DrumCheckService}); nhân viên bấm "Lồng trống" thì máy nhả.
+     */
+    private void completeUnload(UUID legId, boolean confirmed) {
         OrderLeg leg = legs.lock(legId).orElse(null);
         if (leg == null || leg.getStatus() != OrderLeg.Status.AWAITING_UNLOAD) return;
         Order o = orders.lock(leg.getOrderId()).orElseThrow();
+        Instant now = clock.instant();
         leg.setStatus(OrderLeg.Status.DONE);
-        leg.setDoneAt(clock.instant());
-        legs.flush();
+        leg.setDoneAt(now);
+        if (confirmed) {
+            legs.flush();
+            support.release(leg);
+        } else {
+            var r = support.reservation(leg);
+            leg.setDrumCheckDueAt(r.isActive() && r.getEndsAt().isAfter(now) ? r.getEndsAt() : now);
+            legs.flush();
+            events.record(o.getId(), "DRUM_CHECK_NEEDED", o.getStatus(), o.getStatus(),
+                    Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg)));
+            realtime.machineChanged(leg.getMachineId(), "DRUM_CHECK_NEEDED");
+        }
         booking.completeIfDone(o);
     }
 

@@ -56,6 +56,10 @@ public final class StoreDtos {
             @Min(0) Integer laundryCompensationMultiplier,
             @Min(0) Integer laundryComplaintWindowHours,
             @Min(0) Long staffRefundLimitVnd,
+            Boolean checkoutRewardEnabled,
+            @Min(1000) @Max(1_000_000) Long checkoutRewardVnd,
+            @Min(1) @Max(365) Integer voucherValidDays,
+            @Min(0) Long voucherMinOrderVnd,
             @Min(0) Long washCostPerRunVnd,
             @Min(0) Long dryCostPerRunVnd,
             @NotBlank String reason) {
@@ -114,6 +118,10 @@ public final class StoreDtos {
                               List<HourView> openingHours, List<ClosureView> upcomingClosures,
                               int maxAdvanceBookingHours, int depositPercent, int graceMinutes,
                               int earlyCheckinMinutes, int startWindowMinutes, int freeCancelBeforeMinutes,
-                              int freeCancelAfterBookingMinutes, int kioskMaxWaitMinutes) {
+                              int freeCancelAfterBookingMinutes, int kioskMaxWaitMinutes,
+                              /** Mã giảm giá thưởng check-out ở kiosk (0: chương trình đang tắt). */
+                              long checkoutRewardVnd,
+                              /** Đơn tối thiểu để dùng mã giảm giá. */
+                              long voucherMinOrderVnd) {
     }
 }

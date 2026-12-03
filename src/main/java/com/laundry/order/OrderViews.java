@@ -32,6 +32,7 @@ public class OrderViews {
     private final BookingSupport support;
     private final FoundItemService foundItems;
     private final com.laundry.assisted.LaundryViews laundryViews;
+    private final VoucherService vouchers;
 
     public record LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, long priceAmount,
                           int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt,
@@ -75,7 +76,9 @@ public class OrderViews {
                             /** Mã trang theo dõi đơn trên điện thoại (cùng điều kiện với qrToken). */
                             String trackToken,
                             /** Đồ khách để quên trong máy, nhân viên đang giữ hoặc đã trả (không gồm đồ đã thanh lý). */
-                            List<FoundItemService.CustomerView> foundItems) {
+                            List<FoundItemService.CustomerView> foundItems,
+                            /** Tiền giảm nhờ mã giảm giá (totalAmount đã trừ) và mã đã dùng (null nếu không dùng). */
+                            long discountAmount, String voucherCode) {
     }
 
     /** {@code withQr}: chỉ chủ đơn (app) và kiosk vừa bán (biên nhận) mới thấy mã QR. */
@@ -116,7 +119,8 @@ public class OrderViews {
                 refunds.ofOrder(o.getId()).stream().map(RefundView::of).toList(),
                 o.getService() == Order.Service.LAUNDRY ? laundryViews.view(o.getId(), withQr, false) : null,
                 withTrack && o.getService() != Order.Service.LAUNDRY ? qr.trackToken(o.getId()) : null,
-                o.getService() == Order.Service.LAUNDRY ? List.of() : foundItems.ofOrder(o.getId()));
+                o.getService() == Order.Service.LAUNDRY ? List.of() : foundItems.ofOrder(o.getId()),
+                o.getDiscountAmount(), vouchers.codeOf(o.getVoucherId()));
     }
 
     static Instant unloadDeadline(OrderLeg l, int unloadMinutes) {
