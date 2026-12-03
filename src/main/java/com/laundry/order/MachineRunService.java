@@ -68,13 +68,13 @@ public class MachineRunService {
 
     @EventListener
     public void onAuth(DeviceEvents.Auth e) {
-        if (e.machineId() == null) return;
-        JsonNode b = e.body();
+        if (e.getMachineId() == null) return;
+        JsonNode b = e.getBody();
         UUID authorizationId = uuid(b.path("authorizationId").asString(null));
         // Quyền chạy không gắn chặng đơn tự phục vụ (giặt hộ do nhân viên chạy máy): LaundryMachineService xử lý.
         if (commands.find(authorizationId).filter(c -> "AUTHORIZE_START".equals(c.getCommandType())
                 && c.getOrderLegId() == null).isPresent()) return;
-        switch (e.type()) {
+        switch (e.getType()) {
             case "START_REQUEST" -> startRequest(e, authorizationId, b);
             case "STARTED" -> started(e, authorizationId);
             case "AUTH_ACK" -> {
@@ -82,9 +82,9 @@ public class MachineRunService {
                         "Máy từ chối kích hoạt: " + b.path("reason").asString(""));
             }
             case "START_REJECTED", "START_FAILED", "AUTH_EXPIRED" ->
-                    activationEnded(e, authorizationId, e.type() + " " + b.path("reason").asString(""));
+                    activationEnded(e, authorizationId, e.getType() + " " + b.path("reason").asString(""));
             case "LOAD_WEIGHED" -> loadWeighed(e, authorizationId);
-            default -> log.debug("[RUN] {} auth {} ignored", e.deviceId(), e.type());
+            default -> log.debug("[RUN] {} auth {} ignored", e.getDeviceId(), e.getType());
         }
     }
 
@@ -108,11 +108,11 @@ public class MachineRunService {
         fields.put("reason", denied == null ? "" : denied);
         fields.put("bootId", b.path("bootId").asString(""));
         fields.put("validForMs", 5000);
-        commands.trySend(new DeviceCommandService.Target(e.deviceId(), b.path("machineId").asString("")),
+        commands.trySend(new DeviceCommandService.Target(e.getDeviceId(), b.path("machineId").asString("")),
                 new DeviceCommandService.Spec("START_APPROVAL", fields, DeviceCommand.Source.SYSTEM, null,
                         leg == null ? null : leg.getId(), null, null));
         if (leg != null) events.device(leg.getOrderId(), denied == null ? "START_APPROVED" : "START_DENIED",
-                e.deviceId(), denied == null ? Map.of() : Map.of("reason", denied));
+                e.getDeviceId(), denied == null ? Map.of() : Map.of("reason", denied));
     }
 
     @Transactional
@@ -148,7 +148,7 @@ public class MachineRunService {
                 .ifPresent(l -> {
                     l.setActivationExpiresAt(clock.instant());
                     if (!isComboDryer(l)) l.setStatus(OrderLeg.Status.SCHEDULED);
-                    events.device(l.getOrderId(), "ACTIVATION_ENDED", e.deviceId(), Map.of("why", why.trim()));
+                    events.device(l.getOrderId(), "ACTIVATION_ENDED", e.getDeviceId(), Map.of("why", why.trim()));
                 });
     }
 
@@ -157,7 +157,7 @@ public class MachineRunService {
         OrderLeg leg = legOf(e, authorizationId).orElse(null);
         long seconds = leg == null || leg.getActivationExpiresAt() == null ? 60
                 : Math.max(10, Duration.between(clock.instant(), leg.getActivationExpiresAt()).toSeconds());
-        commands.trySend(new DeviceCommandService.Target(e.deviceId(), e.body().path("machineId").asString("")),
+        commands.trySend(new DeviceCommandService.Target(e.getDeviceId(), e.getBody().path("machineId").asString("")),
                 DeviceCommandService.Spec.system("LOAD_VERDICT", Map.of("authorizationId", String.valueOf(authorizationId),
                         "accepted", true, "reason", "", "expiresInSeconds", seconds)));
     }
@@ -169,12 +169,12 @@ public class MachineRunService {
     @EventListener
     @Transactional
     public void onSnapshot(DeviceEvents.Snapshot e) {
-        if (e.machineId() == null) return;
-        JsonNode b = e.body();
+        if (e.getMachineId() == null) return;
+        JsonNode b = e.getBody();
         String status = b.path("status").asString("").toUpperCase();
         String phase = b.path("phase").asString("").toUpperCase();
         boolean running = b.path("running").asBoolean(false);
-        List<OrderLeg> runningLegs = legs.onMachine(e.machineId(), List.of(OrderLeg.Status.RUNNING));
+        List<OrderLeg> runningLegs = legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.RUNNING));
         Instant now = clock.instant();
         for (OrderLeg l : runningLegs) {
             OrderLeg leg = legs.lock(l.getId()).orElseThrow();
@@ -196,10 +196,10 @@ public class MachineRunService {
     @EventListener
     @Transactional
     public void onEvent(DeviceEvents.Event e) {
-        if (e.machineId() == null) return;
-        if ("STATE_CHANGED".equals(e.type()) && "COMPLETED".equalsIgnoreCase(e.body().path("phase").asString(""))) {
-            String runId = e.body().path("runId").asString("");
-            for (OrderLeg l : legs.onMachine(e.machineId(), List.of(OrderLeg.Status.RUNNING))) {
+        if (e.getMachineId() == null) return;
+        if ("STATE_CHANGED".equals(e.getType()) && "COMPLETED".equalsIgnoreCase(e.getBody().path("phase").asString(""))) {
+            String runId = e.getBody().path("runId").asString("");
+            for (OrderLeg l : legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.RUNNING))) {
                 if (runId.isEmpty() || runId.equals(l.getId().toString())) finish(legs.lock(l.getId()).orElseThrow(), false);
             }
         }
@@ -216,12 +216,12 @@ public class MachineRunService {
         leg.setStoppedByCustomer(stoppedByCustomer);
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
         notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
-                "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.unloadMinutes() + " phút."
+                "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.getUnloadMinutes() + " phút."
                         + (washerOfCombo(o, leg) ? "" : checkoutRewardHint()), null);
         // Khách thường ra ngoài trong lúc máy chạy: nhắc lần nữa trước khi hết giờ lấy đồ (máy giặt của đơn giặt + sấy
         // thì đã có nhắc chuyển đồ sang máy sấy).
-        Instant unloadEnd = now.plus(Duration.ofMinutes(p.unloadMinutes()));
-        if (!washerOfCombo(o, leg) && p.unloadMinutes() > UNLOAD_REMIND_BEFORE_MINUTES) {
+        Instant unloadEnd = now.plus(Duration.ofMinutes(p.getUnloadMinutes()));
+        if (!washerOfCombo(o, leg) && p.getUnloadMinutes() > UNLOAD_REMIND_BEFORE_MINUTES) {
             notifications.order(o, Notification.Type.UNLOAD_ENDING, "Sắp hết giờ lấy đồ",
                     "Còn " + UNLOAD_REMIND_BEFORE_MINUTES + " phút để lấy đồ ở máy " + machineCode(leg)
                             + ". Lấy xong, bấm \"Đã lấy hết đồ\" để nhường máy cho khách sau.",
@@ -246,11 +246,11 @@ public class MachineRunService {
         // Máy sấy rảnh sớm hơn dự kiến: dời khoảng giữ về hiện tại (không kéo dài).
         if (r.getStartsAt().isAfter(now) && support.snapshot(List.of(dryer.getMachineId()), now, r.getStartsAt())
                 .free(dryer.getMachineId(), now, r.getStartsAt(), o.getId())) {
-            Duration length = Duration.ofMinutes(p.transferMinutes() + dryer.getCycleMinutes() + p.unloadMinutes()
-                    + p.cleanupMinutes());
+            Duration length = Duration.ofMinutes(p.getTransferMinutes() + dryer.getCycleMinutes() + p.getUnloadMinutes()
+                    + p.getCleanupMinutes());
             if (support.tryResize(dryer, now, now.plus(length))) from = now;
         }
-        dryer.setStartDeadlineAt(from.plus(Duration.ofMinutes(p.transferMinutes())));
+        dryer.setStartDeadlineAt(from.plus(Duration.ofMinutes(p.getTransferMinutes())));
         if (!from.isAfter(now.plusSeconds(30))) activateDryer(o, dryer, now);
     }
 
@@ -258,11 +258,11 @@ public class MachineRunService {
     void activateDryer(Order o, OrderLeg dryer, Instant now) {
         int minutes = (int) Math.max(1, Duration.between(now, dryer.getStartDeadlineAt()).toMinutes());
         ActivationService.Result r = activation.activate(o, dryer, DeviceCommand.Source.SYSTEM, null, null, minutes);
-        if (r.ok()) {
+        if (r.isOk()) {
             notifications.order(o, Notification.Type.CYCLE_DONE, "Mời chuyển đồ sang máy sấy",
-                    "Máy sấy " + r.machineCode() + " đã sẵn sàng; bấm START trong " + minutes + " phút.", null);
+                    "Máy sấy " + r.getMachineCode() + " đã sẵn sàng; bấm START trong " + minutes + " phút.", null);
         } else {
-            events.record(o.getId(), "ACTIVATION_FAILED", o.getStatus(), o.getStatus(), Map.of("problem", r.problem()));
+            events.record(o.getId(), "ACTIVATION_FAILED", o.getStatus(), o.getStatus(), Map.of("problem", r.getProblem()));
         }
     }
 
@@ -316,19 +316,19 @@ public class MachineRunService {
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
         boolean extendedAlready = dryer.getActivationCount() >= 2;
-        if (!extendedAlready && p.transferExtensionMinutes() > 0) {
+        if (!extendedAlready && p.getTransferExtensionMinutes() > 0) {
             var r = support.reservation(dryer);
-            Instant newEnd = r.getEndsAt().plus(Duration.ofMinutes(p.transferExtensionMinutes()));
+            Instant newEnd = r.getEndsAt().plus(Duration.ofMinutes(p.getTransferExtensionMinutes()));
             if (support.tryResize(dryer, r.getStartsAt(), newEnd)) {
-                dryer.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.transferExtensionMinutes())));
+                dryer.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.getTransferExtensionMinutes())));
                 dryer.setStatus(OrderLeg.Status.SCHEDULED);
                 activateDryer(o, dryer, now);
                 events.record(o.getId(), "TRANSFER_EXTENDED", o.getStatus(), o.getStatus(),
-                        Map.of("minutes", p.transferExtensionMinutes()));
+                        Map.of("minutes", p.getTransferExtensionMinutes()));
                 return;
             }
         }
-        long forfeit = Money.percentRoundedUp(dryer.getPriceAmount(), p.forfeitPercent(), p.depositRoundingVnd());
+        long forfeit = Money.percentRoundedUp(dryer.getPriceAmount(), p.getForfeitPercent(), p.getDepositRoundingVnd());
         booking.cancelLeg(o, dryer, dryer.getPriceAmount() - Math.min(forfeit, dryer.getPriceAmount()),
                 Refund.Reason.DRY_LEG_CANCELLED, "Quá thời gian chuyển đồ sang máy sấy");
     }
@@ -430,9 +430,9 @@ public class MachineRunService {
 
     private Optional<OrderLeg> legOf(DeviceEvents.Auth e, UUID authorizationId) {
         return commands.find(authorizationId)
-                .filter(c -> c.getDeviceId().equals(e.deviceId()) && "AUTHORIZE_START".equals(c.getCommandType()))
+                .filter(c -> c.getDeviceId().equals(e.getDeviceId()) && "AUTHORIZE_START".equals(c.getCommandType()))
                 .map(DeviceCommand::getOrderLegId).flatMap(legs::findById)
-                .filter(l -> l.getMachineId().equals(e.machineId()));
+                .filter(l -> l.getMachineId().equals(e.getMachineId()));
     }
 
     private boolean isLatestAuthorization(OrderLeg leg, UUID authorizationId) {

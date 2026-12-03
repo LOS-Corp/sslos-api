@@ -6,7 +6,10 @@ import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.security.Actor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -35,26 +38,42 @@ public class WithdrawalService {
     private final AuditService audit;
     private final Clock clock;
 
-    public record Request(long amount, String bankBin, String bankName, String accountNumber, String accountName) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Request {
+        private final long amount;
+        private final String bankBin;
+        private final String bankName;
+        private final String accountNumber;
+        private final String accountName;
+
+        public Request(long amount, String bankBin, String bankName, String accountNumber, String accountName) {
+            this.amount = amount;
+            this.bankBin = bankBin;
+            this.bankName = bankName;
+            this.accountNumber = accountNumber;
+            this.accountName = accountName;
+        }
     }
 
     @Transactional
     public WalletWithdrawal request(UUID userId, Request r) {
-        if (r.amount() < MIN_AMOUNT) {
+        if (r.getAmount() < MIN_AMOUNT) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số tiền rút tối thiểu là 10.000 đ");
         }
         Instant now = clock.instant();
         WalletWithdrawal w = new WalletWithdrawal();
         w.setUserId(userId);
-        w.setAmount(r.amount());
-        w.setBankBin(r.bankBin().trim());
-        w.setBankName(r.bankName());
-        w.setBankAccountNumber(r.accountNumber().replaceAll("\\s", ""));
-        w.setBankAccountName(r.accountName().trim().toUpperCase());
+        w.setAmount(r.getAmount());
+        w.setBankBin(r.getBankBin().trim());
+        w.setBankName(r.getBankName());
+        w.setBankAccountNumber(r.getAccountNumber().replaceAll("\\s", ""));
+        w.setBankAccountName(r.getAccountName().trim().toUpperCase());
         w.setRequestedAt(now);
         w.setDueAt(addBusinessDays(now, BUSINESS_DAYS));
         withdrawals.saveAndFlush(w);
-        wallets.holdForWithdrawal(userId, r.amount(), w.getId());
+        wallets.holdForWithdrawal(userId, r.getAmount(), w.getId());
         return w;
     }
 

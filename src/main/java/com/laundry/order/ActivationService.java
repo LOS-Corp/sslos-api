@@ -6,7 +6,10 @@ import com.laundry.device.link.MqttProperties;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.notification.NotificationService;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -41,7 +44,21 @@ public class ActivationService {
     private final MqttProperties mqtt;
     private final Clock clock;
 
-    public record Result(boolean ok, String machineCode, Instant expiresAt, String problem) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Result {
+        private final boolean ok;
+        private final String machineCode;
+        private final Instant expiresAt;
+        private final String problem;
+
+        public Result(boolean ok, String machineCode, Instant expiresAt, String problem) {
+            this.ok = ok;
+            this.machineCode = machineCode;
+            this.expiresAt = expiresAt;
+            this.problem = problem;
+        }
     }
 
     @Transactional(propagation = Propagation.MANDATORY)

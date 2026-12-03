@@ -4,7 +4,10 @@ import com.laundry.audit.AuditService;
 import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -41,20 +44,91 @@ public class PriceProfileService {
     private static final int MAX_PACKS = 6;
 
     /** Gói bán thêm thời gian (chỉ profile máy sấy): khách đang sấy mua thêm `minutes` phút với giá `priceVnd`. */
-    public record PackView(int minutes, long priceVnd, boolean active) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class PackView {
+        private final int minutes;
+        private final long priceVnd;
+        private final boolean active;
+
+        public PackView(int minutes, long priceVnd, boolean active) {
+            this.minutes = minutes;
+            this.priceVnd = priceVnd;
+            this.active = active;
+        }
     }
 
     /** capacityKg: profile dành cho máy công suất này (giá thuê theo công suất); null = mọi công suất. */
-    public record ProfileView(UUID id, String name, String description, Machine.Type machineType, long priceVnd,
-                              int cycleMinutes, List<PackView> packs, int machineCount, List<String> machineCodes,
-                              Instant updatedAt, java.math.BigDecimal capacityKg, List<String> matchingUnassigned) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ProfileView {
+        private final UUID id;
+        private final String name;
+        private final String description;
+        private final Machine.Type machineType;
+        private final long priceVnd;
+        private final int cycleMinutes;
+        private final List<PackView> packs;
+        private final int machineCount;
+        private final List<String> machineCodes;
+        private final Instant updatedAt;
+        private final java.math.BigDecimal capacityKg;
+        private final List<String> matchingUnassigned;
+
+        public ProfileView(UUID id, String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackView> packs, int machineCount, List<String> machineCodes, Instant updatedAt, java.math.BigDecimal capacityKg, List<String> matchingUnassigned) {
+            this.id = id;
+            this.name = name;
+            this.description = description;
+            this.machineType = machineType;
+            this.priceVnd = priceVnd;
+            this.cycleMinutes = cycleMinutes;
+            this.packs = packs;
+            this.machineCount = machineCount;
+            this.machineCodes = machineCodes;
+            this.updatedAt = updatedAt;
+            this.capacityKg = capacityKg;
+            this.matchingUnassigned = matchingUnassigned;
+        }
     }
 
-    public record ProfileInput(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes,
-                               List<PackView> packs, java.math.BigDecimal capacityKg) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ProfileInput {
+        private final String name;
+        private final String description;
+        private final Machine.Type machineType;
+        private final long priceVnd;
+        private final int cycleMinutes;
+        private final List<PackView> packs;
+        private final java.math.BigDecimal capacityKg;
+
+        public ProfileInput(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackView> packs, java.math.BigDecimal capacityKg) {
+            this.name = name;
+            this.description = description;
+            this.machineType = machineType;
+            this.priceVnd = priceVnd;
+            this.cycleMinutes = cycleMinutes;
+            this.packs = packs;
+            this.capacityKg = capacityKg;
+        }
     }
 
-    public record ApplyResult(ProfileView profile, List<String> assigned, List<String> skipped) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ApplyResult {
+        private final ProfileView profile;
+        private final List<String> assigned;
+        private final List<String> skipped;
+
+        public ApplyResult(ProfileView profile, List<String> assigned, List<String> skipped) {
+            this.profile = profile;
+            this.assigned = assigned;
+            this.skipped = skipped;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -107,11 +181,11 @@ public class PriceProfileService {
 
     @Transactional
     public ProfileView create(ProfileInput in) {
-        requireUniqueName(in.name(), null);
+        requireUniqueName(in.getName(), null);
         PriceProfile p = new PriceProfile();
         apply(p, in);
-        p.setMachineType(in.machineType());
-        List<PackView> packs = validPacks(p.getMachineType(), in.packs());
+        p.setMachineType(in.getMachineType());
+        List<PackView> packs = validPacks(p.getMachineType(), in.getPacks());
         profiles.saveAndFlush(p);
         List<PriceProfilePack> saved = replacePacks(p.getId(), packs);
         audit.user("PRICE_PROFILE_CREATED", "price_profile", p.getId().toString(), "Thêm profile " + p.getName(), null,
@@ -124,19 +198,19 @@ public class PriceProfileService {
     public ProfileView update(UUID id, ProfileInput in, String rawReason) {
         String reason = Reasons.require(rawReason);
         PriceProfile p = profiles.lock(id).orElseThrow(() -> BusinessException.notFound("profile giá"));
-        if (in.machineType() != null && in.machineType() != p.getMachineType()) {
+        if (in.getMachineType() != null && in.getMachineType() != p.getMachineType()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Không đổi được loại máy của profile; tạo profile mới");
         }
-        requireUniqueName(in.name(), id);
-        List<PackView> packs = validPacks(p.getMachineType(), in.packs());
+        requireUniqueName(in.getName(), id);
+        List<PackView> packs = validPacks(p.getMachineType(), in.getPacks());
         Map<String, Object> before = snapshot(p, profilePacks.findByProfileIdOrderByDisplayOrderAscMinutesAsc(id));
         List<Machine> attached = machines.findByPriceProfileIdOrderByCode(id);
-        if (in.capacityKg() != null) {
+        if (in.getCapacityKg() != null) {
             List<String> mismatched = attached.stream().filter(m -> m.getCapacityKg() == null
-                    || m.getCapacityKg().compareTo(in.capacityKg()) != 0).map(Machine::getCode).toList();
+                    || m.getCapacityKg().compareTo(in.getCapacityKg()) != 0).map(Machine::getCode).toList();
             if (!mismatched.isEmpty()) {
                 throw new BusinessException(ErrorCode.CONFLICT, "Máy " + String.join(", ", mismatched)
-                        + " đang theo profile nhưng khác công suất " + in.capacityKg().stripTrailingZeros().toPlainString()
+                        + " đang theo profile nhưng khác công suất " + in.getCapacityKg().stripTrailingZeros().toPlainString()
                         + " kg; gỡ các máy đó hoặc để trống công suất");
             }
         }
@@ -232,14 +306,14 @@ public class PriceProfileService {
         List<PriceProfilePack> out = new ArrayList<>();
         int order = 0;
         for (PackView in : packs) {
-            PriceProfilePack pp = current.remove(in.minutes());
+            PriceProfilePack pp = current.remove(in.getMinutes());
             if (pp == null) {
                 pp = new PriceProfilePack();
                 pp.setProfileId(profileId);
-                pp.setMinutes(in.minutes());
+                pp.setMinutes(in.getMinutes());
             }
-            pp.setPriceVnd(in.priceVnd());
-            pp.setActive(in.active());
+            pp.setPriceVnd(in.getPriceVnd());
+            pp.setActive(in.isActive());
             pp.setDisplayOrder(order++);
             out.add(profilePacks.save(pp));
         }
@@ -257,19 +331,19 @@ public class PriceProfileService {
         if (list.size() > MAX_PACKS) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Tối đa " + MAX_PACKS + " gói bán thêm");
         Set<Integer> seen = new HashSet<>();
         for (PackView p : list) {
-            if (p.minutes() < 1 || p.minutes() > 120) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Gói thêm từ 1 đến 120 phút");
-            if (p.priceVnd() < 1000) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giá gói thêm tối thiểu 1.000đ");
-            if (!seen.add(p.minutes())) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Hai gói thêm trùng " + p.minutes() + " phút");
+            if (p.getMinutes() < 1 || p.getMinutes() > 120) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Gói thêm từ 1 đến 120 phút");
+            if (p.getPriceVnd() < 1000) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giá gói thêm tối thiểu 1.000đ");
+            if (!seen.add(p.getMinutes())) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Hai gói thêm trùng " + p.getMinutes() + " phút");
         }
-        return list.stream().sorted(Comparator.comparingInt(PackView::minutes)).toList();
+        return list.stream().sorted(Comparator.comparingInt(PackView::getMinutes)).toList();
     }
 
     private static void apply(PriceProfile p, ProfileInput in) {
-        p.setName(in.name().trim());
-        p.setDescription(in.description() == null || in.description().isBlank() ? null : in.description().trim());
-        p.setPriceVnd(in.priceVnd());
-        p.setCycleMinutes(in.cycleMinutes());
-        p.setCapacityKg(in.capacityKg());
+        p.setName(in.getName().trim());
+        p.setDescription(in.getDescription() == null || in.getDescription().isBlank() ? null : in.getDescription().trim());
+        p.setPriceVnd(in.getPriceVnd());
+        p.setCycleMinutes(in.getCycleMinutes());
+        p.setCapacityKg(in.getCapacityKg());
     }
 
     private void requireUniqueName(String name, UUID except) {

@@ -46,12 +46,12 @@ public class ReassignmentService {
     @EventListener
     @Transactional
     public void onMachineUnavailable(MachineAvailabilityChanged e) {
-        if (e.available()) return;
+        if (e.isAvailable()) return;
         support.lockSchedule();
-        for (OrderLeg leg : legs.onMachine(e.machineId(), List.of(OrderLeg.Status.SCHEDULED, OrderLeg.Status.ACTIVATED))) {
+        for (OrderLeg leg : legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.SCHEDULED, OrderLeg.Status.ACTIVATED))) {
             Order o = orders.lock(leg.getOrderId()).orElseThrow();
             if (!o.isOpen()) continue;
-            reassign(o, leg, e.reason());
+            reassign(o, leg, e.getReason());
         }
     }
 

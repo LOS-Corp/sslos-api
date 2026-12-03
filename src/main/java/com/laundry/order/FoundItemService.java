@@ -22,7 +22,10 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.domain.PageRequest;
@@ -101,30 +104,136 @@ public class FoundItemService {
      * Đơn có thể là chủ đồ: lượt đã chạy xong trên máy, mới nhất trước. Lượt đã có đồ bỏ quên ghi nhận ở máy này (sau khi
      * lượt xong) thì không gợi ý lại: đồ của lượt đó đã được lấy ra, dù đang giữ, đã trả hay đã thanh lý.
      */
-    public record Candidate(UUID orderId, String orderCode, Order.Service service, OrderLeg.Status legStatus,
-                            Instant finishedAt, String customerName, String phoneLast4) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Candidate {
+        private final UUID orderId;
+        private final String orderCode;
+        private final Order.Service service;
+        private final OrderLeg.Status legStatus;
+        private final Instant finishedAt;
+        private final String customerName;
+        private final String phoneLast4;
+
+        public Candidate(UUID orderId, String orderCode, Order.Service service, OrderLeg.Status legStatus, Instant finishedAt, String customerName, String phoneLast4) {
+            this.orderId = orderId;
+            this.orderCode = orderCode;
+            this.service = service;
+            this.legStatus = legStatus;
+            this.finishedAt = finishedAt;
+            this.customerName = customerName;
+            this.phoneLast4 = phoneLast4;
+        }
     }
 
-    public record StaffView(UUID id, FoundItem.Status status, String description,
-                            /** Có vật dụng cá nhân: cất riêng. */
-                            boolean valuables, String storageLocation,
-                            UUID machineId, String machineCode, UUID orderId, String orderCode, String customerName,
-                            String phoneLast4, Instant foundAt, String foundByName,
-                            Instant disposeAfter, boolean disposeDue, int noticeCount, Instant lastNoticeAt,
-                            Instant returnedAt, String returnedByName, Instant disposedAt,
-                            FoundItem.DisposalMethod disposalMethod, String note) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class StaffView {
+        private final UUID id;
+        private final FoundItem.Status status;
+        private final String description;
+        private final /** Có vật dụng cá nhân: cất riêng. */
+                            boolean valuables;
+        private final String storageLocation;
+        private final UUID machineId;
+        private final String machineCode;
+        private final UUID orderId;
+        private final String orderCode;
+        private final String customerName;
+        private final String phoneLast4;
+        private final Instant foundAt;
+        private final String foundByName;
+        private final Instant disposeAfter;
+        private final boolean disposeDue;
+        private final int noticeCount;
+        private final Instant lastNoticeAt;
+        private final Instant returnedAt;
+        private final String returnedByName;
+        private final Instant disposedAt;
+        private final FoundItem.DisposalMethod disposalMethod;
+        private final String note;
+
+        public StaffView(UUID id, FoundItem.Status status, String description, /** Có vật dụng cá nhân: cất riêng. */
+                            boolean valuables, String storageLocation, UUID machineId, String machineCode, UUID orderId, String orderCode, String customerName, String phoneLast4, Instant foundAt, String foundByName, Instant disposeAfter, boolean disposeDue, int noticeCount, Instant lastNoticeAt, Instant returnedAt, String returnedByName, Instant disposedAt, FoundItem.DisposalMethod disposalMethod, String note) {
+            this.id = id;
+            this.status = status;
+            this.description = description;
+            this.valuables = valuables;
+            this.storageLocation = storageLocation;
+            this.machineId = machineId;
+            this.machineCode = machineCode;
+            this.orderId = orderId;
+            this.orderCode = orderCode;
+            this.customerName = customerName;
+            this.phoneLast4 = phoneLast4;
+            this.foundAt = foundAt;
+            this.foundByName = foundByName;
+            this.disposeAfter = disposeAfter;
+            this.disposeDue = disposeDue;
+            this.noticeCount = noticeCount;
+            this.lastNoticeAt = lastNoticeAt;
+            this.returnedAt = returnedAt;
+            this.returnedByName = returnedByName;
+            this.disposedAt = disposedAt;
+            this.disposalMethod = disposalMethod;
+            this.note = note;
+        }
     }
 
     /** Cho khách (app, kiosk, trang theo dõi đơn): không lộ chỗ cất, không lộ nhân viên. */
-    public record CustomerView(UUID id, FoundItem.Status status, String description, String machineCode,
-                               Instant foundAt, Instant disposeAfter, Instant returnedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CustomerView {
+        private final UUID id;
+        private final FoundItem.Status status;
+        private final String description;
+        private final String machineCode;
+        private final Instant foundAt;
+        private final Instant disposeAfter;
+        private final Instant returnedAt;
+
+        public CustomerView(UUID id, FoundItem.Status status, String description, String machineCode, Instant foundAt, Instant disposeAfter, Instant returnedAt) {
+            this.id = id;
+            this.status = status;
+            this.description = description;
+            this.machineCode = machineCode;
+            this.foundAt = foundAt;
+            this.disposeAfter = disposeAfter;
+            this.returnedAt = returnedAt;
+        }
     }
 
     /** Một loại đồ nhân viên chọn nhanh và số lượng. */
-    public record ItemCount(@NotNull FoundItem.Category category, @Min(1) @Max(99) int quantity) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ItemCount {
+        @NotNull
+        private final FoundItem.Category category;
+        @Min(1)
+        @Max(99)
+        private final int quantity;
+
+        public ItemCount(FoundItem.Category category, int quantity) {
+            this.category = category;
+            this.quantity = quantity;
+        }
     }
 
-    public record Summary(long stored, long disposeDue) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Summary {
+        private final long stored;
+        private final long disposeDue;
+
+        public Summary(long stored, long disposeDue) {
+            this.stored = stored;
+            this.disposeDue = disposeDue;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -153,7 +262,7 @@ public class FoundItemService {
         var result = items.findByStatusInOrderByFoundAtDesc(statuses,
                 PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
         List<StaffView> views = staffViews(result.getContent());
-        Map<UUID, StaffView> byId = views.stream().collect(Collectors.toMap(StaffView::id, Function.identity()));
+        Map<UUID, StaffView> byId = views.stream().collect(Collectors.toMap(StaffView::getId, Function.identity()));
         return PageResponse.of(result, f -> byId.get(f.getId()));
     }
 
@@ -180,7 +289,7 @@ public class FoundItemService {
      */
     static String describe(List<ItemCount> items, String note) {
         Map<FoundItem.Category, Integer> counts = new java.util.EnumMap<>(FoundItem.Category.class);
-        if (items != null) for (ItemCount i : items) counts.merge(i.category(), i.quantity(), Integer::sum);
+        if (items != null) for (ItemCount i : items) counts.merge(i.getCategory(), i.getQuantity(), Integer::sum);
         String picked = counts.entrySet().stream().map(e -> e.getKey().label + " (" + e.getValue() + ")")
                 .collect(Collectors.joining(", "));
         String extra = note == null ? "" : note.strip();
@@ -217,7 +326,7 @@ public class FoundItemService {
         f.setMachineId(machineId);
         f.setOrderId(orderId);
         f.setDescription(description);
-        f.setValuables(picked != null && picked.stream().anyMatch(i -> i.category() == FoundItem.Category.PERSONAL));
+        f.setValuables(picked != null && picked.stream().anyMatch(i -> i.getCategory() == FoundItem.Category.PERSONAL));
         f.setStorageLocation(blankToNull(rawLocation));
         f.setFoundAt(now);
         f.setFoundBy(Actor.userId());
@@ -417,16 +526,54 @@ public class FoundItemService {
     // ==================================================================================
 
     /** Ít nhất một loại đồ ({@code items}) hoặc ghi chú ({@code note}). */
-    public record RecordBody(@NotNull UUID machineId, UUID orderId,
-                             @Size(max = 10) List<@Valid ItemCount> items,
-                             @Size(max = 300) String note,
-                             @Size(max = 120) String storageLocation) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RecordBody {
+        @NotNull
+        private final UUID machineId;
+        private final UUID orderId;
+        @Size(max = 10)
+        private final List<@Valid ItemCount> items;
+        @Size(max = 300)
+        private final String note;
+        @Size(max = 120)
+        private final String storageLocation;
+
+        public RecordBody(UUID machineId, UUID orderId, List<@Valid ItemCount> items, String note, String storageLocation) {
+            this.machineId = machineId;
+            this.orderId = orderId;
+            this.items = items;
+            this.note = note;
+            this.storageLocation = storageLocation;
+        }
     }
 
-    public record ReturnBody(@Size(max = 500) String note) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ReturnBody {
+        @Size(max = 500)
+        private final String note;
+
+        public ReturnBody(String note) {
+            this.note = note;
+        }
     }
 
-    public record DisposeBody(@NotNull FoundItem.DisposalMethod method, @Size(max = 500) String note) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DisposeBody {
+        @NotNull
+        private final FoundItem.DisposalMethod method;
+        @Size(max = 500)
+        private final String note;
+
+        public DisposeBody(FoundItem.DisposalMethod method, String note) {
+            this.method = method;
+            this.note = note;
+        }
     }
 
     @RestController
@@ -460,19 +607,19 @@ public class FoundItemService {
         @Operation(summary = "Đã lấy đồ bỏ quên ra khỏi máy và cất kệ: báo khách của đơn; đơn còn trong giờ lấy đồ thì kết"
                 + " thúc luôn để máy nhận khách sau")
         public StaffView record(@Valid @RequestBody RecordBody body) {
-            return service.record(body.machineId(), body.orderId(), body.items(), body.note(), body.storageLocation());
+            return service.record(body.getMachineId(), body.getOrderId(), body.getItems(), body.getNote(), body.getStorageLocation());
         }
 
         @PostMapping("/api/staff/found-items/{id}/return")
         @Operation(summary = "Đã trả đồ cho khách (đã đối chiếu mã đơn / QR)")
         public StaffView giveBack(@PathVariable UUID id, @Valid @RequestBody(required = false) ReturnBody body) {
-            return service.giveBack(id, body == null ? null : body.note());
+            return service.giveBack(id, body == null ? null : body.getNote());
         }
 
         @PostMapping("/api/staff/found-items/{id}/dispose")
         @Operation(summary = "Thanh lý đồ quá hạn giữ")
         public StaffView dispose(@PathVariable UUID id, @Valid @RequestBody DisposeBody body) {
-            return service.dispose(id, body.method(), body.note());
+            return service.dispose(id, body.getMethod(), body.getNote());
         }
     }
 

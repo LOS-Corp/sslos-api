@@ -9,6 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 /**
  * Ảnh chụp các khoảng giữ máy đang active trong một cửa sổ thời gian, để tính lịch trống trong bộ nhớ.
@@ -16,7 +19,26 @@ import java.util.UUID;
  */
 public final class ScheduleSnapshot {
 
-    public record Busy(UUID reservationId, UUID machineId, Instant start, Instant end, UUID orderId, boolean advance) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Busy {
+        private final UUID reservationId;
+        private final UUID machineId;
+        private final Instant start;
+        private final Instant end;
+        private final UUID orderId;
+        private final boolean advance;
+
+        public Busy(UUID reservationId, UUID machineId, Instant start, Instant end, UUID orderId, boolean advance) {
+            this.reservationId = reservationId;
+            this.machineId = machineId;
+            this.start = start;
+            this.end = end;
+            this.orderId = orderId;
+            this.advance = advance;
+        }
+
         boolean overlaps(Instant s, Instant e) {
             return start.isBefore(e) && end.isAfter(s);
         }
@@ -25,14 +47,14 @@ public final class ScheduleSnapshot {
     private final Map<UUID, List<Busy>> byMachine = new HashMap<>();
 
     public ScheduleSnapshot(Collection<Busy> busy) {
-        for (Busy b : busy) byMachine.computeIfAbsent(b.machineId(), k -> new ArrayList<>()).add(b);
-        byMachine.values().forEach(l -> l.sort((a, b) -> a.start().compareTo(b.start())));
+        for (Busy b : busy) byMachine.computeIfAbsent(b.getMachineId(), k -> new ArrayList<>()).add(b);
+        byMachine.values().forEach(l -> l.sort((a, b) -> a.getStart().compareTo(b.getStart())));
     }
 
     /** Máy trống trong [s, e), bỏ qua khoảng của {@code ignoreOrderId} (đổi giờ / chuyển máy chính đơn đó). */
     public boolean free(UUID machineId, Instant s, Instant e, UUID ignoreOrderId) {
         for (Busy b : byMachine.getOrDefault(machineId, List.of())) {
-            if (ignoreOrderId != null && ignoreOrderId.equals(b.orderId())) continue;
+            if (ignoreOrderId != null && ignoreOrderId.equals(b.getOrderId())) continue;
             if (b.overlaps(s, e)) return false;
         }
         return true;
@@ -43,7 +65,7 @@ public final class ScheduleSnapshot {
         List<Instant> candidates = new ArrayList<>();
         candidates.add(from);
         for (Busy b : byMachine.getOrDefault(machineId, List.of())) {
-            if (b.end().isAfter(from) && !b.end().isAfter(latest)) candidates.add(b.end());
+            if (b.getEnd().isAfter(from) && !b.getEnd().isAfter(latest)) candidates.add(b.getEnd());
         }
         candidates.sort(Instant::compareTo);
         for (Instant c : candidates) {
@@ -56,8 +78,8 @@ public final class ScheduleSnapshot {
     public Instant nextStartAfter(UUID machineId, Instant t, UUID ignoreOrderId) {
         Instant best = null;
         for (Busy b : byMachine.getOrDefault(machineId, List.of())) {
-            if (ignoreOrderId != null && ignoreOrderId.equals(b.orderId())) continue;
-            if (!b.start().isBefore(t) && (best == null || b.start().isBefore(best))) best = b.start();
+            if (ignoreOrderId != null && ignoreOrderId.equals(b.getOrderId())) continue;
+            if (!b.getStart().isBefore(t) && (best == null || b.getStart().isBefore(best))) best = b.getStart();
         }
         return best;
     }
@@ -67,7 +89,7 @@ public final class ScheduleSnapshot {
         Set<UUID> busy = new HashSet<>();
         for (UUID id : machineIds) {
             for (Busy b : byMachine.getOrDefault(id, List.of())) {
-                if (b.advance() && b.overlaps(s, e) && (ignoreOrderId == null || !ignoreOrderId.equals(b.orderId()))) {
+                if (b.isAdvance() && b.overlaps(s, e) && (ignoreOrderId == null || !ignoreOrderId.equals(b.getOrderId()))) {
                     busy.add(id);
                     break;
                 }

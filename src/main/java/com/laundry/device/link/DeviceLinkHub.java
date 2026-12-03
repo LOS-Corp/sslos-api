@@ -1,9 +1,13 @@
 package com.laundry.device.link;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.laundry.device.DeviceInbound;
 import com.laundry.device.DeviceRegistry;
 import com.laundry.device.MqttAccountService;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -48,11 +52,43 @@ public class DeviceLinkHub {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record Hello(String deviceId, String firmwareVersion, String deviceType, String publicKey, String ip, Integer rssi) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    static final class Hello {
+        private final String deviceId;
+        private final String firmwareVersion;
+        private final String deviceType;
+        private final String publicKey;
+        private final String ip;
+        private final Integer rssi;
+
+        /** Jackson đọc JSON qua constructor này (như record trước đây). */
+        @JsonCreator
+        Hello(String deviceId, String firmwareVersion, String deviceType, String publicKey, String ip, Integer rssi) {
+            this.deviceId = deviceId;
+            this.firmwareVersion = firmwareVersion;
+            this.deviceType = deviceType;
+            this.publicKey = publicKey;
+            this.ip = ip;
+            this.rssi = rssi;
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record Proof(String nonce, String signature) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    static final class Proof {
+        private final String nonce;
+        private final String signature;
+
+        /** Jackson đọc JSON qua constructor này (như record trước đây). */
+        @JsonCreator
+        Proof(String nonce, String signature) {
+            this.nonce = nonce;
+            this.signature = signature;
+        }
     }
 
     private static final class Session {
@@ -153,7 +189,7 @@ public class DeviceLinkHub {
         } catch (JacksonException e) {
             return;
         }
-        String deviceId = DeviceIds.normalize(hello.deviceId());
+        String deviceId = DeviceIds.normalize(hello.getDeviceId());
         if (!DeviceIds.isValid(deviceId)) return;
         if (!connection.deviceId().equals(deviceId)) {
             // ACL gắn phiên với client id khác: bo giả danh bo khác.
@@ -162,7 +198,7 @@ public class DeviceLinkHub {
             return;
         }
         if (session.authFailedAt != 0 && System.currentTimeMillis() - session.authFailedAt < AUTH_RETRY_MS) return;
-        Optional<byte[]> key = DeviceKeys.decodePublicKey(hello.publicKey());
+        Optional<byte[]> key = DeviceKeys.decodePublicKey(hello.getPublicKey());
         if (key.isEmpty()) {
             session.authFailedAt = System.currentTimeMillis();
             write(connection, LinkState.of(LinkState.State.AUTH_FAILED, deviceId));
@@ -185,12 +221,12 @@ public class DeviceLinkHub {
         } catch (JacksonException e) {
             return;
         }
-        if (!nonce.equals(proof.nonce())) return;   // trả lời challenge cũ: chờ cái hiện tại
+        if (!nonce.equals(proof.getNonce())) return;   // trả lời challenge cũ: chờ cái hiện tại
         session.pendingHello = null;
         session.pendingKey = null;
         session.nonce = null;
-        String deviceId = DeviceIds.normalize(hello.deviceId());
-        if (!DeviceKeys.verify(key, DeviceKeys.challengeMessage(deviceId, nonce), proof.signature())) {
+        String deviceId = DeviceIds.normalize(hello.getDeviceId());
+        if (!DeviceKeys.verify(key, DeviceKeys.challengeMessage(deviceId, nonce), proof.getSignature())) {
             log.warn("[LINK] {} failed the signature check", deviceId);
             session.authFailedAt = System.currentTimeMillis();
             write(connection, LinkState.of(LinkState.State.AUTH_FAILED, deviceId));
@@ -206,7 +242,7 @@ public class DeviceLinkHub {
             return;
         }
         DeviceRegistry.HelloResult result = registry.getObject()
-                .onHello(deviceId, hello.firmwareVersion(), hello.deviceType(), key, hello.ip(), hello.rssi());
+                .onHello(deviceId, hello.getFirmwareVersion(), hello.getDeviceType(), key, hello.getIp(), hello.getRssi());
         if (result != DeviceRegistry.HelloResult.OK) {
             session.authFailedAt = System.currentTimeMillis();
             refused.put(deviceId, connection);
@@ -221,7 +257,7 @@ public class DeviceLinkHub {
         LinkState link = registry.getObject().linkState(deviceId);
         session.link = link;
         registry.getObject().connectivity(deviceId, true);
-        log.info("[LINK] {} is {} (fw {})", deviceId, link.state(), hello.firmwareVersion());
+        log.info("[LINK] {} is {} (fw {})", deviceId, link.getState(), hello.getFirmwareVersion());
         write(connection, link);
     }
 
@@ -232,7 +268,7 @@ public class DeviceLinkHub {
             LinkState link = registry.getObject().linkState(session.deviceId);
             session.link = link;
             write(connection, link);
-            if (link.state() == LinkState.State.REVOKED) accounts.getObject().disable(session.deviceId);
+            if (link.getState() == LinkState.State.REVOKED) accounts.getObject().disable(session.deviceId);
         } catch (RuntimeException e) {
             log.warn("[LINK] cannot refresh {}: {}", session.deviceId, e.getMessage());
         }

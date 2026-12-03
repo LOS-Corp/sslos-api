@@ -1,7 +1,10 @@
 package com.laundry.order;
 
 import com.laundry.security.Actor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
@@ -25,10 +28,10 @@ public class OrderEventLog {
         Actor actor = Actor.current().orElse(null);
         if (actor instanceof Actor.User u) {
             actorType = "USER";
-            actorId = u.id().toString();
+            actorId = u.getId().toString();
         } else if (actor instanceof Actor.Kiosk k) {
             actorType = "KIOSK";
-            actorId = k.id().toString();
+            actorId = k.getId().toString();
         }
         jdbc.update("""
                 insert into order_events (order_id, event_type, from_status, to_status, data, actor_type, actor_id)
@@ -46,8 +49,25 @@ public class OrderEventLog {
         realtime.orderChanged(orderId, type);
     }
 
-    public record EventView(String type, String fromStatus, String toStatus, String data, String actorType,
-                            java.time.Instant at) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class EventView {
+        private final String type;
+        private final String fromStatus;
+        private final String toStatus;
+        private final String data;
+        private final String actorType;
+        private final java.time.Instant at;
+
+        public EventView(String type, String fromStatus, String toStatus, String data, String actorType, java.time.Instant at) {
+            this.type = type;
+            this.fromStatus = fromStatus;
+            this.toStatus = toStatus;
+            this.data = data;
+            this.actorType = actorType;
+            this.at = at;
+        }
     }
 
     public List<EventView> history(UUID orderId) {

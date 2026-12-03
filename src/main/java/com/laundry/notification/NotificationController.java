@@ -3,7 +3,10 @@ package com.laundry.notification;
 import com.laundry.common.PageResponse;
 import com.laundry.security.Actor;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -25,8 +28,26 @@ public class NotificationController {
 
     private final NotificationService service;
 
-    public record NotificationView(UUID id, Notification.Type type, UUID orderId, String payload, Instant at,
-                                   Instant readAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class NotificationView {
+        private final UUID id;
+        private final Notification.Type type;
+        private final UUID orderId;
+        private final String payload;
+        private final Instant at;
+        private final Instant readAt;
+
+        public NotificationView(UUID id, Notification.Type type, UUID orderId, String payload, Instant at, Instant readAt) {
+            this.id = id;
+            this.type = type;
+            this.orderId = orderId;
+            this.payload = payload;
+            this.at = at;
+            this.readAt = readAt;
+        }
+
         static NotificationView of(Notification n) {
             return new NotificationView(n.getId(), n.getType(), n.getOrderId(), n.getPayload(), n.getScheduledAt(),
                     n.getReadAt());

@@ -3,7 +3,10 @@ package com.laundry.assisted;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.order.QrCodes;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -107,7 +110,20 @@ public class LockerAllocator {
     }
 
     /** Ngăn đang giữ: mã tủ + số ngăn + id tủ. */
-    public record Place(UUID lockerId, String lockerCode, int compartmentNo) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Place {
+        private final UUID lockerId;
+        private final String lockerCode;
+        private final int compartmentNo;
+
+        public Place(UUID lockerId, String lockerCode, int compartmentNo) {
+            this.lockerId = lockerId;
+            this.lockerCode = lockerCode;
+            this.compartmentNo = compartmentNo;
+        }
+
         public String label() {
             return lockerCode + "-" + compartmentNo;
         }

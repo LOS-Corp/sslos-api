@@ -62,9 +62,9 @@ public class UserService {
     @Transactional
     public UserView updateProfile(UUID id, UserDtos.UpdateProfile body) {
         User u = get(id);
-        String phone = Phones.normalize(body.phone());
+        String phone = Phones.normalize(body.getPhone());
         if (!phone.equals(u.getPhone()) && users.existsByPhone(phone)) throw new BusinessException(ErrorCode.PHONE_TAKEN);
-        u.setFullName(body.fullName().trim());
+        u.setFullName(body.getFullName().trim());
         u.setPhone(phone);
         return UserView.of(u);
     }
@@ -80,9 +80,9 @@ public class UserService {
 
     @Transactional
     public UserView adminCreate(CreateUser body) {
-        User u = create(body.fullName(), body.email(), body.phone(), body.password(), body.roles());
+        User u = create(body.getFullName(), body.getEmail(), body.getPhone(), body.getPassword(), body.getRoles());
         audit.user("USER_CREATED", "user", u.getId().toString(), "Tạo tài khoản " + u.getEmail(), null,
-                Map.of("roles", body.roles()));
+                Map.of("roles", body.getRoles()));
         return UserView.of(u);
     }
 
@@ -162,7 +162,7 @@ public class UserService {
 
     @Transactional
     public UserView ownerCreateStaff(UserDtos.CreateStaff body) {
-        User u = create(body.fullName(), body.email(), body.phone(), body.password(), EnumSet.of(Role.STAFF));
+        User u = create(body.getFullName(), body.getEmail(), body.getPhone(), body.getPassword(), EnumSet.of(Role.STAFF));
         audit.user("STAFF_CREATED", "user", u.getId().toString(), "Tạo tài khoản nhân viên " + u.getEmail(), null,
                 Map.of("roles", u.roleSet()));
         return UserView.of(u);

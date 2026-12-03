@@ -22,7 +22,10 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
@@ -66,22 +69,85 @@ public final class LaundryControllers {
         private final StoreService store;
         private final OrderViews views;
 
-        public record CreateBody(Instant dropOffAt, boolean express, boolean ironingRequested,
-                                 @Size(max = 500) String note) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class CreateBody {
+            private final Instant dropOffAt;
+            private final boolean express;
+            private final boolean ironingRequested;
+            @Size(max = 500)
+            private final String note;
+
+            public CreateBody(Instant dropOffAt, boolean express, boolean ironingRequested, String note) {
+                this.dropOffAt = dropOffAt;
+                this.express = express;
+                this.ironingRequested = ironingRequested;
+                this.note = note;
+            }
         }
 
-        public record PriceItemView(UUID id, String code, String name, LaundryPriceItem.Category category, long unitPrice,
-                                    boolean active, int displayOrder) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class PriceItemView {
+            private final UUID id;
+            private final String code;
+            private final String name;
+            private final LaundryPriceItem.Category category;
+            private final long unitPrice;
+            private final boolean active;
+            private final int displayOrder;
+
+            public PriceItemView(UUID id, String code, String name, LaundryPriceItem.Category category, long unitPrice, boolean active, int displayOrder) {
+                this.id = id;
+                this.code = code;
+                this.name = name;
+                this.category = category;
+                this.unitPrice = unitPrice;
+                this.active = active;
+                this.displayOrder = displayOrder;
+            }
+
             static PriceItemView of(LaundryPriceItem p) {
                 return new PriceItemView(p.getId(), p.getCode(), p.getName(), p.getCategory(), p.getUnitPrice(),
                         p.isActive(), p.getDisplayOrder());
             }
         }
 
-        public record LaundryInfo(boolean enabled, BigDecimal minWeightKg, BigDecimal weightStepKg, Long pricePerKg,
-                                  Long minimumAmount, int standardHours, int expressHours, int expressSurchargePercent,
-                                  int dropOffWindowMinutes, int freeStorageHours, long storageFeePerDay,
-                                  int freeCompartments, List<PriceItemView> items) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class LaundryInfo {
+            private final boolean enabled;
+            private final BigDecimal minWeightKg;
+            private final BigDecimal weightStepKg;
+            private final Long pricePerKg;
+            private final Long minimumAmount;
+            private final int standardHours;
+            private final int expressHours;
+            private final int expressSurchargePercent;
+            private final int dropOffWindowMinutes;
+            private final int freeStorageHours;
+            private final long storageFeePerDay;
+            private final int freeCompartments;
+            private final List<PriceItemView> items;
+
+            public LaundryInfo(boolean enabled, BigDecimal minWeightKg, BigDecimal weightStepKg, Long pricePerKg, Long minimumAmount, int standardHours, int expressHours, int expressSurchargePercent, int dropOffWindowMinutes, int freeStorageHours, long storageFeePerDay, int freeCompartments, List<PriceItemView> items) {
+                this.enabled = enabled;
+                this.minWeightKg = minWeightKg;
+                this.weightStepKg = weightStepKg;
+                this.pricePerKg = pricePerKg;
+                this.minimumAmount = minimumAmount;
+                this.standardHours = standardHours;
+                this.expressHours = expressHours;
+                this.expressSurchargePercent = expressSurchargePercent;
+                this.dropOffWindowMinutes = dropOffWindowMinutes;
+                this.freeStorageHours = freeStorageHours;
+                this.storageFeePerDay = storageFeePerDay;
+                this.freeCompartments = freeCompartments;
+                this.items = items;
+            }
         }
 
         @GetMapping("/api/public/laundry")
@@ -104,7 +170,7 @@ public final class LaundryControllers {
         @Operation(summary = "Đặt giặt hộ: giữ một ngăn tủ cho giờ gửi đồ (bỏ trống = ngay), giữ chỗ 5 phút để trả "
                 + "tiền mức tối thiểu qua POST /api/orders/{id}/payments. Vé gửi đồ nằm ở order.laundry.tickets")
         public OrderViews.OrderView create(@Valid @RequestBody CreateBody body) {
-            Order o = laundry.create(Actor.userId(), body.dropOffAt(), body.express(), body.ironingRequested(), body.note());
+            Order o = laundry.create(Actor.userId(), body.getDropOffAt(), body.isExpress(), body.isIroningRequested(), body.getNote());
             return views.view(o, true);
         }
     }
@@ -120,26 +186,78 @@ public final class LaundryControllers {
         private final LaundryService laundry;
         private final OrderViews views;
 
-        public record ScanBody(String ticketToken, String orderCode, String phoneLast4) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ScanBody {
+            private final String ticketToken;
+            private final String orderCode;
+            private final String phoneLast4;
+
+            public ScanBody(String ticketToken, String orderCode, String phoneLast4) {
+                this.ticketToken = ticketToken;
+                this.orderCode = orderCode;
+                this.phoneLast4 = phoneLast4;
+            }
         }
 
-        public record ConfirmBody(@NotNull UUID orderId, @NotNull LockerAssignment.Purpose purpose) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ConfirmBody {
+            @NotNull
+            private final UUID orderId;
+            @NotNull
+            private final LockerAssignment.Purpose purpose;
+
+            public ConfirmBody(UUID orderId, LockerAssignment.Purpose purpose) {
+                this.orderId = orderId;
+                this.purpose = purpose;
+            }
         }
 
         @PostMapping("/api/kiosk/locker/confirm")
         @Operation(summary = "Khách bấm trên kiosk: đã bỏ đồ và đóng cửa (DROP_OFF) / đã lấy đồ và đóng cửa (PICK_UP), "
                 + "trong 15 phút sau khi ngăn mở; không phụ thuộc cảm biến cửa của tủ")
         public OrderViews.OrderView confirm(@Valid @RequestBody ConfirmBody body) {
-            laundry.confirmAtKiosk(body.orderId(), body.purpose());
-            return views.view(laundry.order(body.orderId()), false);
+            laundry.confirmAtKiosk(body.getOrderId(), body.getPurpose());
+            return views.view(laundry.order(body.getOrderId()), false);
         }
 
-        public record BookBody(@NotBlank @Size(max = 20) String phone, boolean express, boolean ironingRequested,
-                               @Size(max = 500) String note) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class BookBody {
+            @NotBlank
+            @Size(max = 20)
+            private final String phone;
+            private final boolean express;
+            private final boolean ironingRequested;
+            @Size(max = 500)
+            private final String note;
+
+            public BookBody(String phone, boolean express, boolean ironingRequested, String note) {
+                this.phone = phone;
+                this.express = express;
+                this.ironingRequested = ironingRequested;
+                this.note = note;
+            }
         }
 
         /** {@code compartment}: ngăn sẽ tự mở khi tiền về. */
-        public record BookingView(OrderViews.OrderView order, OrderViews.IntentView payment, String compartment) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class BookingView {
+            private final OrderViews.OrderView order;
+            private final OrderViews.IntentView payment;
+            private final String compartment;
+
+            public BookingView(OrderViews.OrderView order, OrderViews.IntentView payment, String compartment) {
+                this.order = order;
+                this.payment = payment;
+                this.compartment = compartment;
+            }
         }
 
         @PostMapping("/api/kiosk/laundry")
@@ -147,24 +265,42 @@ public final class LaundryControllers {
         @Operation(summary = "Gửi giặt hộ ngay tại kiosk: SĐT bắt buộc (nhận đồ bằng mã đơn + 4 số cuối), giữ một ngăn, "
                 + "QR trả mức tối thiểu trong 5 phút; tiền về thì ngăn tự mở để bỏ đồ")
         public BookingView book(@Valid @RequestBody BookBody body) {
-            LaundryService.KioskBooking b = laundry.createAtKiosk(Actor.kiosk().id(), body.phone(), body.express(),
-                    body.ironingRequested(), body.note());
-            return new BookingView(views.view(b.order(), false), OrderViews.IntentView.of(b.intent()), b.compartment());
+            LaundryService.KioskBooking b = laundry.createAtKiosk(Actor.kiosk().getId(), body.getPhone(), body.isExpress(),
+                    body.isIroningRequested(), body.getNote());
+            return new BookingView(views.view(b.getOrder(), false), OrderViews.IntentView.of(b.getIntent()), b.getCompartment());
         }
 
-        public record ScanView(LaundryService.LockerOutcome outcome, String message, LockerAssignment.Purpose purpose,
-                               String compartment, Instant until, OrderViews.OrderView order,
-                               OrderViews.IntentView payment) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ScanView {
+            private final LaundryService.LockerOutcome outcome;
+            private final String message;
+            private final LockerAssignment.Purpose purpose;
+            private final String compartment;
+            private final Instant until;
+            private final OrderViews.OrderView order;
+            private final OrderViews.IntentView payment;
+
+            public ScanView(LaundryService.LockerOutcome outcome, String message, LockerAssignment.Purpose purpose, String compartment, Instant until, OrderViews.OrderView order, OrderViews.IntentView payment) {
+                this.outcome = outcome;
+                this.message = message;
+                this.purpose = purpose;
+                this.compartment = compartment;
+                this.until = until;
+                this.order = order;
+                this.payment = payment;
+            }
         }
 
         @PostMapping("/api/kiosk/locker/scan")
         @Operation(summary = "Quét vé locker (gửi / nhận đồ giặt hộ) hoặc nhập mã đơn + 4 số cuối SĐT: mở đúng ngăn tủ; "
                 + "nhận đồ mà còn thiếu tiền thì trả QR, tiền về đủ thì ngăn tự mở")
         public ScanView scan(@RequestBody ScanBody body) {
-            LaundryService.LockerScan r = laundry.scan(Actor.kiosk().id(), body.ticketToken(), body.orderCode(),
-                    body.phoneLast4());
-            return new ScanView(r.outcome(), r.message(), r.purpose(), r.compartment(), r.until(),
-                    views.view(r.order(), false), OrderViews.IntentView.of(r.payment()));
+            LaundryService.LockerScan r = laundry.scan(Actor.kiosk().getId(), body.getTicketToken(), body.getOrderCode(),
+                    body.getPhoneLast4());
+            return new ScanView(r.getOutcome(), r.getMessage(), r.getPurpose(), r.getCompartment(), r.getUntil(),
+                    views.view(r.getOrder(), false), OrderViews.IntentView.of(r.getPayment()));
         }
     }
 
@@ -191,34 +327,138 @@ public final class LaundryControllers {
         /** Ngăn gửi đồ đã mở mà quá chừng này chưa ghi nhận khách bỏ đồ. */
         static final Duration OPENED_ATTENTION = Duration.ofMinutes(3);
 
-        public record ReasonBody(@Size(max = 500) String reason) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ReasonBody {
+            @Size(max = 500)
+            private final String reason;
+
+            public ReasonBody(String reason) {
+                this.reason = reason;
+            }
         }
 
-        public record RequiredReasonBody(@NotBlank String reason) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class RequiredReasonBody {
+            @NotBlank
+            private final String reason;
+
+            public RequiredReasonBody(String reason) {
+                this.reason = reason;
+            }
         }
 
-        public record QuoteBody(@NotNull @DecimalMin("0.1") BigDecimal measuredWeightKg,
-                                List<@Valid QuoteItemBody> items, List<@Size(max = 200) String> rejectedItems,
-                                @Size(max = 1000) String note) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class QuoteBody {
+            @NotNull
+            @DecimalMin("0.1")
+            private final BigDecimal measuredWeightKg;
+            private final List<@Valid QuoteItemBody> items;
+            private final List<@Size(max = 200) String> rejectedItems;
+            @Size(max = 1000)
+            private final String note;
+
+            public QuoteBody(BigDecimal measuredWeightKg, List<@Valid QuoteItemBody> items, List<@Size(max = 200) String> rejectedItems, String note) {
+                this.measuredWeightKg = measuredWeightKg;
+                this.items = items;
+                this.rejectedItems = rejectedItems;
+                this.note = note;
+            }
         }
 
-        public record QuoteItemBody(@NotNull UUID priceItemId, @NotNull @DecimalMin("0.01") BigDecimal quantity) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class QuoteItemBody {
+            @NotNull
+            private final UUID priceItemId;
+            @NotNull
+            @DecimalMin("0.01")
+            private final BigDecimal quantity;
+
+            public QuoteItemBody(UUID priceItemId, BigDecimal quantity) {
+                this.priceItemId = priceItemId;
+                this.quantity = quantity;
+            }
         }
 
-        public record ProgressBody(@NotNull LaundryJob.Step step) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ProgressBody {
+            @NotNull
+            private final LaundryJob.Step step;
+
+            public ProgressBody(LaundryJob.Step step) {
+                this.step = step;
+            }
         }
 
-        public record JobView(OrderViews.OrderView order, LaundryViews.LaundryView laundry) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class JobView {
+            private final OrderViews.OrderView order;
+            private final LaundryViews.LaundryView laundry;
+
+            public JobView(OrderViews.OrderView order, LaundryViews.LaundryView laundry) {
+                this.order = order;
+                this.laundry = laundry;
+            }
         }
 
-        public record DetailView(OrderViews.OrderView order, LaundryViews.LaundryView laundry,
-                                 List<OrderEventLog.EventView> history) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class DetailView {
+            private final OrderViews.OrderView order;
+            private final LaundryViews.LaundryView laundry;
+            private final List<OrderEventLog.EventView> history;
+
+            public DetailView(OrderViews.OrderView order, LaundryViews.LaundryView laundry, List<OrderEventLog.EventView> history) {
+                this.order = order;
+                this.laundry = laundry;
+                this.history = history;
+            }
         }
 
-        public record OpenedView(String compartment, UUID commandId, JobView job) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class OpenedView {
+            private final String compartment;
+            private final UUID commandId;
+            private final JobView job;
+
+            public OpenedView(String compartment, UUID commandId, JobView job) {
+                this.compartment = compartment;
+                this.commandId = commandId;
+                this.job = job;
+            }
         }
 
-        public record AttentionItem(UUID orderId, String code, LaundryJob.Stage stage, String problem, Instant since) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class AttentionItem {
+            private final UUID orderId;
+            private final String code;
+            private final LaundryJob.Stage stage;
+            private final String problem;
+            private final Instant since;
+
+            public AttentionItem(UUID orderId, String code, LaundryJob.Stage stage, String problem, Instant since) {
+                this.orderId = orderId;
+                this.code = code;
+                this.stage = stage;
+                this.problem = problem;
+                this.since = since;
+            }
         }
 
         @GetMapping("/api/staff/laundry-jobs")
@@ -263,7 +503,7 @@ public final class LaundryControllers {
                             "Đồ để trong tủ quá thời gian lưu miễn phí", j.getFreeStorageUntil()));
                 }
             }
-            out.sort(Comparator.comparing(AttentionItem::since));
+            out.sort(Comparator.comparing(AttentionItem::getSince));
             return out;
         }
 
@@ -276,8 +516,8 @@ public final class LaundryControllers {
         @PostMapping("/api/staff/laundry-jobs/{orderId}/collect")
         @Operation(summary = "Mở ngăn gửi đồ để lấy đồ đi giặt; đóng cửa xong đơn chuyển RECEIVED")
         public OpenedView collect(@PathVariable UUID orderId, @Valid @RequestBody(required = false) ReasonBody body) {
-            LaundryService.Opened r = laundry.collect(orderId, body == null ? null : body.reason());
-            return new OpenedView(r.compartment(), r.commandId(), job(orderId));
+            LaundryService.Opened r = laundry.collect(orderId, body == null ? null : body.getReason());
+            return new OpenedView(r.getCompartment(), r.getCommandId(), job(orderId));
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/accept")
@@ -290,7 +530,7 @@ public final class LaundryControllers {
         @PostMapping("/api/staff/laundry-jobs/{orderId}/dropped-off")
         @Operation(summary = "Xác nhận khách đã bỏ đồ vào ngăn khi tủ không ghi nhận (công tắc cửa lỗi), bắt buộc lý do")
         public JobView droppedOff(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
-            laundry.confirmDroppedOff(orderId, body.reason());
+            laundry.confirmDroppedOff(orderId, body.getReason());
             return job(orderId);
         }
 
@@ -311,20 +551,32 @@ public final class LaundryControllers {
         @PostMapping("/api/staff/laundry-jobs/{orderId}/quote")
         @Operation(summary = "Cân đồ, thêm món đặc biệt / ủi / món không nhận giặt; báo giá cuối cho khách")
         public JobView quote(@PathVariable UUID orderId, @Valid @RequestBody QuoteBody body) {
-            List<LaundryService.QuoteItem> items = body.items() == null ? List.of()
-                    : body.items().stream().map(i -> new LaundryService.QuoteItem(i.priceItemId(), i.quantity())).toList();
-            laundry.quote(orderId, body.measuredWeightKg(), items, body.rejectedItems(), body.note());
+            List<LaundryService.QuoteItem> items = body.getItems() == null ? List.of()
+                    : body.getItems().stream().map(i -> new LaundryService.QuoteItem(i.getPriceItemId(), i.getQuantity())).toList();
+            laundry.quote(orderId, body.getMeasuredWeightKg(), items, body.getRejectedItems(), body.getNote());
             return job(orderId);
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/progress")
         @Operation(summary = "Cập nhật bước: WASHING (đang giặt), DRYING (đang sấy), FOLDING (đang gấp)")
         public JobView progress(@PathVariable UUID orderId, @Valid @RequestBody ProgressBody body) {
-            laundry.progress(orderId, body.step());
+            laundry.progress(orderId, body.getStep());
             return job(orderId);
         }
 
-        public record MachineRunBody(@NotNull LaundryJob.Step step, @NotNull UUID machineId) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class MachineRunBody {
+            @NotNull
+            private final LaundryJob.Step step;
+            @NotNull
+            private final UUID machineId;
+
+            public MachineRunBody(LaundryJob.Step step, UUID machineId) {
+                this.step = step;
+                this.machineId = machineId;
+            }
         }
 
         @GetMapping("/api/staff/laundry-jobs/{orderId}/machines")
@@ -339,7 +591,7 @@ public final class LaundryControllers {
         @Operation(summary = "Chạy máy thật cho bước giặt / sấy: giữ máy và mở quyền chạy 10 phút; nhân viên bỏ đồ vào rồi "
                 + "bấm START trên máy. Đồ nhiều hơn sức chứa thì gọi nhiều lần với các máy khác nhau (mỗi máy một mẻ)")
         public JobView startMachine(@PathVariable UUID orderId, @Valid @RequestBody MachineRunBody body) {
-            machineRuns.start(orderId, body.step(), body.machineId());
+            machineRuns.start(orderId, body.getStep(), body.getMachineId());
             return job(orderId);
         }
 
@@ -347,7 +599,7 @@ public final class LaundryControllers {
         @Operation(summary = "Hủy một lượt chạy máy đang mở (thu hồi quyền chạy / dừng máy), bắt buộc lý do")
         public JobView cancelMachine(@PathVariable UUID orderId, @PathVariable UUID runId,
                                      @Valid @RequestBody RequiredReasonBody body) {
-            machineRuns.cancel(orderId, runId, body.reason());
+            machineRuns.cancel(orderId, runId, body.getReason());
             return job(orderId);
         }
 
@@ -361,8 +613,8 @@ public final class LaundryControllers {
         @PostMapping("/api/staff/laundry-jobs/{orderId}/return")
         @Operation(summary = "Giữ ngăn trả đồ (vé nhận đồ) và mở ngăn để cất đồ sạch; đóng cửa xong đơn READY, báo khách")
         public OpenedView stockReturn(@PathVariable UUID orderId, @Valid @RequestBody(required = false) ReasonBody body) {
-            LaundryService.Opened r = laundry.stockReturn(orderId, body == null ? null : body.reason());
-            return new OpenedView(r.compartment(), r.commandId(), job(orderId));
+            LaundryService.Opened r = laundry.stockReturn(orderId, body == null ? null : body.getReason());
+            return new OpenedView(r.getCompartment(), r.getCommandId(), job(orderId));
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/ready")
@@ -375,15 +627,15 @@ public final class LaundryControllers {
         @PostMapping("/api/staff/laundry-jobs/{orderId}/picked-up")
         @Operation(summary = "Xác nhận khách đã nhận đồ (dùng khi tủ không báo đóng cửa), bắt buộc lý do")
         public JobView pickedUp(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
-            laundry.confirmPickedUp(orderId, body.reason());
+            laundry.confirmPickedUp(orderId, body.getReason());
             return job(orderId);
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/open")
         @Operation(summary = "Kiosk lỗi: mở ngăn giúp khách gửi / nhận đồ, bắt buộc lý do")
         public OpenedView open(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
-            LaundryService.Opened r = laundry.openForCustomer(orderId, body.reason());
-            return new OpenedView(r.compartment(), r.commandId(), job(orderId));
+            LaundryService.Opened r = laundry.openForCustomer(orderId, body.getReason());
+            return new OpenedView(r.getCompartment(), r.getCommandId(), job(orderId));
         }
 
         private JobView job(UUID orderId) {
@@ -406,18 +658,40 @@ public final class LaundryControllers {
     public static class LockerCompartmentController {
         private final LaundryService laundry;
 
-        public record OpenBody(@NotNull LaundryService.CompartmentAction action, @Size(max = 500) String reason) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class OpenBody {
+            @NotNull
+            private final LaundryService.CompartmentAction action;
+            @Size(max = 500)
+            private final String reason;
+
+            public OpenBody(LaundryService.CompartmentAction action, String reason) {
+                this.action = action;
+                this.reason = reason;
+            }
         }
 
-        public record OpenedView(String compartment, UUID commandId) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class OpenedView {
+            private final String compartment;
+            private final UUID commandId;
+
+            public OpenedView(String compartment, UUID commandId) {
+                this.compartment = compartment;
+                this.commandId = commandId;
+            }
         }
 
         @PostMapping("/api/staff/lockers/{lockerId}/compartments/{no}/open")
         @Operation(summary = "Mở một ngăn: COLLECT (lấy đồ khách gửi), RETURN (cất đồ vào ngăn trả đồ), INSPECT (kiểm tra, "
                 + "bắt buộc lý do). Gửi lệnh OPEN xuống tủ; đơn chỉ chuyển bước khi tủ báo đã mở rồi đóng cửa")
         public OpenedView open(@PathVariable UUID lockerId, @PathVariable int no, @Valid @RequestBody OpenBody body) {
-            LaundryService.Opened r = laundry.openCompartment(lockerId, no, body.action(), body.reason());
-            return new OpenedView(r.compartment(), r.commandId());
+            LaundryService.Opened r = laundry.openCompartment(lockerId, no, body.getAction(), body.getReason());
+            return new OpenedView(r.getCompartment(), r.getCommandId());
         }
     }
 
@@ -432,14 +706,58 @@ public final class LaundryControllers {
         private final LaundryPriceItemRepository priceItems;
         private final AuditService audit;
 
-        public record CreateBody(@NotBlank @Pattern(regexp = "^[A-Z0-9_-]{1,30}$") String code,
-                                 @NotBlank @Size(max = 120) String name, @NotNull LaundryPriceItem.Category category,
-                                 @Min(1000) long unitPrice, @Min(0) @Max(999) int displayOrder,
-                                 @NotBlank String reason) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class CreateBody {
+            @NotBlank
+            @Pattern(regexp = "^[A-Z0-9_-]{1,30}$")
+            private final String code;
+            @NotBlank
+            @Size(max = 120)
+            private final String name;
+            @NotNull
+            private final LaundryPriceItem.Category category;
+            @Min(1000)
+            private final long unitPrice;
+            @Min(0)
+            @Max(999)
+            private final int displayOrder;
+            @NotBlank
+            private final String reason;
+
+            public CreateBody(String code, String name, LaundryPriceItem.Category category, long unitPrice, int displayOrder, String reason) {
+                this.code = code;
+                this.name = name;
+                this.category = category;
+                this.unitPrice = unitPrice;
+                this.displayOrder = displayOrder;
+                this.reason = reason;
+            }
         }
 
-        public record UpdateBody(@Size(max = 120) String name, @Min(1000) Long unitPrice, Boolean active,
-                                 @Min(0) @Max(999) Integer displayOrder, @NotBlank String reason) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class UpdateBody {
+            @Size(max = 120)
+            private final String name;
+            @Min(1000)
+            private final Long unitPrice;
+            private final Boolean active;
+            @Min(0)
+            @Max(999)
+            private final Integer displayOrder;
+            @NotBlank
+            private final String reason;
+
+            public UpdateBody(String name, Long unitPrice, Boolean active, Integer displayOrder, String reason) {
+                this.name = name;
+                this.unitPrice = unitPrice;
+                this.active = active;
+                this.displayOrder = displayOrder;
+                this.reason = reason;
+            }
         }
 
         @GetMapping("/api/owner/laundry/price-items")
@@ -453,15 +771,15 @@ public final class LaundryControllers {
         @Operation(summary = "Thêm mục giá: PER_KG (giá theo kg, chỉ một mục đang dùng: mục cũ tự ngừng), SPECIAL_ITEM, IRONING")
         @Transactional
         public CustomerLaundryController.PriceItemView create(@Valid @RequestBody CreateBody body) {
-            String reason = Reasons.require(body.reason());
-            if (priceItems.existsByCode(body.code())) throw new BusinessException(ErrorCode.CONFLICT, "Mã đã tồn tại");
-            if (body.category() == LaundryPriceItem.Category.PER_KG) deactivateOtherPerKg(null);
+            String reason = Reasons.require(body.getReason());
+            if (priceItems.existsByCode(body.getCode())) throw new BusinessException(ErrorCode.CONFLICT, "Mã đã tồn tại");
+            if (body.getCategory() == LaundryPriceItem.Category.PER_KG) deactivateOtherPerKg(null);
             LaundryPriceItem p = new LaundryPriceItem();
-            p.setCode(body.code());
-            p.setName(body.name().strip());
-            p.setCategory(body.category());
-            p.setUnitPrice(body.unitPrice());
-            p.setDisplayOrder(body.displayOrder());
+            p.setCode(body.getCode());
+            p.setName(body.getName().strip());
+            p.setCategory(body.getCategory());
+            p.setUnitPrice(body.getUnitPrice());
+            p.setDisplayOrder(body.getDisplayOrder());
             priceItems.saveAndFlush(p);
             audit.user("LAUNDRY_PRICE_CREATED", "laundry_price_item", p.getId().toString(), reason, null,
                     Map.of("code", p.getCode(), "category", p.getCategory(), "unitPrice", p.getUnitPrice()));
@@ -472,16 +790,16 @@ public final class LaundryControllers {
         @Operation(summary = "Sửa tên / giá / thứ tự, bật hoặc ngừng. Đơn đã đặt giữ giá lúc đặt")
         @Transactional
         public CustomerLaundryController.PriceItemView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
-            String reason = Reasons.require(body.reason());
+            String reason = Reasons.require(body.getReason());
             LaundryPriceItem p = priceItems.findById(id).orElseThrow(() -> BusinessException.notFound("mục bảng giá"));
             Map<String, Object> before = Map.of("name", p.getName(), "unitPrice", p.getUnitPrice(), "active", p.isActive());
-            if (Boolean.TRUE.equals(body.active()) && !p.isActive() && p.getCategory() == LaundryPriceItem.Category.PER_KG) {
+            if (Boolean.TRUE.equals(body.getActive()) && !p.isActive() && p.getCategory() == LaundryPriceItem.Category.PER_KG) {
                 deactivateOtherPerKg(p.getId());
             }
-            if (body.name() != null && !body.name().isBlank()) p.setName(body.name().strip());
-            if (body.unitPrice() != null) p.setUnitPrice(body.unitPrice());
-            if (body.active() != null) p.setActive(body.active());
-            if (body.displayOrder() != null) p.setDisplayOrder(body.displayOrder());
+            if (body.getName() != null && !body.getName().isBlank()) p.setName(body.getName().strip());
+            if (body.getUnitPrice() != null) p.setUnitPrice(body.getUnitPrice());
+            if (body.getActive() != null) p.setActive(body.getActive());
+            if (body.getDisplayOrder() != null) p.setDisplayOrder(body.getDisplayOrder());
             priceItems.saveAndFlush(p);
             audit.user("LAUNDRY_PRICE_CHANGED", "laundry_price_item", id.toString(), reason, before,
                     Map.of("name", p.getName(), "unitPrice", p.getUnitPrice(), "active", p.isActive()));
@@ -511,7 +829,16 @@ public final class LaundryControllers {
         private final com.laundry.attachment.AttachmentService attachments;
         private final LaundryViews laundryViews;
 
-        public record ConditionBody(@Size(max = 1000) String conditionNote) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ConditionBody {
+            @Size(max = 1000)
+            private final String conditionNote;
+
+            public ConditionBody(String conditionNote) {
+                this.conditionNote = conditionNote;
+            }
         }
 
         @PostMapping(value = "/api/staff/laundry-jobs/{orderId}/photos",
@@ -545,7 +872,7 @@ public final class LaundryControllers {
         @PutMapping("/api/staff/laundry-jobs/{orderId}/condition")
         @Operation(summary = "Ghi tình trạng đồ lúc nhận (khách xem được và được báo); bỏ trống để xóa")
         public LaundryViews.LaundryView condition(@PathVariable UUID orderId, @Valid @RequestBody ConditionBody body) {
-            photos.setCondition(orderId, body.conditionNote());
+            photos.setCondition(orderId, body.getConditionNote());
             return laundryViews.view(orderId, false, true);
         }
 

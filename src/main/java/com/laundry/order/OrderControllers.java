@@ -7,7 +7,10 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -77,37 +80,140 @@ public final class OrderControllers {
         private final OrderViews views;
         private final MachineRunService runs;
 
-        public record CreateBody(@NotNull Order.Service service, @NotNull Instant startAt, UUID washerId, UUID dryerId) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class CreateBody {
+            @NotNull
+            private final Order.Service service;
+            @NotNull
+            private final Instant startAt;
+            private final UUID washerId;
+            private final UUID dryerId;
+
+            public CreateBody(Order.Service service, Instant startAt, UUID washerId, UUID dryerId) {
+                this.service = service;
+                this.startAt = startAt;
+                this.washerId = washerId;
+                this.dryerId = dryerId;
+            }
         }
 
-        public record PayBody(@NotNull BookingService.PayOption option, boolean useWallet) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class PayBody {
+            @NotNull
+            private final BookingService.PayOption option;
+            private final boolean useWallet;
+
+            public PayBody(BookingService.PayOption option, boolean useWallet) {
+                this.option = option;
+                this.useWallet = useWallet;
+            }
         }
 
-        public record RescheduleBody(@NotNull Instant startAt, UUID washerId, UUID dryerId) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class RescheduleBody {
+            @NotNull
+            private final Instant startAt;
+            private final UUID washerId;
+            private final UUID dryerId;
+
+            public RescheduleBody(Instant startAt, UUID washerId, UUID dryerId) {
+                this.startAt = startAt;
+                this.washerId = washerId;
+                this.dryerId = dryerId;
+            }
         }
 
-        public record ExtensionBody(int legNo, @NotNull UUID packId, boolean useWallet) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ExtensionBody {
+            private final int legNo;
+            @NotNull
+            private final UUID packId;
+            private final boolean useWallet;
+
+            public ExtensionBody(int legNo, UUID packId, boolean useWallet) {
+                this.legNo = legNo;
+                this.packId = packId;
+                this.useWallet = useWallet;
+            }
         }
 
-        public record GatewayBody(@NotNull com.laundry.payment.PaymentIntent.Gateway gateway) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class GatewayBody {
+            @NotNull
+            private final com.laundry.payment.PaymentIntent.Gateway gateway;
+
+            public GatewayBody(com.laundry.payment.PaymentIntent.Gateway gateway) {
+                this.gateway = gateway;
+            }
         }
 
-        public record ExtensionView(UUID extensionId, int minutes, long price, OrderViews.IntentView payment) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ExtensionView {
+            private final UUID extensionId;
+            private final int minutes;
+            private final long price;
+            private final OrderViews.IntentView payment;
+
+            public ExtensionView(UUID extensionId, int minutes, long price, OrderViews.IntentView payment) {
+                this.extensionId = extensionId;
+                this.minutes = minutes;
+                this.price = price;
+                this.payment = payment;
+            }
         }
 
-        public record SwitchBody(@NotNull UUID machineId, @NotNull MachineSwitch.Reason reason, boolean useWallet) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class SwitchBody {
+            @NotNull
+            private final UUID machineId;
+            @NotNull
+            private final MachineSwitch.Reason reason;
+            private final boolean useWallet;
+
+            public SwitchBody(UUID machineId, MachineSwitch.Reason reason, boolean useWallet) {
+                this.machineId = machineId;
+                this.reason = reason;
+                this.useWallet = useWallet;
+            }
         }
 
         /** Kết quả đổi máy: {@code payment} có khi phải trả phần chênh (đổi sang máy lớn hơn). */
-        public record SwitchView(OrderViews.OrderView order, MachineSwitch.Status status, long priceDiff,
-                                 OrderViews.IntentView payment) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class SwitchView {
+            private final OrderViews.OrderView order;
+            private final MachineSwitch.Status status;
+            private final long priceDiff;
+            private final OrderViews.IntentView payment;
+
+            public SwitchView(OrderViews.OrderView order, MachineSwitch.Status status, long priceDiff, OrderViews.IntentView payment) {
+                this.order = order;
+                this.status = status;
+                this.priceDiff = priceDiff;
+                this.payment = payment;
+            }
         }
 
         @PostMapping("/api/orders")
         @ResponseStatus(HttpStatus.CREATED)
         @Operation(summary = "Đặt trước: giữ chỗ 5 phút để thanh toán (tối thiểu tiền giữ chỗ 20%, hoặc 100%)")
         public OrderViews.OrderView create(@Valid @RequestBody CreateBody body) {
-            Order o = booking.createAdvance(Actor.userId(), body.service(), body.startAt(), body.washerId(), body.dryerId());
+            Order o = booking.createAdvance(Actor.userId(), body.getService(), body.getStartAt(), body.getWasherId(), body.getDryerId());
             return views.view(o, true);
         }
 
@@ -126,7 +232,7 @@ public final class OrderControllers {
         @PostMapping("/api/orders/{id}/payments")
         @Operation(summary = "Tạo phiếu thu: DEPOSIT / FULL lúc giữ chỗ, BALANCE trả nốt trước check-in. Ví trừ trước")
         public OrderViews.IntentView pay(@PathVariable UUID id, @Valid @RequestBody PayBody body) {
-            return OrderViews.IntentView.of(booking.pay(Actor.userId(), id, body.option(), body.useWallet()));
+            return OrderViews.IntentView.of(booking.pay(Actor.userId(), id, body.getOption(), body.isUseWallet()));
         }
 
         @PostMapping("/api/orders/{id}/payments/{intentId}/gateway")
@@ -135,7 +241,7 @@ public final class OrderControllers {
                                                    @Valid @RequestBody GatewayBody body) {
             Order o = owned(id);
             if (!o.getId().equals(payments.intent(intentId).getOrderId())) throw BusinessException.notFound("phiếu thu");
-            return OrderViews.IntentView.of(payments.switchGateway(intentId, body.gateway()));
+            return OrderViews.IntentView.of(payments.switchGateway(intentId, body.getGateway()));
         }
 
         @PostMapping("/api/orders/{id}/cancel")
@@ -160,16 +266,16 @@ public final class OrderControllers {
         @PostMapping("/api/orders/{id}/reschedule")
         @Operation(summary = "Đổi giờ miễn phí 1 lần, trước T−60', máy cùng giá")
         public OrderViews.OrderView reschedule(@PathVariable UUID id, @Valid @RequestBody RescheduleBody body) {
-            return views.view(booking.reschedule(Actor.userId(), id, body.startAt(), body.washerId(), body.dryerId()), true);
+            return views.view(booking.reschedule(Actor.userId(), id, body.getStartAt(), body.getWasherId(), body.getDryerId()), true);
         }
 
         @PostMapping("/api/orders/{id}/extensions")
         @Operation(summary = "Mua thêm phút sấy khi máy sấy đang chạy")
         public ExtensionView extend(@PathVariable UUID id, @Valid @RequestBody ExtensionBody body) {
-            DryerExtensionService.Purchase p = extensions.purchase(id, body.legNo() == 0 ? 1 : body.legNo(),
-                    body.packId(), body.useWallet(), Actor.userId());
-            return new ExtensionView(p.extension().getId(), p.extension().getMinutes(), p.extension().getPriceAmount(),
-                    OrderViews.IntentView.of(p.intent()));
+            DryerExtensionService.Purchase p = extensions.purchase(id, body.getLegNo() == 0 ? 1 : body.getLegNo(),
+                    body.getPackId(), body.isUseWallet(), Actor.userId());
+            return new ExtensionView(p.getExtension().getId(), p.getExtension().getMinutes(), p.getExtension().getPriceAmount(),
+                    OrderViews.IntentView.of(p.getIntent()));
         }
 
         @GetMapping("/api/orders/{id}/legs/{legNo}/switch-options")
@@ -182,10 +288,10 @@ public final class OrderControllers {
         @PostMapping("/api/orders/{id}/legs/{legNo}/switch")
         @Operation(summary = "Khách tự đổi máy: máy hư đổi miễn phí; máy lớn hơn trả phần chênh rồi mới chuyển")
         public SwitchView switchMachine(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody SwitchBody body) {
-            MachineSwitchService.Result r = switcher.change(id, legNo, body.machineId(), body.reason(), body.useWallet(),
+            MachineSwitchService.Result r = switcher.change(id, legNo, body.getMachineId(), body.getReason(), body.isUseWallet(),
                     new MachineSwitchService.Requester(Actor.userId(), null));
-            return new SwitchView(views.view(r.order(), true), r.change().getStatus(), r.change().getPriceDiff(),
-                    OrderViews.IntentView.of(r.intent()));
+            return new SwitchView(views.view(r.getOrder(), true), r.getChange().getStatus(), r.getChange().getPriceDiff(),
+                    OrderViews.IntentView.of(r.getIntent()));
         }
 
         @PostMapping("/api/orders/{id}/legs/{legNo}/refund")

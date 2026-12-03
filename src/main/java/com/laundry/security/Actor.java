@@ -2,6 +2,9 @@ package com.laundry.security;
 
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 
@@ -12,13 +15,36 @@ import java.util.UUID;
 /** Ai đang gọi API: người dùng đăng nhập hoặc kiosk. */
 public sealed interface Actor permits Actor.User, Actor.Kiosk {
 
-    record User(UUID id, String email, Set<Role> roles) implements Actor {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    final class User implements Actor {
+        private final UUID id;
+        private final String email;
+        private final Set<Role> roles;
+
+        public User(UUID id, String email, Set<Role> roles) {
+            this.id = id;
+            this.email = email;
+            this.roles = roles;
+        }
+
         public boolean has(Role role) {
             return roles.contains(role);
         }
     }
 
-    record Kiosk(UUID id, String code) implements Actor {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    final class Kiosk implements Actor {
+        private final UUID id;
+        private final String code;
+
+        public Kiosk(UUID id, String code) {
+            this.id = id;
+            this.code = code;
+        }
     }
 
     static Optional<Actor> current() {
@@ -32,11 +58,11 @@ public sealed interface Actor permits Actor.User, Actor.Kiosk {
     }
 
     static UUID userId() {
-        return user().id();
+        return user().getId();
     }
 
     static Optional<UUID> optionalUserId() {
-        return current().filter(User.class::isInstance).map(a -> ((User) a).id());
+        return current().filter(User.class::isInstance).map(a -> ((User) a).getId());
     }
 
     static Kiosk kiosk() {

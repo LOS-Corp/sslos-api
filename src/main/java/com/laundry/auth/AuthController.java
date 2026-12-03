@@ -11,7 +11,10 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -29,47 +32,119 @@ public class AuthController {
 
     private final AuthService service;
 
-    public record RegisterRequest(@NotBlank @Size(max = 120) String fullName,
-                                  @NotBlank @Email @Size(max = 254) String email,
-                                  @NotBlank String phone,
-                                  @NotBlank @Pattern(regexp = UserDtos.PASSWORD_REGEX,
-                                          message = UserDtos.PASSWORD_MESSAGE) String password) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RegisterRequest {
+        @NotBlank
+        @Size(max = 120)
+        private final String fullName;
+        @NotBlank
+        @Email
+        @Size(max = 254)
+        private final String email;
+        @NotBlank
+        private final String phone;
+        @NotBlank
+        @Pattern(regexp = UserDtos.PASSWORD_REGEX, message = UserDtos.PASSWORD_MESSAGE)
+        private final String password;
+
+        public RegisterRequest(String fullName, String email, String phone, String password) {
+            this.fullName = fullName;
+            this.email = email;
+            this.phone = phone;
+            this.password = password;
+        }
     }
 
-    public record LoginRequest(@NotBlank @Email String email, @NotBlank String password) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LoginRequest {
+        @NotBlank
+        @Email
+        private final String email;
+        @NotBlank
+        private final String password;
+
+        public LoginRequest(String email, String password) {
+            this.email = email;
+            this.password = password;
+        }
     }
 
-    public record RefreshRequest(@NotBlank String refreshToken) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RefreshRequest {
+        @NotBlank
+        private final String refreshToken;
+
+        public RefreshRequest(String refreshToken) {
+            this.refreshToken = refreshToken;
+        }
     }
 
-    public record ForgotRequest(@NotBlank @Email String email) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ForgotRequest {
+        @NotBlank
+        @Email
+        private final String email;
+
+        public ForgotRequest(String email) {
+            this.email = email;
+        }
     }
 
-    public record ResetRequest(@NotBlank String token,
-                               @NotBlank @Pattern(regexp = UserDtos.PASSWORD_REGEX,
-                                       message = UserDtos.PASSWORD_MESSAGE) String newPassword) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ResetRequest {
+        @NotBlank
+        private final String token;
+        @NotBlank
+        @Pattern(regexp = UserDtos.PASSWORD_REGEX, message = UserDtos.PASSWORD_MESSAGE)
+        private final String newPassword;
+
+        public ResetRequest(String token, String newPassword) {
+            this.token = token;
+            this.newPassword = newPassword;
+        }
     }
 
-    public record ChangeRequest(@NotBlank String currentPassword,
-                                @NotBlank @Pattern(regexp = UserDtos.PASSWORD_REGEX,
-                                        message = UserDtos.PASSWORD_MESSAGE) String newPassword) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ChangeRequest {
+        @NotBlank
+        private final String currentPassword;
+        @NotBlank
+        @Pattern(regexp = UserDtos.PASSWORD_REGEX, message = UserDtos.PASSWORD_MESSAGE)
+        private final String newPassword;
+
+        public ChangeRequest(String currentPassword, String newPassword) {
+            this.currentPassword = currentPassword;
+            this.newPassword = newPassword;
+        }
     }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Khách tạo tài khoản (vai trò CUSTOMER, có ví)")
     public UserView register(@Valid @RequestBody RegisterRequest body) {
-        return service.register(body.fullName(), body.email(), body.phone(), body.password());
+        return service.register(body.getFullName(), body.getEmail(), body.getPhone(), body.getPassword());
     }
 
     @PostMapping("/login")
     public AuthService.AuthTokens login(@Valid @RequestBody LoginRequest body, HttpServletRequest http) {
-        return service.login(body.email(), body.password(), http.getHeader("User-Agent"), http.getRemoteAddr());
+        return service.login(body.getEmail(), body.getPassword(), http.getHeader("User-Agent"), http.getRemoteAddr());
     }
 
     @PostMapping("/refresh")
     public AuthService.AuthTokens refresh(@Valid @RequestBody RefreshRequest body, HttpServletRequest http) {
-        return service.refresh(body.refreshToken(), http.getHeader("User-Agent"), http.getRemoteAddr());
+        return service.refresh(body.getRefreshToken(), http.getHeader("User-Agent"), http.getRemoteAddr());
     }
 
     @PostMapping("/logout")
@@ -80,19 +155,19 @@ public class AuthController {
 
     @PostMapping("/forgot-password")
     public Map<String, String> forgot(@Valid @RequestBody ForgotRequest body) {
-        service.forgotPassword(body.email());
+        service.forgotPassword(body.getEmail());
         return Map.of("message", "Nếu email đã đăng ký, bạn sẽ nhận được hướng dẫn đặt lại mật khẩu");
     }
 
     @PostMapping("/reset-password")
     public Map<String, String> reset(@Valid @RequestBody ResetRequest body) {
-        service.resetPassword(body.token(), body.newPassword());
+        service.resetPassword(body.getToken(), body.getNewPassword());
         return Map.of("message", "Đã đặt lại mật khẩu");
     }
 
     @PostMapping("/change-password")
     public Map<String, String> change(@Valid @RequestBody ChangeRequest body) {
-        service.changePassword(Actor.userId(), body.currentPassword(), body.newPassword());
+        service.changePassword(Actor.userId(), body.getCurrentPassword(), body.getNewPassword());
         return Map.of("message", "Đã đổi mật khẩu");
     }
 }

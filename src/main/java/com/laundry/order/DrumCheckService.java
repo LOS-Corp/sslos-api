@@ -4,7 +4,10 @@ import com.laundry.audit.AuditService;
 import com.laundry.machine.MachineRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -45,8 +48,29 @@ public class DrumCheckService {
      * Một lồng cần xem: máy, đơn vừa hết giờ lấy đồ, hạn xem (cuối phần dọn máy), và lượt kế tiếp trên máy (nếu có) để
      * nhân viên biết gấp tới đâu.
      */
-    public record DrumCheck(UUID legId, UUID machineId, String machineCode, String orderCode, Instant finishedAt,
-                            Instant dueAt, Instant nextStartAt, String nextOrderCode) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DrumCheck {
+        private final UUID legId;
+        private final UUID machineId;
+        private final String machineCode;
+        private final String orderCode;
+        private final Instant finishedAt;
+        private final Instant dueAt;
+        private final Instant nextStartAt;
+        private final String nextOrderCode;
+
+        public DrumCheck(UUID legId, UUID machineId, String machineCode, String orderCode, Instant finishedAt, Instant dueAt, Instant nextStartAt, String nextOrderCode) {
+            this.legId = legId;
+            this.machineId = machineId;
+            this.machineCode = machineCode;
+            this.orderCode = orderCode;
+            this.finishedAt = finishedAt;
+            this.dueAt = dueAt;
+            this.nextStartAt = nextStartAt;
+            this.nextOrderCode = nextOrderCode;
+        }
     }
 
     /** Lồng đang chờ nhân viên xem (24 giờ gần nhất), gấp nhất trước. Máy đã có khách sau chạy thì không cần nữa. */

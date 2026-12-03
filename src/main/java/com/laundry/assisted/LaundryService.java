@@ -28,7 +28,10 @@ import com.laundry.security.Actor;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
 import com.laundry.user.UserRepository;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -112,7 +115,19 @@ public class LaundryService {
         return book(customerId, null, null, dropOffAt, express, ironingRequested, note);
     }
 
-    public record KioskBooking(Order order, PaymentIntent intent, String compartment) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class KioskBooking {
+        private final Order order;
+        private final PaymentIntent intent;
+        private final String compartment;
+
+        public KioskBooking(Order order, PaymentIntent intent, String compartment) {
+            this.order = order;
+            this.intent = intent;
+            this.compartment = compartment;
+        }
     }
 
     /**
@@ -235,10 +250,10 @@ public class LaundryService {
 
     @EventListener
     public void onIntentPaid(PaymentEvents.IntentPaid e) {
-        PaymentIntent.Purpose purpose = e.purpose();
+        PaymentIntent.Purpose purpose = e.getPurpose();
         if (purpose != PaymentIntent.Purpose.LAUNDRY_MINIMUM && purpose != PaymentIntent.Purpose.LAUNDRY_BALANCE
                 && purpose != PaymentIntent.Purpose.STORAGE_FEE) return;
-        Order o = orders.lock(e.orderId()).orElseThrow();
+        Order o = orders.lock(e.getOrderId()).orElseThrow();
         if (o.getService() != Order.Service.LAUNDRY) return;
         LaundryJob j = jobs.locked(o.getId());
         if (o.getStatus() == Order.Status.HOLD && o.getPaidAmount() >= o.getDepositAmount()) {
@@ -266,7 +281,7 @@ public class LaundryService {
         }
         if (o.fullyPaid() && o.isOpen()) {
             events.record(o.getId(), "PAID_IN_FULL", o.getStatus(), o.getStatus(), Map.of("paid", o.getPaidAmount()));
-            PaymentIntent intent = payments.intent(e.intentId());
+            PaymentIntent intent = payments.intent(e.getIntentId());
             // Trả nốt ngay tại kiosk khi quét vé nhận đồ: tiền về đủ thì mở ngăn luôn.
             if (intent.getKioskId() != null && j.getStage() == LaundryJob.Stage.READY) {
                 assignments.findFirstByOrderIdAndPurposeAndActiveTrue(o.getId(), LockerAssignment.Purpose.PICK_UP)
@@ -306,14 +321,14 @@ public class LaundryService {
             return o;
         }
         OrderPolicy p = support.policy(o);
-        boolean free = !now.isAfter(o.getCreatedAt().plus(Duration.ofMinutes(p.freeCancelAfterBookingMinutes())))
-                || !now.isAfter(o.getScheduledStartAt().minus(Duration.ofMinutes(p.freeCancelBeforeMinutes())));
+        boolean free = !now.isAfter(o.getCreatedAt().plus(Duration.ofMinutes(p.getFreeCancelAfterBookingMinutes())))
+                || !now.isAfter(o.getScheduledStartAt().minus(Duration.ofMinutes(p.getFreeCancelBeforeMinutes())));
         if (free) {
             close(o, j, Order.CancellationKind.FREE, refundable, 0, Refund.Reason.FREE_CANCEL, Order.Status.CANCELLED,
                     "Khách hủy", null);
         } else {
-            long forfeit = Math.min(refundable, Money.percentRoundedUp(o.getPaidAmount(), p.forfeitPercent(),
-                    p.depositRoundingVnd()));
+            long forfeit = Math.min(refundable, Money.percentRoundedUp(o.getPaidAmount(), p.getForfeitPercent(),
+                    p.getDepositRoundingVnd()));
             close(o, j, Order.CancellationKind.LATE, refundable - forfeit, forfeit, Refund.Reason.LATE_CANCEL_EXCESS,
                     Order.Status.CANCELLED, "Khách hủy muộn", null);
         }
@@ -362,8 +377,8 @@ public class LaundryService {
         } else {
             OrderPolicy p = support.policy(o);
             long refundable = refundable(o);
-            long forfeit = Math.min(refundable, Money.percentRoundedUp(o.getPaidAmount(), p.forfeitPercent(),
-                    p.depositRoundingVnd()));
+            long forfeit = Math.min(refundable, Money.percentRoundedUp(o.getPaidAmount(), p.getForfeitPercent(),
+                    p.getDepositRoundingVnd()));
             close(o, j, Order.CancellationKind.LATE, refundable - forfeit, forfeit, Refund.Reason.LATE_CANCEL_EXCESS,
                     Order.Status.CANCELLED, reason, reason);
         }
@@ -426,8 +441,27 @@ public class LaundryService {
         LOCKER_PROBLEM
     }
 
-    public record LockerScan(LockerOutcome outcome, Order order, LockerAssignment.Purpose purpose, String compartment,
-                             Instant until, PaymentIntent payment, String message) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LockerScan {
+        private final LockerOutcome outcome;
+        private final Order order;
+        private final LockerAssignment.Purpose purpose;
+        private final String compartment;
+        private final Instant until;
+        private final PaymentIntent payment;
+        private final String message;
+
+        public LockerScan(LockerOutcome outcome, Order order, LockerAssignment.Purpose purpose, String compartment, Instant until, PaymentIntent payment, String message) {
+            this.outcome = outcome;
+            this.order = order;
+            this.purpose = purpose;
+            this.compartment = compartment;
+            this.until = until;
+            this.payment = payment;
+            this.message = message;
+        }
     }
 
     /** Khách quét vé locker (hoặc nhập mã đơn + 4 số cuối điện thoại) tại kiosk. */
@@ -515,19 +549,19 @@ public class LaundryService {
     @EventListener
     @Transactional
     public void onLockerAuth(DeviceEvents.Auth e) {
-        if (e.lockerId() == null) return;
-        JsonNode b = e.body();
+        if (e.getLockerId() == null) return;
+        JsonNode b = e.getBody();
         UUID commandId = uuid(b.path("accessId").asString(null));
         Optional<DeviceCommand> cmd = devices.find(commandId).filter(c -> c.getLockerAssignmentId() != null);
         if (cmd.isEmpty()) return;
         LockerAssignment a = assignments.lock(cmd.get().getLockerAssignmentId()).orElse(null);
         if (a == null) return;
         String purpose = purposeOf(cmd.get());
-        switch (e.type()) {
+        switch (e.getType()) {
             case "COMPARTMENT_CLOSED" -> {
                 a.setLastClosedAt(clock.instant());
                 if (!b.path("opened").asBoolean(false)) {
-                    events.device(a.getOrderId(), "LOCKER_CLOSED_UNUSED", e.deviceId(), Map.of("purpose", purpose));
+                    events.device(a.getOrderId(), "LOCKER_CLOSED_UNUSED", e.getDeviceId(), Map.of("purpose", purpose));
                     return;
                 }
                 Order o = orders.lock(a.getOrderId()).orElseThrow();
@@ -540,7 +574,7 @@ public class LaundryService {
                     default -> log.debug("[LOCKER] closed with unknown purpose {}", purpose);
                 }
             }
-            case "OPEN_FAILED" -> events.device(a.getOrderId(), "LOCKER_OPEN_FAILED", e.deviceId(),
+            case "OPEN_FAILED" -> events.device(a.getOrderId(), "LOCKER_OPEN_FAILED", e.getDeviceId(),
                     Map.of("purpose", purpose, "reason", b.path("reason").asString("")));
             default -> {
             }
@@ -551,7 +585,17 @@ public class LaundryService {
     // Nhân viên
     // ==================================================================================
 
-    public record Opened(String compartment, UUID commandId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Opened {
+        private final String compartment;
+        private final UUID commandId;
+
+        public Opened(String compartment, UUID commandId) {
+            this.compartment = compartment;
+            this.commandId = commandId;
+        }
     }
 
     /** Mở ngăn gửi đồ để lấy đồ đi giặt. Đóng cửa xong (bo báo) thì đơn chuyển RECEIVED. */
@@ -675,7 +719,17 @@ public class LaundryService {
     }
 
 
-    public record QuoteItem(UUID priceItemId, BigDecimal quantity) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class QuoteItem {
+        private final UUID priceItemId;
+        private final BigDecimal quantity;
+
+        public QuoteItem(UUID priceItemId, BigDecimal quantity) {
+            this.priceItemId = priceItemId;
+            this.quantity = quantity;
+        }
     }
 
     /** Cân đồ và báo giá cuối: tiền theo kg + món đặc biệt / ủi + phụ phí giặt nhanh. Báo khách số còn phải trả. */
@@ -694,14 +748,14 @@ public class LaundryService {
         List<LaundryPricing.ItemInput> inputs = new ArrayList<>();
         List<UUID> itemIds = new ArrayList<>();
         for (QuoteItem qi : items == null ? List.<QuoteItem>of() : items) {
-            LaundryPriceItem p = priceItems.findById(qi.priceItemId()).filter(LaundryPriceItem::isActive)
+            LaundryPriceItem p = priceItems.findById(qi.getPriceItemId()).filter(LaundryPriceItem::isActive)
                     .orElseThrow(() -> BusinessException.notFound("mục bảng giá"));
             if (p.getCategory() == LaundryPriceItem.Category.PER_KG) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giá theo kg đã tính theo khối lượng cân");
             }
             inputs.add(new LaundryPricing.ItemInput(p.getCategory() == LaundryPriceItem.Category.IRONING
                     ? LaundryPricing.LineType.IRONING : LaundryPricing.LineType.SPECIAL_ITEM, p.getName(),
-                    qi.quantity(), p.getUnitPrice()));
+                    qi.getQuantity(), p.getUnitPrice()));
             itemIds.add(p.getId());
         }
         for (String r : rejectedItems == null ? List.<String>of() : rejectedItems) {
@@ -720,33 +774,33 @@ public class LaundryService {
         UUID by = Actor.userId();
         jdbc.update("delete from laundry_job_items where order_id = ?", orderId);
         int itemIndex = 0;
-        for (LaundryPricing.Line line : q.lines()) {
+        for (LaundryPricing.Line line : q.getLines()) {
             UUID priceItemId = null;
-            if (line.type() != LaundryPricing.LineType.WEIGHT && line.type() != LaundryPricing.LineType.EXPRESS_SURCHARGE) {
+            if (line.getType() != LaundryPricing.LineType.WEIGHT && line.getType() != LaundryPricing.LineType.EXPRESS_SURCHARGE) {
                 priceItemId = itemIds.get(itemIndex++);
             }
             jdbc.update("""
                     insert into laundry_job_items (order_id, line_type, price_item_id, description, quantity, unit_price,
                                                    amount, created_by)
                     values (?, ?, ?, ?, ?, ?, ?, ?)
-                    """, orderId, line.type().name(), priceItemId, line.description(), line.quantity(), line.unitPrice(),
-                    line.amount(), by);
+                    """, orderId, line.getType().name(), priceItemId, line.getDescription(), line.getQuantity(), line.getUnitPrice(),
+                    line.getAmount(), by);
         }
         Instant now = clock.instant();
         j.setMeasuredWeightKg(measuredWeightKg);
-        j.setBillableWeightKg(q.billableWeightKg());
-        j.setQuotedAmount(q.amount());
+        j.setBillableWeightKg(q.getBillableWeightKg());
+        j.setQuotedAmount(q.getAmount());
         j.setQuotedAt(now);
         j.setQuotedBy(by);
         if (note != null && !note.isBlank()) j.setStaffNote(note.strip());
         j.setStage(LaundryJob.Stage.QUOTED);
         o.setTotalAmount(j.amountDue());
         events.record(o.getId(), "LAUNDRY_QUOTED", o.getStatus(), o.getStatus(), Map.of("weightKg", measuredWeightKg,
-                "billableKg", q.billableWeightKg(), "amount", q.amount()));
+                "billableKg", q.getBillableWeightKg(), "amount", q.getAmount()));
         long remaining = o.remainingAmount();
         notifications.enqueue(Notification.Type.LAUNDRY_QUOTED, o.getId(), o.getCustomerId(), o.getGuestPhone(),
-                "Đã cân đồ giặt hộ", "Đơn " + o.getCode() + ": " + q.billableWeightKg().stripTrailingZeros().toPlainString()
-                        + " kg, tổng " + Money.format(q.amount())
+                "Đã cân đồ giặt hộ", "Đơn " + o.getCode() + ": " + q.getBillableWeightKg().stripTrailingZeros().toPlainString()
+                        + " kg, tổng " + Money.format(q.getAmount())
                         + (remaining > 0 ? ". Còn phải trả " + Money.format(remaining) + " trước khi nhận đồ." : "."),
                 null, "laundry-quote:" + o.getId() + ":" + now.getEpochSecond());
         return j;
@@ -890,7 +944,7 @@ public class LaundryService {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Đồ đang ở cửa hàng, không có ngăn nào cần mở cho khách");
         }
         audit.user("LOCKER_OPENED_BY_STAFF", "order", orderId.toString(), reason, null,
-                Map.of("compartment", opened.compartment()));
+                Map.of("compartment", opened.getCompartment()));
         return opened;
     }
 
@@ -1010,10 +1064,10 @@ public class LaundryService {
         LockerAllocator.Place place = allocator.place(a.getCompartmentId());
         UUID commandId = UUID.randomUUID();
         Map<String, Object> fields = new LinkedHashMap<>();
-        fields.put("compartment", place.compartmentNo());
+        fields.put("compartment", place.getCompartmentNo());
         fields.put("accessId", commandId.toString());
         fields.put("purpose", purpose);
-        devices.send(devices.lockerTarget(place.lockerId()), new DeviceCommandService.Spec(commandId, "OPEN", fields,
+        devices.send(devices.lockerTarget(place.getLockerId()), new DeviceCommandService.Spec(commandId, "OPEN", fields,
                 source, reason, null, a.getId(), kioskId));
         a.setOpenCount(a.getOpenCount() + 1);
         a.setLastOpenedAt(clock.instant());

@@ -62,7 +62,7 @@ public class OrderJobs {
 
     private boolean unloadDue(OrderLeg leg, Instant now) {
         return orders.findById(leg.getOrderId())
-                .map(o -> leg.getFinishedAt().plus(Duration.ofMinutes(support.policy(o).unloadMinutes())).isBefore(now))
+                .map(o -> leg.getFinishedAt().plus(Duration.ofMinutes(support.policy(o).getUnloadMinutes())).isBefore(now))
                 .orElse(false);
     }
 

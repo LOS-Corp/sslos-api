@@ -3,7 +3,10 @@ package com.laundry.device.asset;
 import com.laundry.audit.AuditService;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -26,10 +29,38 @@ public class MachineCatalogService {
     private final AuditService audit;
 
     /** machineType: WASHER / DRYER / LOCKER (tủ đồ), null = chưa rõ. deviceCount > 0 thì không xóa được. */
-    public record ModelView(UUID id, UUID brandId, String name, String machineType, int deviceCount) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ModelView {
+        private final UUID id;
+        private final UUID brandId;
+        private final String name;
+        private final String machineType;
+        private final int deviceCount;
+
+        public ModelView(UUID id, UUID brandId, String name, String machineType, int deviceCount) {
+            this.id = id;
+            this.brandId = brandId;
+            this.name = name;
+            this.machineType = machineType;
+            this.deviceCount = deviceCount;
+        }
     }
 
-    public record BrandView(UUID id, String name, List<ModelView> models) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class BrandView {
+        private final UUID id;
+        private final String name;
+        private final List<ModelView> models;
+
+        public BrandView(UUID id, String name, List<ModelView> models) {
+            this.id = id;
+            this.name = name;
+            this.models = models;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -70,7 +101,7 @@ public class MachineCatalogService {
                 new MapSqlParameterSource("id", id).addValue("name", name)), "Đã có hãng “" + name + "” trong danh mục");
         audit.user("MACHINE_BRAND_RENAMED", "machine_brand", id.toString(), "Đổi tên hãng " + before + " thành " + name,
                 Map.of("name", before), Map.of("name", name));
-        return list().stream().filter(b -> b.id().equals(id)).findFirst().orElseThrow();
+        return list().stream().filter(b -> b.getId().equals(id)).findFirst().orElseThrow();
     }
 
     @Transactional
@@ -100,7 +131,7 @@ public class MachineCatalogService {
         ModelView before = model(id);
         String name = clean(rawName, "Tên model");
         String type = type(machineType);
-        if (type != null && !type.equals(before.machineType())) {
+        if (type != null && !type.equals(before.getMachineType())) {
             Integer mismatched = jdbc.queryForObject("select count(*) from devices where model_id = :id and device_type <> :type",
                     new MapSqlParameterSource("id", id).addValue("type", type), Integer.class);
             if (mismatched != null && mismatched > 0) {
@@ -111,16 +142,16 @@ public class MachineCatalogService {
                         new MapSqlParameterSource("id", id).addValue("name", name).addValue("type", type)),
                 "Hãng này đã có model “" + name + "”");
         audit.user("MACHINE_MODEL_UPDATED", "machine_model", id.toString(), "Sửa model " + name,
-                typed(before.name(), before.machineType()), typed(name, type));
+                typed(before.getName(), before.getMachineType()), typed(name, type));
         return model(id);
     }
 
     @Transactional
     public void deleteModel(UUID id) {
         ModelView m = model(id);
-        if (m.deviceCount() > 0) throw new BusinessException(ErrorCode.CONFLICT, "Model " + m.name() + " đang được " + m.deviceCount() + " bo dùng");
+        if (m.getDeviceCount() > 0) throw new BusinessException(ErrorCode.CONFLICT, "Model " + m.getName() + " đang được " + m.getDeviceCount() + " bo dùng");
         jdbc.update("delete from machine_models where id = :id", Map.of("id", id));
-        audit.user("MACHINE_MODEL_DELETED", "machine_model", id.toString(), "Xóa model " + m.name(), typed(m.name(), m.machineType()), null);
+        audit.user("MACHINE_MODEL_DELETED", "machine_model", id.toString(), "Xóa model " + m.getName(), typed(m.getName(), m.getMachineType()), null);
     }
 
     ModelView model(UUID id) {

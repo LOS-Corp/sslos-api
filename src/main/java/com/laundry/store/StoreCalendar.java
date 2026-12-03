@@ -11,6 +11,9 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 /**
  * Bản chụp lịch của cửa hàng (giờ mở cửa, giờ có nhân viên, ngày nghỉ) để tính nhanh, không chạm DB.
@@ -18,10 +21,30 @@ import java.util.Optional;
  */
 public final class StoreCalendar {
 
-    public record Window(LocalTime opens, LocalTime closes) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Window {
+        private final LocalTime opens;
+        private final LocalTime closes;
+
+        public Window(LocalTime opens, LocalTime closes) {
+            this.opens = opens;
+            this.closes = closes;
+        }
     }
 
-    public record Closure(Instant startsAt, Instant endsAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Closure {
+        private final Instant startsAt;
+        private final Instant endsAt;
+
+        public Closure(Instant startsAt, Instant endsAt) {
+            this.startsAt = startsAt;
+            this.endsAt = endsAt;
+        }
     }
 
     private final ZoneId zone;
@@ -67,32 +90,32 @@ public final class StoreCalendar {
         ZonedDateTime local = t.atZone(zone);
         LocalTime time = local.toLocalTime();
         return staffed.getOrDefault(local.getDayOfWeek(), List.of()).stream()
-                .anyMatch(w -> !time.isBefore(w.opens()) && time.isBefore(w.closes()));
+                .anyMatch(w -> !time.isBefore(w.getOpens()) && time.isBefore(w.getCloses()));
     }
 
     /** Các khung mở cửa của một ngày (theo giờ cửa hàng), đã trừ ngày nghỉ ở mức "cả khung". */
     public List<Instant[]> openWindows(LocalDate day) {
         List<Instant[]> out = new ArrayList<>();
         for (Window w : open.getOrDefault(day.getDayOfWeek(), List.of())) {
-            Instant from = day.atTime(w.opens()).atZone(zone).toInstant();
-            Instant to = day.atTime(w.closes()).atZone(zone).toInstant();
+            Instant from = day.atTime(w.getOpens()).atZone(zone).toInstant();
+            Instant to = day.atTime(w.getCloses()).atZone(zone).toInstant();
             out.add(new Instant[]{from, to});
         }
         return out;
     }
 
     public boolean closed(Instant start, Instant end) {
-        return closures.stream().anyMatch(c -> c.startsAt().isBefore(end) && c.endsAt().isAfter(start));
+        return closures.stream().anyMatch(c -> c.getStartsAt().isBefore(end) && c.getEndsAt().isAfter(start));
     }
 
     private Optional<Instant[]> windowContaining(Instant t) {
         ZonedDateTime local = t.atZone(zone);
         LocalTime time = local.toLocalTime();
         for (Window w : open.getOrDefault(local.getDayOfWeek(), List.of())) {
-            if (!time.isBefore(w.opens()) && time.isBefore(w.closes())) {
+            if (!time.isBefore(w.getOpens()) && time.isBefore(w.getCloses())) {
                 LocalDate d = local.toLocalDate();
-                return Optional.of(new Instant[]{d.atTime(w.opens()).atZone(zone).toInstant(),
-                        d.atTime(w.closes()).atZone(zone).toInstant()});
+                return Optional.of(new Instant[]{d.atTime(w.getOpens()).atZone(zone).toInstant(),
+                        d.atTime(w.getCloses()).atZone(zone).toInstant()});
             }
         }
         return Optional.empty();

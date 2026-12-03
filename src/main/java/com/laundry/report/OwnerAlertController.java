@@ -2,7 +2,10 @@ package com.laundry.report;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,8 +41,27 @@ public class OwnerAlertController {
     public enum Severity { HIGH, MEDIUM, INFO }
 
     /** {@code refType}: MACHINE, LOCKER, ISSUE, ORDER. */
-    public record Alert(String kind, Severity severity, String title, String detail, String refType, UUID refId,
-                        Instant at) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Alert {
+        private final String kind;
+        private final Severity severity;
+        private final String title;
+        private final String detail;
+        private final String refType;
+        private final UUID refId;
+        private final Instant at;
+
+        public Alert(String kind, Severity severity, String title, String detail, String refType, UUID refId, Instant at) {
+            this.kind = kind;
+            this.severity = severity;
+            this.title = title;
+            this.detail = detail;
+            this.refType = refType;
+            this.refId = refId;
+            this.at = at;
+        }
     }
 
     @GetMapping("/api/owner/reports/insights")
@@ -108,8 +130,8 @@ public class OwnerAlertController {
 
         // Máy nên bảo trì (theo thống kê).
         for (InsightService.MaintenanceSuggestion s : insights.maintenance()) {
-            out.add(new Alert("MAINTENANCE_DUE", Severity.MEDIUM, "Máy " + s.code() + " nên bảo trì", s.reason(),
-                    "MACHINE", s.machineId(), s.suggestedStart()));
+            out.add(new Alert("MAINTENANCE_DUE", Severity.MEDIUM, "Máy " + s.getCode() + " nên bảo trì", s.getReason(),
+                    "MACHINE", s.getMachineId(), s.getSuggestedStart()));
         }
 
         // Yêu cầu của khách gửi chủ cửa hàng (hoàn tiền, giặt hộ, dịch vụ) chưa xử lý xong.
@@ -148,8 +170,8 @@ public class OwnerAlertController {
         }, Timestamp.from(now), Timestamp.from(now));
 
         Map<Severity, Integer> rank = Map.of(Severity.HIGH, 0, Severity.MEDIUM, 1, Severity.INFO, 2);
-        out.sort(Comparator.comparing((Alert a) -> rank.get(a.severity()))
-                .thenComparing(a -> a.at() == null ? Instant.MAX : a.at()));
+        out.sort(Comparator.comparing((Alert a) -> rank.get(a.getSeverity()))
+                .thenComparing(a -> a.getAt() == null ? Instant.MAX : a.getAt()));
         return out;
     }
 

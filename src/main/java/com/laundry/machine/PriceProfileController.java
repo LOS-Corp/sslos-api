@@ -10,7 +10,10 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,27 +38,107 @@ public class PriceProfileController {
     private final MachineService machines;
 
     /** Gói bán thêm thời gian (chỉ profile máy sấy). active null = đang bán. */
-    public record PackBody(@Min(1) @Max(120) int minutes, @Min(1000) long priceVnd, Boolean active) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class PackBody {
+        @Min(1)
+        @Max(120)
+        private final int minutes;
+        @Min(1000)
+        private final long priceVnd;
+        private final Boolean active;
+
+        public PackBody(int minutes, long priceVnd, Boolean active) {
+            this.minutes = minutes;
+            this.priceVnd = priceVnd;
+            this.active = active;
+        }
+
         PriceProfileService.PackView toView() {
             return new PriceProfileService.PackView(minutes, priceVnd, active == null || active);
         }
     }
 
     /** capacityKg: giá thuê theo công suất, profile chỉ gắn cho máy đúng số kg này; null = mọi công suất. */
-    public record CreateBody(@NotBlank @Size(max = 80) String name, @Size(max = 300) String description,
-                             @NotNull Machine.Type machineType, @Min(1000) long priceVnd, @Min(1) @Max(240) int cycleMinutes,
-                             @Valid List<PackBody> packs,
-                             @DecimalMin("1.0") @DecimalMax("99.9") java.math.BigDecimal capacityKg) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CreateBody {
+        @NotBlank
+        @Size(max = 80)
+        private final String name;
+        @Size(max = 300)
+        private final String description;
+        @NotNull
+        private final Machine.Type machineType;
+        @Min(1000)
+        private final long priceVnd;
+        @Min(1)
+        @Max(240)
+        private final int cycleMinutes;
+        @Valid
+        private final List<PackBody> packs;
+        @DecimalMin("1.0")
+        @DecimalMax("99.9")
+        private final java.math.BigDecimal capacityKg;
+
+        public CreateBody(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackBody> packs, java.math.BigDecimal capacityKg) {
+            this.name = name;
+            this.description = description;
+            this.machineType = machineType;
+            this.priceVnd = priceVnd;
+            this.cycleMinutes = cycleMinutes;
+            this.packs = packs;
+            this.capacityKg = capacityKg;
+        }
     }
 
-    public record UpdateBody(@NotBlank @Size(max = 80) String name, @Size(max = 300) String description,
-                             Machine.Type machineType, @Min(1000) long priceVnd, @Min(1) @Max(240) int cycleMinutes,
-                             @Valid List<PackBody> packs,
-                             @DecimalMin("1.0") @DecimalMax("99.9") java.math.BigDecimal capacityKg,
-                             @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class UpdateBody {
+        @NotBlank
+        @Size(max = 80)
+        private final String name;
+        @Size(max = 300)
+        private final String description;
+        private final Machine.Type machineType;
+        @Min(1000)
+        private final long priceVnd;
+        @Min(1)
+        @Max(240)
+        private final int cycleMinutes;
+        @Valid
+        private final List<PackBody> packs;
+        @DecimalMin("1.0")
+        @DecimalMax("99.9")
+        private final java.math.BigDecimal capacityKg;
+        @NotBlank
+        private final String reason;
+
+        public UpdateBody(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackBody> packs, java.math.BigDecimal capacityKg, String reason) {
+            this.name = name;
+            this.description = description;
+            this.machineType = machineType;
+            this.priceVnd = priceVnd;
+            this.cycleMinutes = cycleMinutes;
+            this.packs = packs;
+            this.capacityKg = capacityKg;
+            this.reason = reason;
+        }
     }
 
-    public record ReasonBody(@NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ReasonBody {
+        @NotBlank
+        private final String reason;
+
+        public ReasonBody(String reason) {
+            this.reason = reason;
+        }
     }
 
     private static List<PriceProfileService.PackView> packs(List<PackBody> packs) {
@@ -63,7 +146,18 @@ public class PriceProfileController {
     }
 
     /** profileId null = gỡ khỏi profile, máy giữ giá hiện tại làm giá riêng. */
-    public record AssignBody(UUID profileId, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AssignBody {
+        private final UUID profileId;
+        @NotBlank
+        private final String reason;
+
+        public AssignBody(UUID profileId, String reason) {
+            this.profileId = profileId;
+            this.reason = reason;
+        }
     }
 
     @GetMapping({"/api/admin/price-profiles", "/api/owner/price-profiles"})
@@ -74,21 +168,21 @@ public class PriceProfileController {
     @PostMapping("/api/owner/price-profiles")
     @ResponseStatus(HttpStatus.CREATED)
     public PriceProfileService.ProfileView create(@Valid @RequestBody CreateBody body) {
-        return service.create(new PriceProfileService.ProfileInput(body.name(), body.description(), body.machineType(),
-                body.priceVnd(), body.cycleMinutes(), packs(body.packs()), body.capacityKg()));
+        return service.create(new PriceProfileService.ProfileInput(body.getName(), body.getDescription(), body.getMachineType(),
+                body.getPriceVnd(), body.getCycleMinutes(), packs(body.getPacks()), body.getCapacityKg()));
     }
 
     @PostMapping("/api/owner/price-profiles/{id}/apply-by-capacity")
     @Operation(summary = "Gắn profile cho mọi máy cùng loại, cùng công suất (profile phải đặt công suất)")
     public PriceProfileService.ApplyResult applyByCapacity(@PathVariable UUID id, @Valid @RequestBody ReasonBody body) {
-        return service.applyByCapacity(id, body.reason());
+        return service.applyByCapacity(id, body.getReason());
     }
 
     @PutMapping("/api/owner/price-profiles/{id}")
     @Operation(summary = "Sửa profile: mọi máy gắn profile đổi giá, số phút, gói sấy thêm theo ngay; lượt đã đặt giữ giá cũ")
     public PriceProfileService.ProfileView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
-        return service.update(id, new PriceProfileService.ProfileInput(body.name(), body.description(), body.machineType(),
-                body.priceVnd(), body.cycleMinutes(), packs(body.packs()), body.capacityKg()), body.reason());
+        return service.update(id, new PriceProfileService.ProfileInput(body.getName(), body.getDescription(), body.getMachineType(),
+                body.getPriceVnd(), body.getCycleMinutes(), packs(body.getPacks()), body.getCapacityKg()), body.getReason());
     }
 
     @DeleteMapping("/api/owner/price-profiles/{id}")
@@ -101,7 +195,7 @@ public class PriceProfileController {
     @PutMapping("/api/owner/machines/{id}/price-profile")
     @Operation(summary = "Gắn máy vào profile (giá và số phút theo profile) hoặc gỡ ra (profileId null)")
     public MachineDtos.MachineView assign(@PathVariable UUID id, @Valid @RequestBody AssignBody body) {
-        service.assign(id, body.profileId(), body.reason());
+        service.assign(id, body.getProfileId(), body.getReason());
         return machines.view(id);
     }
 }

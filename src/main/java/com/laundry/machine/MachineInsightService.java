@@ -1,8 +1,12 @@
 package com.laundry.machine;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.laundry.machine.MachineDtos.MachineView;
 import com.laundry.machine.MachineDtos.MaintenanceView;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -35,35 +39,160 @@ public class MachineInsightService {
     private final NamedParameterJdbcTemplate jdbc;
     private final Clock clock;
 
-    public record DeviceInfo(String id, String linkState, boolean online, Instant lastSeenAt, String firmwareVersion,
-                             Integer rssi, String ip, String fingerprint) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DeviceInfo {
+        private final String id;
+        private final String linkState;
+        private final boolean online;
+        private final Instant lastSeenAt;
+        private final String firmwareVersion;
+        private final Integer rssi;
+        private final String ip;
+        private final String fingerprint;
+
+        public DeviceInfo(String id, String linkState, boolean online, Instant lastSeenAt, String firmwareVersion, Integer rssi, String ip, String fingerprint) {
+            this.id = id;
+            this.linkState = linkState;
+            this.online = online;
+            this.lastSeenAt = lastSeenAt;
+            this.firmwareVersion = firmwareVersion;
+            this.rssi = rssi;
+            this.ip = ip;
+            this.fingerprint = fingerprint;
+        }
     }
 
     /** runMinutes: tổng phút máy thật sự chạy; interrupted: lượt bị ngắt giữa chừng (máy hỏng, mất điện). */
-    public record Kpi(int runs, long revenueVnd, int runMinutes, int interrupted) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Kpi {
+        private final int runs;
+        private final long revenueVnd;
+        private final int runMinutes;
+        private final int interrupted;
+
+        public Kpi(int runs, long revenueVnd, int runMinutes, int interrupted) {
+            this.runs = runs;
+            this.revenueVnd = revenueVnd;
+            this.runMinutes = runMinutes;
+            this.interrupted = interrupted;
+        }
     }
 
-    public record DayStat(LocalDate date, int runs, long revenueVnd) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DayStat {
+        private final LocalDate date;
+        private final int runs;
+        private final long revenueVnd;
+
+        public DayStat(LocalDate date, int runs, long revenueVnd) {
+            this.date = date;
+            this.runs = runs;
+            this.revenueVnd = revenueVnd;
+        }
     }
 
-    public record Upcoming(String orderCode, String service, int legNo, String legStatus, Instant startsAt,
-                           Instant endsAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Upcoming {
+        private final String orderCode;
+        private final String service;
+        private final int legNo;
+        private final String legStatus;
+        private final Instant startsAt;
+        private final Instant endsAt;
+
+        public Upcoming(String orderCode, String service, int legNo, String legStatus, Instant startsAt, Instant endsAt) {
+            this.orderCode = orderCode;
+            this.service = service;
+            this.legNo = legNo;
+            this.legStatus = legStatus;
+            this.startsAt = startsAt;
+            this.endsAt = endsAt;
+        }
     }
 
-    public record Insight(MachineView machine, DeviceInfo device, String timezone, int periodDays, Kpi today,
-                          Kpi period, List<DayStat> daily, List<Upcoming> upcoming,
-                          List<MaintenanceView> maintenance) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Insight {
+        private final MachineView machine;
+        private final DeviceInfo device;
+        private final String timezone;
+        private final int periodDays;
+        private final Kpi today;
+        private final Kpi period;
+        private final List<DayStat> daily;
+        private final List<Upcoming> upcoming;
+        private final List<MaintenanceView> maintenance;
+
+        public Insight(MachineView machine, DeviceInfo device, String timezone, int periodDays, Kpi today, Kpi period, List<DayStat> daily, List<Upcoming> upcoming, List<MaintenanceView> maintenance) {
+            this.machine = machine;
+            this.device = device;
+            this.timezone = timezone;
+            this.periodDays = periodDays;
+            this.today = today;
+            this.period = period;
+            this.daily = daily;
+            this.upcoming = upcoming;
+            this.maintenance = maintenance;
+        }
     }
 
     /**
      * Một dòng lịch sử. kind: RUN (lượt chạy), COMMAND (lệnh nhân viên gửi), ADMIN (đổi giá/trạng thái/bảo trì...),
      * DEVICE (gắn/gỡ bo). action: mã gốc (trạng thái chặng hoặc mã nhật ký) để giao diện dịch nhãn.
      */
-    public record ActivityItem(Instant at, String kind, String action, String reason, String actor, String orderCode,
-                               Long amountVnd, Integer minutes, Map<String, Object> data) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ActivityItem {
+        private final Instant at;
+        private final String kind;
+        private final String action;
+        private final String reason;
+        private final String actor;
+        private final String orderCode;
+        private final Long amountVnd;
+        private final Integer minutes;
+        private final Map<String, Object> data;
+
+        public ActivityItem(Instant at, String kind, String action, String reason, String actor, String orderCode, Long amountVnd, Integer minutes, Map<String, Object> data) {
+            this.at = at;
+            this.kind = kind;
+            this.action = action;
+            this.reason = reason;
+            this.actor = actor;
+            this.orderCode = orderCode;
+            this.amountVnd = amountVnd;
+            this.minutes = minutes;
+            this.data = data;
+        }
     }
 
-    private record Leg(Instant startedAt, Instant endedAt, long price, String status) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    private static final class Leg {
+        private final Instant startedAt;
+        private final Instant endedAt;
+        private final long price;
+        private final String status;
+
+        /** Jackson đọc JSON qua constructor này (như record trước đây). */
+        @JsonCreator
+        private Leg(Instant startedAt, Instant endedAt, long price, String status) {
+            this.startedAt = startedAt;
+            this.endedAt = endedAt;
+            this.price = price;
+            this.status = status;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -92,23 +221,23 @@ public class MachineInsightService {
         int[] todayTotals = new int[3];
         long todayRevenue = 0;
         for (Leg leg : legs) {
-            LocalDate day = LocalDate.ofInstant(leg.startedAt(), zone);
+            LocalDate day = LocalDate.ofInstant(leg.getStartedAt(), zone);
             int minutes = runMinutes(leg, now);
-            boolean interrupted = "INTERRUPTED".equals(leg.status());
+            boolean interrupted = "INTERRUPTED".equals(leg.getStatus());
             long[] bucket = byDay.get(day);
             if (bucket != null) {
                 bucket[0]++;
-                bucket[1] += leg.price();
+                bucket[1] += leg.getPrice();
             }
             periodTotals[0]++;
             periodTotals[1] += minutes;
             if (interrupted) periodTotals[2]++;
-            periodRevenue += leg.price();
+            periodRevenue += leg.getPrice();
             if (day.equals(today)) {
                 todayTotals[0]++;
                 todayTotals[1] += minutes;
                 if (interrupted) todayTotals[2]++;
-                todayRevenue += leg.price();
+                todayRevenue += leg.getPrice();
             }
         }
         List<DayStat> daily = byDay.entrySet().stream()
@@ -178,7 +307,7 @@ public class MachineInsightService {
         List<ActivityItem> all = new ArrayList<>(runs.size() + logs.size());
         all.addAll(runs);
         all.addAll(logs);
-        all.sort((a, b) -> b.at().compareTo(a.at()));
+        all.sort((a, b) -> b.getAt().compareTo(a.getAt()));
         return all.size() > limit ? all.subList(0, limit) : all;
     }
 
@@ -204,7 +333,7 @@ public class MachineInsightService {
 
     /** Phút máy đã chạy: tới lúc kết thúc, hoặc tới bây giờ nếu đang chạy. */
     private static int runMinutes(Leg leg, Instant now) {
-        Instant end = leg.endedAt() == null || leg.endedAt().isAfter(now) ? now : leg.endedAt();
-        return (int) Math.max(0, Duration.between(leg.startedAt(), end).toMinutes());
+        Instant end = leg.getEndedAt() == null || leg.getEndedAt().isAfter(now) ? now : leg.getEndedAt();
+        return (int) Math.max(0, Duration.between(leg.getStartedAt(), end).toMinutes());
     }
 }

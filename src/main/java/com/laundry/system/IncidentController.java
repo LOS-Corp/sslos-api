@@ -11,7 +11,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -60,33 +63,167 @@ public class IncidentController {
     private final AuditService audit;
     private final Clock clock;
 
-    public record IncidentView(UUID id, String code, String title, String description, Category category,
-                               Severity severity, Status status, UUID reportedBy, String reportedByName,
-                               UUID assigneeId, String assigneeName, String resolution, Instant occurredAt,
-                               Instant resolvedAt, Instant createdAt, Instant updatedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class IncidentView {
+        private final UUID id;
+        private final String code;
+        private final String title;
+        private final String description;
+        private final Category category;
+        private final Severity severity;
+        private final Status status;
+        private final UUID reportedBy;
+        private final String reportedByName;
+        private final UUID assigneeId;
+        private final String assigneeName;
+        private final String resolution;
+        private final Instant occurredAt;
+        private final Instant resolvedAt;
+        private final Instant createdAt;
+        private final Instant updatedAt;
+
+        public IncidentView(UUID id, String code, String title, String description, Category category, Severity severity, Status status, UUID reportedBy, String reportedByName, UUID assigneeId, String assigneeName, String resolution, Instant occurredAt, Instant resolvedAt, Instant createdAt, Instant updatedAt) {
+            this.id = id;
+            this.code = code;
+            this.title = title;
+            this.description = description;
+            this.category = category;
+            this.severity = severity;
+            this.status = status;
+            this.reportedBy = reportedBy;
+            this.reportedByName = reportedByName;
+            this.assigneeId = assigneeId;
+            this.assigneeName = assigneeName;
+            this.resolution = resolution;
+            this.occurredAt = occurredAt;
+            this.resolvedAt = resolvedAt;
+            this.createdAt = createdAt;
+            this.updatedAt = updatedAt;
+        }
     }
 
-    public record NoteView(long id, String kind, String body, String fromStatus, String toStatus, UUID authorId,
-                           String authorName, Instant createdAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class NoteView {
+        private final long id;
+        private final String kind;
+        private final String body;
+        private final String fromStatus;
+        private final String toStatus;
+        private final UUID authorId;
+        private final String authorName;
+        private final Instant createdAt;
+
+        public NoteView(long id, String kind, String body, String fromStatus, String toStatus, UUID authorId, String authorName, Instant createdAt) {
+            this.id = id;
+            this.kind = kind;
+            this.body = body;
+            this.fromStatus = fromStatus;
+            this.toStatus = toStatus;
+            this.authorId = authorId;
+            this.authorName = authorName;
+            this.createdAt = createdAt;
+        }
     }
 
-    public record DetailView(IncidentView incident, List<NoteView> notes) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DetailView {
+        private final IncidentView incident;
+        private final List<NoteView> notes;
+
+        public DetailView(IncidentView incident, List<NoteView> notes) {
+            this.incident = incident;
+            this.notes = notes;
+        }
     }
 
-    public record CreateBody(@NotBlank @Size(max = 160) String title, @Size(max = 2000) String description,
-                             @NotNull Category category, @NotNull Severity severity, Instant occurredAt,
-                             UUID assigneeId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CreateBody {
+        @NotBlank
+        @Size(max = 160)
+        private final String title;
+        @Size(max = 2000)
+        private final String description;
+        @NotNull
+        private final Category category;
+        @NotNull
+        private final Severity severity;
+        private final Instant occurredAt;
+        private final UUID assigneeId;
+
+        public CreateBody(String title, String description, Category category, Severity severity, Instant occurredAt, UUID assigneeId) {
+            this.title = title;
+            this.description = description;
+            this.category = category;
+            this.severity = severity;
+            this.occurredAt = occurredAt;
+            this.assigneeId = assigneeId;
+        }
     }
 
-    public record UpdateBody(@Size(max = 160) String title, @Size(max = 2000) String description, Category category,
-                             Severity severity, UUID assigneeId, Boolean clearAssignee, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class UpdateBody {
+        @Size(max = 160)
+        private final String title;
+        @Size(max = 2000)
+        private final String description;
+        private final Category category;
+        private final Severity severity;
+        private final UUID assigneeId;
+        private final Boolean clearAssignee;
+        @NotBlank
+        private final String reason;
+
+        public UpdateBody(String title, String description, Category category, Severity severity, UUID assigneeId, Boolean clearAssignee, String reason) {
+            this.title = title;
+            this.description = description;
+            this.category = category;
+            this.severity = severity;
+            this.assigneeId = assigneeId;
+            this.clearAssignee = clearAssignee;
+            this.reason = reason;
+        }
     }
 
     /** resolution bắt buộc khi chuyển sang RESOLVED / CLOSED. */
-    public record StatusBody(@NotNull Status status, @Size(max = 2000) String resolution, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class StatusBody {
+        @NotNull
+        private final Status status;
+        @Size(max = 2000)
+        private final String resolution;
+        @NotBlank
+        private final String reason;
+
+        public StatusBody(Status status, String resolution, String reason) {
+            this.status = status;
+            this.resolution = resolution;
+            this.reason = reason;
+        }
     }
 
-    public record NoteBody(@NotBlank @Size(max = 2000) String body) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class NoteBody {
+        @NotBlank
+        @Size(max = 2000)
+        private final String body;
+
+        public NoteBody(String body) {
+            this.body = body;
+        }
     }
 
     private static final String SELECT = """
@@ -147,9 +284,9 @@ public class IncidentController {
     @Transactional
     public DetailView create(@Valid @RequestBody CreateBody body) {
         UUID me = Actor.userId();
-        if (body.assigneeId() != null) requireAdmin(body.assigneeId());
+        if (body.getAssigneeId() != null) requireAdmin(body.getAssigneeId());
         Instant now = clock.instant();
-        Instant occurred = body.occurredAt() == null ? now : body.occurredAt();
+        Instant occurred = body.getOccurredAt() == null ? now : body.getOccurredAt();
         if (occurred.isAfter(now.plusSeconds(60))) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Thời điểm xảy ra không được ở tương lai");
         Long seq = jdbc.queryForObject("select nextval('incident_code_seq')", Long.class);
         String code = String.format("INC-%05d", seq);
@@ -157,46 +294,46 @@ public class IncidentController {
         jdbc.update("""
                 insert into incidents (id, code, title, description, category, severity, reported_by, assignee_id, occurred_at)
                 values (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, id, code, body.title().trim(), blank(body.description()), body.category().name(),
-                body.severity().name(), me, body.assigneeId(), Timestamp.from(occurred));
+                """, id, code, body.getTitle().trim(), blank(body.getDescription()), body.getCategory().name(),
+                body.getSeverity().name(), me, body.getAssigneeId(), Timestamp.from(occurred));
         addNote(id, me, "NOTE", "Ghi nhận sự cố", null, Status.OPEN.name());
         audit.user("INCIDENT_CREATED", "incident", id.toString(), "Ghi nhận sự cố " + code, null,
-                Map.of("title", body.title().trim(), "severity", body.severity(), "category", body.category()));
+                Map.of("title", body.getTitle().trim(), "severity", body.getSeverity(), "category", body.getCategory()));
         return get(id);
     }
 
     @PutMapping("/api/admin/incidents/{id}")
     @Transactional
     public DetailView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
-        String reason = Reasons.require(body.reason());
+        String reason = Reasons.require(body.getReason());
         IncidentView before = lock(id);
         Map<String, Object> b = new LinkedHashMap<>();
         Map<String, Object> a = new LinkedHashMap<>();
-        if (body.title() != null && !body.title().isBlank() && !body.title().trim().equals(before.title())) {
-            b.put("title", before.title());
-            a.put("title", body.title().trim());
-            jdbc.update("update incidents set title = ? where id = ?", body.title().trim(), id);
+        if (body.getTitle() != null && !body.getTitle().isBlank() && !body.getTitle().trim().equals(before.getTitle())) {
+            b.put("title", before.getTitle());
+            a.put("title", body.getTitle().trim());
+            jdbc.update("update incidents set title = ? where id = ?", body.getTitle().trim(), id);
         }
-        if (body.description() != null && !java.util.Objects.equals(blank(body.description()), before.description())) {
-            b.put("description", before.description());
-            a.put("description", blank(body.description()));
-            jdbc.update("update incidents set description = ? where id = ?", blank(body.description()), id);
+        if (body.getDescription() != null && !java.util.Objects.equals(blank(body.getDescription()), before.getDescription())) {
+            b.put("description", before.getDescription());
+            a.put("description", blank(body.getDescription()));
+            jdbc.update("update incidents set description = ? where id = ?", blank(body.getDescription()), id);
         }
-        if (body.category() != null && body.category() != before.category()) {
-            b.put("category", before.category());
-            a.put("category", body.category());
-            jdbc.update("update incidents set category = ? where id = ?", body.category().name(), id);
+        if (body.getCategory() != null && body.getCategory() != before.getCategory()) {
+            b.put("category", before.getCategory());
+            a.put("category", body.getCategory());
+            jdbc.update("update incidents set category = ? where id = ?", body.getCategory().name(), id);
         }
-        if (body.severity() != null && body.severity() != before.severity()) {
-            b.put("severity", before.severity());
-            a.put("severity", body.severity());
-            jdbc.update("update incidents set severity = ? where id = ?", body.severity().name(), id);
+        if (body.getSeverity() != null && body.getSeverity() != before.getSeverity()) {
+            b.put("severity", before.getSeverity());
+            a.put("severity", body.getSeverity());
+            jdbc.update("update incidents set severity = ? where id = ?", body.getSeverity().name(), id);
         }
-        UUID assignee = Boolean.TRUE.equals(body.clearAssignee()) ? null
-                : body.assigneeId() != null ? body.assigneeId() : before.assigneeId();
-        if (!java.util.Objects.equals(assignee, before.assigneeId())) {
+        UUID assignee = Boolean.TRUE.equals(body.getClearAssignee()) ? null
+                : body.getAssigneeId() != null ? body.getAssigneeId() : before.getAssigneeId();
+        if (!java.util.Objects.equals(assignee, before.getAssigneeId())) {
             if (assignee != null) requireAdmin(assignee);
-            b.put("assigneeId", before.assigneeId());
+            b.put("assigneeId", before.getAssigneeId());
             a.put("assigneeId", assignee);
             jdbc.update("update incidents set assignee_id = ? where id = ?", assignee, id);
         }
@@ -210,15 +347,15 @@ public class IncidentController {
     @PutMapping("/api/admin/incidents/{id}/status")
     @Transactional
     public DetailView status(@PathVariable UUID id, @Valid @RequestBody StatusBody body) {
-        String reason = Reasons.require(body.reason());
+        String reason = Reasons.require(body.getReason());
         IncidentView before = lock(id);
-        if (body.status() == before.status()) return get(id);
-        if (!NEXT.get(before.status()).contains(body.status())) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "Không chuyển được từ " + before.status() + " sang " + body.status());
+        if (body.getStatus() == before.getStatus()) return get(id);
+        if (!NEXT.get(before.getStatus()).contains(body.getStatus())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Không chuyển được từ " + before.getStatus() + " sang " + body.getStatus());
         }
-        boolean closing = body.status() == Status.RESOLVED || body.status() == Status.CLOSED;
-        String resolution = blank(body.resolution());
-        if (closing && resolution == null && before.resolution() == null) {
+        boolean closing = body.getStatus() == Status.RESOLVED || body.getStatus() == Status.CLOSED;
+        String resolution = blank(body.getResolution());
+        if (closing && resolution == null && before.getResolution() == null) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Ghi kết luận xử lý trước khi đóng sự cố");
         }
         Instant now = clock.instant();
@@ -226,12 +363,12 @@ public class IncidentController {
                 update incidents set status = ?, resolution = coalesce(?, resolution),
                        resolved_at = case when ? then coalesce(resolved_at, ?) else null end
                 where id = ?
-                """, body.status().name(), resolution, closing, Timestamp.from(now), id);
+                """, body.getStatus().name(), resolution, closing, Timestamp.from(now), id);
         touch(id);
         addNote(id, Actor.userId(), "STATUS", resolution != null ? reason + " — Kết luận: " + resolution : reason,
-                before.status().name(), body.status().name());
-        audit.user("INCIDENT_STATUS_CHANGED", "incident", id.toString(), reason, Map.of("status", before.status()),
-                Map.of("status", body.status()));
+                before.getStatus().name(), body.getStatus().name());
+        audit.user("INCIDENT_STATUS_CHANGED", "incident", id.toString(), reason, Map.of("status", before.getStatus()),
+                Map.of("status", body.getStatus()));
         return get(id);
     }
 
@@ -240,7 +377,7 @@ public class IncidentController {
     @Transactional
     public DetailView note(@PathVariable UUID id, @Valid @RequestBody NoteBody body) {
         load(id);
-        addNote(id, Actor.userId(), "NOTE", body.body().trim(), null, null);
+        addNote(id, Actor.userId(), "NOTE", body.getBody().trim(), null, null);
         touch(id);
         return get(id);
     }

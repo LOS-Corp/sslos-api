@@ -1,5 +1,8 @@
 package com.laundry.payment;
 
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -39,7 +42,19 @@ public class SePayGateway {
             "cancel_url");
 
     /** Kết quả tra cứu một đơn ở SePay. {@code paid}: SePay đã ghi nhận thanh toán (CAPTURED). */
-    public record OrderStatus(boolean paid, long amount, String transactionId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class OrderStatus {
+        private final boolean paid;
+        private final long amount;
+        private final String transactionId;
+
+        public OrderStatus(boolean paid, long amount, String transactionId) {
+            this.paid = paid;
+            this.amount = amount;
+            this.transactionId = transactionId;
+        }
     }
 
     private final SePayProperties props;
@@ -91,15 +106,15 @@ public class SePayGateway {
     public Map<String, String> checkoutForm(long code, long amount, String description) {
         Map<String, String> f = new LinkedHashMap<>();
         f.put("order_amount", Long.toString(amount));
-        f.put("merchant", props.merchantId().trim());
+        f.put("merchant", props.getMerchantId().trim());
         f.put("currency", "VND");
         f.put("operation", "PURCHASE");
         f.put("order_description", description);
         f.put("order_invoice_number", invoice(code));
-        if (SePayProperties.notBlank(props.successUrl())) f.put("success_url", props.successUrl().trim());
-        if (SePayProperties.notBlank(props.errorUrl())) f.put("error_url", props.errorUrl().trim());
-        if (SePayProperties.notBlank(props.cancelUrl())) f.put("cancel_url", props.cancelUrl().trim());
-        f.put("signature", sign(f, props.secretKey().trim()));
+        if (SePayProperties.notBlank(props.getSuccessUrl())) f.put("success_url", props.getSuccessUrl().trim());
+        if (SePayProperties.notBlank(props.getErrorUrl())) f.put("error_url", props.getErrorUrl().trim());
+        if (SePayProperties.notBlank(props.getCancelUrl())) f.put("cancel_url", props.getCancelUrl().trim());
+        f.put("signature", sign(f, props.getSecretKey().trim()));
         return f;
     }
 
@@ -193,7 +208,7 @@ public class SePayGateway {
     }
 
     private String basicAuth() {
-        String raw = props.merchantId().trim() + ":" + props.secretKey().trim();
+        String raw = props.getMerchantId().trim() + ":" + props.getSecretKey().trim();
         return "Basic " + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
 

@@ -13,7 +13,10 @@ import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
 import com.laundry.store.StoreSettings;
 import com.laundry.user.UserRepository;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -61,11 +64,42 @@ public class CheckInService {
         FOUND_ITEMS
     }
 
-    public record Alternative(UUID machineId, String code, long priceVnd) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Alternative {
+        private final UUID machineId;
+        private final String code;
+        private final long priceVnd;
+
+        public Alternative(UUID machineId, String code, long priceVnd) {
+            this.machineId = machineId;
+            this.code = code;
+            this.priceVnd = priceVnd;
+        }
     }
 
-    public record Result(Outcome outcome, Order order, String machineCode, Instant until, PaymentIntent payment,
-                         List<Alternative> alternatives, String message) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Result {
+        private final Outcome outcome;
+        private final Order order;
+        private final String machineCode;
+        private final Instant until;
+        private final PaymentIntent payment;
+        private final List<Alternative> alternatives;
+        private final String message;
+
+        public Result(Outcome outcome, Order order, String machineCode, Instant until, PaymentIntent payment, List<Alternative> alternatives, String message) {
+            this.outcome = outcome;
+            this.order = order;
+            this.machineCode = machineCode;
+            this.until = until;
+            this.payment = payment;
+            this.alternatives = alternatives;
+            this.message = message;
+        }
     }
 
     private final OrderRepository orders;
@@ -129,11 +163,11 @@ public class CheckInService {
         support.lockSchedule();
         Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
         OrderLeg leg = currentLeg(o).orElseThrow(() -> new BusinessException(ErrorCode.ORDER_STATE));
-        Alternative alt = alternatives(o, leg).stream().filter(a -> a.machineId().equals(machineId)).findFirst()
+        Alternative alt = alternatives(o, leg).stream().filter(a -> a.getMachineId().equals(machineId)).findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_UNAVAILABLE));
         Instant now = clock.instant();
-        Machine target = machines.findById(alt.machineId()).orElseThrow();
-        support.move(leg, alt.machineId(), now, support.reservation(leg).getEndsAt());
+        Machine target = machines.findById(alt.getMachineId()).orElseThrow();
+        support.move(leg, alt.getMachineId(), now, support.reservation(leg).getEndsAt());
         // Máy cùng giá nhưng có thể khác chu kỳ / sức chứa: chặng chạy theo máy mới.
         reassignment.applyMachine(o, leg, target);
         return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
@@ -204,11 +238,11 @@ public class CheckInService {
             return new Result(Outcome.PAYMENT_REQUIRED, o, code(leg), expires, intent, List.of(),
                     "Còn phải trả, quét QR để thanh toán");
         }
-        int window = dryerOfCombo ? (int) Math.max(1, Duration.between(now, deadline).toMinutes()) : p.startWindowMinutes();
+        int window = dryerOfCombo ? (int) Math.max(1, Duration.between(now, deadline).toMinutes()) : p.getStartWindowMinutes();
         ActivationService.Result r = activation.activate(o, leg, source, kioskId, reason, window);
-        if (!r.ok()) return new Result(Outcome.MACHINE_PROBLEM, o, r.machineCode(), null, null, List.of(), r.problem());
-        return new Result(Outcome.ACTIVATED, o, r.machineCode(), r.expiresAt(), null, List.of(),
-                "Mời ra máy số " + r.machineCode() + " bấm START trong " + window + " phút");
+        if (!r.isOk()) return new Result(Outcome.MACHINE_PROBLEM, o, r.getMachineCode(), null, null, List.of(), r.getProblem());
+        return new Result(Outcome.ACTIVATED, o, r.getMachineCode(), r.getExpiresAt(), null, List.of(),
+                "Mời ra máy số " + r.getMachineCode() + " bấm START trong " + window + " phút");
     }
 
     private Optional<OrderLeg> currentLeg(Order o) {

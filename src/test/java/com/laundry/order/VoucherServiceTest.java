@@ -218,7 +218,7 @@ class VoucherServiceTest {
     void checkoutOfACompletedOrderIssuesOneCodeAndTellsTheCustomer() {
         Order o = completed();
         VoucherService.Reward r = service.rewardCheckout(o);
-        Voucher v = r.voucher();
+        Voucher v = r.getVoucher();
         assertThat(v).isNotNull();
         assertThat(v.getCode()).startsWith("SACH").hasSize(10);
         assertThat(VoucherService.display(v.getCode())).startsWith("SACH-");
@@ -231,7 +231,7 @@ class VoucherServiceTest {
 
         when(vouchers.findBySourceOrderId(o.getId())).thenReturn(Optional.of(v));
         when(vouchers.lock(v.getId())).thenReturn(Optional.of(v));
-        assertThat(service.rewardCheckout(o).voucher()).isSameAs(v);   // không phát mã thứ hai
+        assertThat(service.rewardCheckout(o).getVoucher()).isSameAs(v);   // không phát mã thứ hai
         assertThat(v.getActivatedAt()).isEqualTo(NOW);
     }
 
@@ -244,11 +244,11 @@ class VoucherServiceTest {
 
         // Giặt + sấy: xác nhận ở máy giặt (đơn chưa xong) chưa có mã.
         o.setStatus(Order.Status.IN_PROGRESS);
-        assertThat(service.rewardCheckout(o).reason()).contains("máy sấy");
+        assertThat(service.rewardCheckout(o).getReason()).contains("máy sấy");
         o.setStatus(Order.Status.COMPLETED);
 
         when(foundItems.findByOrderIdOrderByFoundAt(o.getId())).thenReturn(List.of(new FoundItem()));
-        assertThat(service.rewardCheckout(o).reason()).contains("đồ bỏ quên");
+        assertThat(service.rewardCheckout(o).getReason()).contains("đồ bỏ quên");
         verify(vouchers, never()).saveAndFlush(any());
     }
 
@@ -289,7 +289,7 @@ class VoucherServiceTest {
         assertThat(v.getStatus()).isEqualTo(Voucher.Status.PENDING);
         assertThat(v.getExpiresAt()).isNull();
         assertThat(v.getActivatedAt()).isNull();
-        assertThat(service.viewOf(v).state()).isEqualTo(VoucherService.State.PENDING);
+        assertThat(service.viewOf(v).getState()).isEqualTo(VoucherService.State.PENDING);
 
         // In lại: cùng một mã.
         when(vouchers.findBySourceOrderId(o.getId())).thenReturn(Optional.of(v));
@@ -310,21 +310,21 @@ class VoucherServiceTest {
 
         // Giặt + sấy: xác nhận ở máy giặt chưa kích hoạt.
         o.setStatus(Order.Status.IN_PROGRESS);
-        assertThat(service.rewardCheckout(o).reason()).contains("in trên hoá đơn");
+        assertThat(service.rewardCheckout(o).getReason()).contains("in trên hoá đơn");
         assertThat(v.getStatus()).isEqualTo(Voucher.Status.PENDING);
 
         o.setStatus(Order.Status.COMPLETED);
         VoucherService.Reward r = service.rewardCheckout(o);
-        assertThat(r.voucher()).isSameAs(v);
-        assertThat(r.printed()).isTrue();
+        assertThat(r.getVoucher()).isSameAs(v);
+        assertThat(r.isPrinted()).isTrue();
         assertThat(v.getStatus()).isEqualTo(Voucher.Status.ISSUED);
         assertThat(v.getActivatedAt()).isEqualTo(NOW);
         assertThat(v.getExpiresAt()).isEqualTo(NOW.plus(Duration.ofDays(30)));   // hạn tính từ lúc check-out
 
         // Quét lại lần nữa: không kích hoạt / phát thêm.
         VoucherService.Reward again = service.rewardCheckout(o);
-        assertThat(again.voucher()).isSameAs(v);
-        assertThat(again.printed()).isFalse();
+        assertThat(again.getVoucher()).isSameAs(v);
+        assertThat(again.isPrinted()).isFalse();
     }
 
     @Test

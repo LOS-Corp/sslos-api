@@ -5,7 +5,10 @@ import com.laundry.common.error.ErrorCode;
 import com.laundry.device.link.DeviceIds;
 import com.laundry.device.link.DeviceKeys;
 import com.laundry.device.link.MqttProperties;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -45,13 +48,51 @@ public class DeviceRegistrationService {
     private final Clock clock;
     private final Map<String, Deque<Long>> requests = new ConcurrentHashMap<>();
 
-    public record Challenge(String nonce, int expiresInSeconds) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Challenge {
+        private final String nonce;
+        private final int expiresInSeconds;
+
+        public Challenge(String nonce, int expiresInSeconds) {
+            this.nonce = nonce;
+            this.expiresInSeconds = expiresInSeconds;
+        }
     }
 
-    public record Account(String state, String username, int mqttPort, String epk, String iv, String ct) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Account {
+        private final String state;
+        private final String username;
+        private final int mqttPort;
+        private final String epk;
+        private final String iv;
+        private final String ct;
+
+        public Account(String state, String username, int mqttPort, String epk, String iv, String ct) {
+            this.state = state;
+            this.username = username;
+            this.mqttPort = mqttPort;
+            this.epk = epk;
+            this.iv = iv;
+            this.ct = ct;
+        }
     }
 
-    public record Refused(String state, String message) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Refused {
+        private final String state;
+        private final String message;
+
+        public Refused(String state, String message) {
+            this.state = state;
+            this.message = message;
+        }
     }
 
     @Transactional
@@ -102,9 +143,9 @@ public class DeviceRegistrationService {
         }
         String password = accounts.issue(deviceId);
         DeviceKeys.Sealed sealed = DeviceKeys.seal(key, deviceId, password);
-        String state = registry.linkState(deviceId).state().name();
+        String state = registry.linkState(deviceId).getState().name();
         log.info("[IOT] {} registered from {} ({}): broker account issued", deviceId, clientAddress, state);
-        return new Account(state, deviceId, mqtt.deviceTlsPort(), sealed.epk(), sealed.iv(), sealed.ct());
+        return new Account(state, deviceId, mqtt.getDeviceTlsPort(), sealed.getEpk(), sealed.getIv(), sealed.getCt());
     }
 
     private void throttle(String address) {

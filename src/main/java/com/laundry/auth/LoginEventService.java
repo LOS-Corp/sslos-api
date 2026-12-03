@@ -1,7 +1,10 @@
 package com.laundry.auth;
 
 import com.laundry.common.PageResponse;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -26,11 +29,48 @@ public class LoginEventService {
 
     public enum Failure { UNKNOWN_EMAIL, WRONG_PASSWORD, ACCOUNT_LOCKED }
 
-    public record LoginEventView(long id, Instant occurredAt, UUID userId, String fullName, String email,
-                                 boolean success, String failureReason, String ipAddress, String userAgent) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LoginEventView {
+        private final long id;
+        private final Instant occurredAt;
+        private final UUID userId;
+        private final String fullName;
+        private final String email;
+        private final boolean success;
+        private final String failureReason;
+        private final String ipAddress;
+        private final String userAgent;
+
+        public LoginEventView(long id, Instant occurredAt, UUID userId, String fullName, String email, boolean success, String failureReason, String ipAddress, String userAgent) {
+            this.id = id;
+            this.occurredAt = occurredAt;
+            this.userId = userId;
+            this.fullName = fullName;
+            this.email = email;
+            this.success = success;
+            this.failureReason = failureReason;
+            this.ipAddress = ipAddress;
+            this.userAgent = userAgent;
+        }
     }
 
-    public record LoginStats(long success24h, long failed24h, long distinctUsers24h, long suspiciousIps24h) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LoginStats {
+        private final long success24h;
+        private final long failed24h;
+        private final long distinctUsers24h;
+        private final long suspiciousIps24h;
+
+        public LoginStats(long success24h, long failed24h, long distinctUsers24h, long suspiciousIps24h) {
+            this.success24h = success24h;
+            this.failed24h = failed24h;
+            this.distinctUsers24h = distinctUsers24h;
+            this.suspiciousIps24h = suspiciousIps24h;
+        }
     }
 
     private final JdbcTemplate jdbc;

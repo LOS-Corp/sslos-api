@@ -70,7 +70,7 @@ public class StoreService {
      */
     @Transactional
     public StoreSettings update(UpdateSettings body, SettingsScope scope) {
-        String reason = Reasons.require(body.reason());
+        String reason = Reasons.require(body.getReason());
         StoreSettings s = settings();
         Map<String, Object> before = new LinkedHashMap<>();
         Map<String, Object> after = new LinkedHashMap<>();
@@ -98,11 +98,11 @@ public class StoreService {
                 String service = SERVICE_FLAGS.get(c.getName());
                 if (!same && service != null && Boolean.FALSE.equals(value) && Boolean.TRUE.equals(old)) {
                     StoreDtos.ServiceImpact impact = serviceImpact(service);
-                    if (!impact.inUse().isEmpty()) {
-                        throw new BusinessException(ErrorCode.SERVICE_IN_USE, "Đang có " + impact.inUse().size()
-                                + " khách dùng dịch vụ này (" + String.join(", ", impact.inUse().stream().limit(10)
-                                .map(StoreDtos.ImpactItem::code).toList()) + "); chờ xong hoặc xử lý các đơn đó rồi tắt",
-                                Map.of("orders", impact.inUse().stream().map(StoreDtos.ImpactItem::code).toList()));
+                    if (!impact.getInUse().isEmpty()) {
+                        throw new BusinessException(ErrorCode.SERVICE_IN_USE, "Đang có " + impact.getInUse().size()
+                                + " khách dùng dịch vụ này (" + String.join(", ", impact.getInUse().stream().limit(10)
+                                .map(StoreDtos.ImpactItem::getCode).toList()) + "); chờ xong hoặc xử lý các đơn đó rồi tắt",
+                                Map.of("orders", impact.getInUse().stream().map(StoreDtos.ImpactItem::getCode).toList()));
                     }
                 }
                 if (!same) {
@@ -172,14 +172,14 @@ public class StoreService {
                 case "RUNNING" -> "Máy đang chạy";
                 default -> "Chờ lấy đồ";
             }, rs.getTimestamp(3).toInstant()), service);
-            java.util.Set<String> busy = new java.util.HashSet<>(inUse.stream().map(StoreDtos.ImpactItem::code).toList());
+            java.util.Set<String> busy = new java.util.HashSet<>(inUse.stream().map(StoreDtos.ImpactItem::getCode).toList());
             upcoming = jdbc.query("""
                     select code, status, scheduled_start_at from orders
                     where service = ? and status in ('HOLD', 'CONFIRMED', 'IN_PROGRESS') and scheduled_start_at >= ?
                     order by scheduled_start_at limit 500
                     """, (rs, i) -> new StoreDtos.ImpactItem(rs.getString(1),
                     rs.getString(2).equals("HOLD") ? "Đang thanh toán" : "Đã đặt", rs.getTimestamp(3).toInstant()), service, now)
-                    .stream().filter(x -> !busy.contains(x.code())).toList();
+                    .stream().filter(x -> !busy.contains(x.getCode())).toList();
         }
         return new StoreDtos.ServiceImpact(service, inUse, upcoming);
     }
@@ -201,9 +201,9 @@ public class StoreService {
         List<StoreHour> created = slots.stream().map(slot -> {
             StoreHour h = new StoreHour();
             h.setKind(kind);
-            h.setDayOfWeek(slot.dayOfWeek());
-            h.setOpensAt(slot.opensAt());
-            h.setClosesAt(slot.closesAt());
+            h.setDayOfWeek(slot.getDayOfWeek());
+            h.setOpensAt(slot.getOpensAt());
+            h.setClosesAt(slot.getClosesAt());
             return h;
         }).toList();
         hours.saveAllAndFlush(created);
@@ -272,14 +272,14 @@ public class StoreService {
                 """, Integer.class);
         checks.add(new ReadinessCheck("ONLINE_MACHINE", online != null && online > 0,
                 online != null && online > 0 ? online + " máy đang online" : "Chưa có máy nào online"));
-        return new Readiness(checks.stream().allMatch(ReadinessCheck::ok), checks);
+        return new Readiness(checks.stream().allMatch(ReadinessCheck::isOk), checks);
     }
 
     public void requireReady() {
         Readiness r = readiness();
-        if (!r.ready()) {
+        if (!r.isReady()) {
             throw new BusinessException(ErrorCode.STORE_NOT_READY, ErrorCode.STORE_NOT_READY.message(),
-                    Map.of("checks", r.checks().stream().filter(c -> !c.ok()).map(ReadinessCheck::message).toList()));
+                    Map.of("checks", r.getChecks().stream().filter(c -> !c.isOk()).map(ReadinessCheck::getMessage).toList()));
         }
     }
 
@@ -288,7 +288,7 @@ public class StoreService {
         StoreCalendar cal = calendar();
         return new StoreDtos.PublicStore(s.getName(), s.getAddress(), s.getPhone(), s.getTimezone(),
                 s.isWashEnabled(), s.isDryEnabled(), s.isWashDryEnabled(), s.isLaundryServiceEnabled(),
-                readiness().ready(), cal.isOpen(clock.instant()), hours(StoreHour.Kind.OPEN), upcomingClosures(),
+                readiness().isReady(), cal.isOpen(clock.instant()), hours(StoreHour.Kind.OPEN), upcomingClosures(),
                 s.getMaxAdvanceBookingHours(), s.getDepositPercent(), s.getGraceMinutes(), s.getEarlyCheckinMinutes(),
                 s.getStartWindowMinutes(), s.getFreeCancelBeforeMinutes(), s.getFreeCancelAfterBookingMinutes(),
                 s.getKioskMaxWaitMinutes(), s.isCheckoutRewardEnabled() ? s.getCheckoutRewardVnd() : 0,
@@ -317,14 +317,14 @@ public class StoreService {
 
     private static void validateSlots(List<HourSlot> slots) {
         for (HourSlot slot : slots) {
-            if (!slot.closesAt().isAfter(slot.opensAt())) {
+            if (!slot.getClosesAt().isAfter(slot.getOpensAt())) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ đóng cửa phải sau giờ mở cửa (không qua đêm)");
             }
         }
         for (int i = 0; i < slots.size(); i++) {
             for (int j = i + 1; j < slots.size(); j++) {
                 HourSlot a = slots.get(i), b = slots.get(j);
-                if (a.dayOfWeek() == b.dayOfWeek() && a.opensAt().isBefore(b.closesAt()) && b.opensAt().isBefore(a.closesAt())) {
+                if (a.getDayOfWeek() == b.getDayOfWeek() && a.getOpensAt().isBefore(b.getClosesAt()) && b.getOpensAt().isBefore(a.getClosesAt())) {
                     throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Các khung giờ trong cùng một ngày bị chồng nhau");
                 }
             }

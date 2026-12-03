@@ -86,7 +86,7 @@ public class LaundryPhotoService {
         Attachment a = photo(orderId, photoId);
         Actor.User user = Actor.user();
         boolean manager = user.has(Role.OWNER) || user.has(Role.ADMIN);
-        if (!manager && !user.id().equals(a.getUploadedBy())) {
+        if (!manager && !user.getId().equals(a.getUploadedBy())) {
             throw new BusinessException(ErrorCode.FORBIDDEN, "Chỉ người chụp hoặc Chủ cửa hàng xóa được ảnh");
         }
         attachments.delete(a);

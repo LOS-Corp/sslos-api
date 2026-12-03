@@ -10,6 +10,9 @@ import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 public final class UserDtos {
 
@@ -21,9 +24,34 @@ public final class UserDtos {
     public static final String PASSWORD_MESSAGE = "Mật khẩu tối thiểu 8 ký tự, gồm chữ hoa, chữ thường và số";
 
     /** bookingBannedUntil: còn bị khóa đặt trước tới mốc này (đã hết hạn thì null). */
-    public record UserView(UUID id, String fullName, String email, String phone, Set<Role> roles,
-                           User.Status status, Instant createdAt, Instant lastLoginAt,
-                           Instant bookingBannedUntil, String bookingBanReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class UserView {
+        private final UUID id;
+        private final String fullName;
+        private final String email;
+        private final String phone;
+        private final Set<Role> roles;
+        private final User.Status status;
+        private final Instant createdAt;
+        private final Instant lastLoginAt;
+        private final Instant bookingBannedUntil;
+        private final String bookingBanReason;
+
+        public UserView(UUID id, String fullName, String email, String phone, Set<Role> roles, User.Status status, Instant createdAt, Instant lastLoginAt, Instant bookingBannedUntil, String bookingBanReason) {
+            this.id = id;
+            this.fullName = fullName;
+            this.email = email;
+            this.phone = phone;
+            this.roles = roles;
+            this.status = status;
+            this.createdAt = createdAt;
+            this.lastLoginAt = lastLoginAt;
+            this.bookingBannedUntil = bookingBannedUntil;
+            this.bookingBanReason = bookingBanReason;
+        }
+
         public static UserView of(User u) {
             boolean banned = u.bookingBanned(Instant.now());
             return new UserView(u.getId(), u.getFullName(), u.getEmail(), u.getPhone(), u.roleSet(), u.getStatus(),
@@ -33,37 +61,152 @@ public final class UserDtos {
     }
 
     /** until null = gỡ khóa đặt lịch. */
-    public record BookingBan(Instant until, @NotBlank @Size(max = 255) String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class BookingBan {
+        private final Instant until;
+        @NotBlank
+        @Size(max = 255)
+        private final String reason;
+
+        public BookingBan(Instant until, String reason) {
+            this.until = until;
+            this.reason = reason;
+        }
     }
 
     /** Chủ cửa hàng tạo tài khoản nhân viên (chỉ vai trò STAFF). */
-    public record CreateStaff(@NotBlank @Size(max = 120) String fullName,
-                              @NotBlank @Email @Size(max = 254) String email,
-                              @NotBlank String phone,
-                              @NotBlank @Pattern(regexp = PASSWORD_REGEX, message = PASSWORD_MESSAGE) String password) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CreateStaff {
+        @NotBlank
+        @Size(max = 120)
+        private final String fullName;
+        @NotBlank
+        @Email
+        @Size(max = 254)
+        private final String email;
+        @NotBlank
+        private final String phone;
+        @NotBlank
+        @Pattern(regexp = PASSWORD_REGEX, message = PASSWORD_MESSAGE)
+        private final String password;
+
+        public CreateStaff(String fullName, String email, String phone, String password) {
+            this.fullName = fullName;
+            this.email = email;
+            this.phone = phone;
+            this.password = password;
+        }
     }
 
-    public record UpdateProfile(@NotBlank @Size(max = 120) String fullName, @NotBlank String phone) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class UpdateProfile {
+        @NotBlank
+        @Size(max = 120)
+        private final String fullName;
+        @NotBlank
+        private final String phone;
+
+        public UpdateProfile(String fullName, String phone) {
+            this.fullName = fullName;
+            this.phone = phone;
+        }
     }
 
-    public record CreateUser(@NotBlank @Size(max = 120) String fullName,
-                             @NotBlank @Email @Size(max = 254) String email,
-                             @NotBlank String phone,
-                             @NotBlank @Pattern(regexp = PASSWORD_REGEX, message = PASSWORD_MESSAGE) String password,
-                             @NotEmpty Set<Role> roles) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CreateUser {
+        @NotBlank
+        @Size(max = 120)
+        private final String fullName;
+        @NotBlank
+        @Email
+        @Size(max = 254)
+        private final String email;
+        @NotBlank
+        private final String phone;
+        @NotBlank
+        @Pattern(regexp = PASSWORD_REGEX, message = PASSWORD_MESSAGE)
+        private final String password;
+        @NotEmpty
+        private final Set<Role> roles;
+
+        public CreateUser(String fullName, String email, String phone, String password, Set<Role> roles) {
+            this.fullName = fullName;
+            this.email = email;
+            this.phone = phone;
+            this.password = password;
+            this.roles = roles;
+        }
     }
 
-    public record UpdateRoles(@NotEmpty Set<Role> roles, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class UpdateRoles {
+        @NotEmpty
+        private final Set<Role> roles;
+        @NotBlank
+        private final String reason;
+
+        public UpdateRoles(Set<Role> roles, String reason) {
+            this.roles = roles;
+            this.reason = reason;
+        }
     }
 
-    public record UpdateStatus(User.Status status, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class UpdateStatus {
+        private final User.Status status;
+        @NotBlank
+        private final String reason;
+
+        public UpdateStatus(User.Status status, String reason) {
+            this.status = status;
+            this.reason = reason;
+        }
     }
 
-    public record AdminUpdateProfile(@NotBlank @Size(max = 120) String fullName, @NotBlank String phone,
-                                     @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AdminUpdateProfile {
+        @NotBlank
+        @Size(max = 120)
+        private final String fullName;
+        @NotBlank
+        private final String phone;
+        @NotBlank
+        private final String reason;
+
+        public AdminUpdateProfile(String fullName, String phone, String reason) {
+            this.fullName = fullName;
+            this.phone = phone;
+            this.reason = reason;
+        }
     }
 
-    public record ResetPassword(@NotBlank @Pattern(regexp = PASSWORD_REGEX, message = PASSWORD_MESSAGE) String password,
-                                @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ResetPassword {
+        @NotBlank
+        @Pattern(regexp = PASSWORD_REGEX, message = PASSWORD_MESSAGE)
+        private final String password;
+        @NotBlank
+        private final String reason;
+
+        public ResetPassword(String password, String reason) {
+            this.password = password;
+            this.reason = reason;
+        }
     }
 }

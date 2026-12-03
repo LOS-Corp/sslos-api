@@ -1,5 +1,6 @@
 package com.laundry.order;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.laundry.common.Money;
 import com.laundry.common.PageResponse;
 import com.laundry.common.Phones;
@@ -18,7 +19,10 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -90,32 +94,131 @@ public class VoucherService {
     /** Trạng thái hiển thị: ISSUED quá hạn thành EXPIRED; PENDING = in trên hoá đơn, chờ check-out. */
     public enum State { PENDING, ACTIVE, USED, REVOKED, EXPIRED }
 
-    public record VoucherView(UUID id, String code, long amount, State state, Instant issuedAt, Instant expiresAt,
-                              Instant usedAt, String sourceOrderCode, String usedOrderCode, String revokeReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class VoucherView {
+        private final UUID id;
+        private final String code;
+        private final long amount;
+        private final State state;
+        private final Instant issuedAt;
+        private final Instant expiresAt;
+        private final Instant usedAt;
+        private final String sourceOrderCode;
+        private final String usedOrderCode;
+        private final String revokeReason;
+
+        public VoucherView(UUID id, String code, long amount, State state, Instant issuedAt, Instant expiresAt, Instant usedAt, String sourceOrderCode, String usedOrderCode, String revokeReason) {
+            this.id = id;
+            this.code = code;
+            this.amount = amount;
+            this.state = state;
+            this.issuedAt = issuedAt;
+            this.expiresAt = expiresAt;
+            this.usedAt = usedAt;
+            this.sourceOrderCode = sourceOrderCode;
+            this.usedOrderCode = usedOrderCode;
+            this.revokeReason = revokeReason;
+        }
     }
 
-    public record StaffVoucherView(UUID id, String code, long amount, State state, Instant issuedAt, Instant expiresAt,
-                                   Instant usedAt, String sourceOrderCode, String usedOrderCode, String revokeReason,
-                                   String customerName, String phoneLast4) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class StaffVoucherView {
+        private final UUID id;
+        private final String code;
+        private final long amount;
+        private final State state;
+        private final Instant issuedAt;
+        private final Instant expiresAt;
+        private final Instant usedAt;
+        private final String sourceOrderCode;
+        private final String usedOrderCode;
+        private final String revokeReason;
+        private final String customerName;
+        private final String phoneLast4;
+
+        public StaffVoucherView(UUID id, String code, long amount, State state, Instant issuedAt, Instant expiresAt, Instant usedAt, String sourceOrderCode, String usedOrderCode, String revokeReason, String customerName, String phoneLast4) {
+            this.id = id;
+            this.code = code;
+            this.amount = amount;
+            this.state = state;
+            this.issuedAt = issuedAt;
+            this.expiresAt = expiresAt;
+            this.usedAt = usedAt;
+            this.sourceOrderCode = sourceOrderCode;
+            this.usedOrderCode = usedOrderCode;
+            this.revokeReason = revokeReason;
+            this.customerName = customerName;
+            this.phoneLast4 = phoneLast4;
+        }
     }
 
     /**
      * {@code issued}: mã đã có hiệu lực (khách check-out). {@code pending}: đang chờ check-out. {@code voided}: in trên
      * hoá đơn nhưng đơn kết thúc mà khách không check-out ở kiosk. {@code revoked}: thu hồi sau khi đã có hiệu lực.
      */
-    public record Summary(long issued, long pending, long active, long used, long revoked, long expired, long voided,
-                          long discountVnd) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Summary {
+        private final long issued;
+        private final long pending;
+        private final long active;
+        private final long used;
+        private final long revoked;
+        private final long expired;
+        private final long voided;
+        private final long discountVnd;
+
+        public Summary(long issued, long pending, long active, long used, long revoked, long expired, long voided, long discountVnd) {
+            this.issued = issued;
+            this.pending = pending;
+            this.active = active;
+            this.used = used;
+            this.revoked = revoked;
+            this.expired = expired;
+            this.voided = voided;
+            this.discountVnd = discountVnd;
+        }
     }
 
     /** Đơn đặt ngay ở kiosk sau khi nhập / bỏ mã, kèm phiếu thu mới (QR) theo số tiền mới. */
-    public record KioskPayment(Order order, com.laundry.payment.PaymentIntent intent) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class KioskPayment {
+        private final Order order;
+        private final com.laundry.payment.PaymentIntent intent;
+
+        public KioskPayment(Order order, com.laundry.payment.PaymentIntent intent) {
+            this.order = order;
+            this.intent = intent;
+        }
     }
 
     /**
      * Kết quả thưởng check-out: {@code voucher} null thì {@code reason} nói vì sao (null = chương trình đang tắt).
      * {@code printed}: mã này đã in trên hoá đơn của khách, vừa được kích hoạt.
      */
-    public record Reward(Voucher voucher, String reason, boolean printed) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Reward {
+        private final Voucher voucher;
+        private final String reason;
+        private final boolean printed;
+
+        /** Jackson đọc JSON qua constructor này (như record trước đây). */
+        @JsonCreator
+        public Reward(Voucher voucher, String reason, boolean printed) {
+            this.voucher = voucher;
+            this.reason = reason;
+            this.printed = printed;
+        }
+
         public Reward(Voucher voucher, String reason) {
             this(voucher, reason, false);
         }
@@ -380,8 +483,8 @@ public class VoucherService {
             VoucherView b = view(v, codes, now);
             User u = v.getCustomerId() == null ? null : people.get(v.getCustomerId());
             String phone = u != null ? u.getPhone() : v.getPhone();
-            return new StaffVoucherView(b.id(), b.code(), b.amount(), b.state(), b.issuedAt(), b.expiresAt(), b.usedAt(),
-                    b.sourceOrderCode(), b.usedOrderCode(), b.revokeReason(),
+            return new StaffVoucherView(b.getId(), b.getCode(), b.getAmount(), b.getState(), b.getIssuedAt(), b.getExpiresAt(), b.getUsedAt(),
+                    b.getSourceOrderCode(), b.getUsedOrderCode(), b.getRevokeReason(),
                     u != null ? u.getFullName() : "Khách vãng lai", phone == null ? null : Phones.lastFour(phone));
         });
     }
@@ -462,7 +565,7 @@ public class VoucherService {
             o.setDepositAmount(total);
         } else {
             OrderPolicy p = support.policy(o);
-            o.setDepositAmount(Math.min(total, Money.percentRoundedUp(total, p.depositPercent(), p.depositRoundingVnd())));
+            o.setDepositAmount(Math.min(total, Money.percentRoundedUp(total, p.getDepositPercent(), p.getDepositRoundingVnd())));
         }
     }
 
@@ -517,7 +620,17 @@ public class VoucherService {
     // API
     // ==================================================================================
 
-    public record CodeBody(@NotBlank @Size(max = 32) String code) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CodeBody {
+        @NotBlank
+        @Size(max = 32)
+        private final String code;
+
+        public CodeBody(String code) {
+            this.code = code;
+        }
     }
 
     @RestController
@@ -536,7 +649,7 @@ public class VoucherService {
         @PostMapping("/api/orders/{id}/voucher")
         @Operation(summary = "Nhập mã giảm giá cho đơn đang giữ chỗ, chưa trả: phiếu thu đang mở bị hủy, trả lại theo số mới")
         public OrderViews.OrderView apply(@PathVariable UUID id, @Valid @RequestBody CodeBody body) {
-            return views.view(service.applyForCustomer(Actor.userId(), id, body.code()), true);
+            return views.view(service.applyForCustomer(Actor.userId(), id, body.getCode()), true);
         }
 
         @DeleteMapping("/api/orders/{id}/voucher")

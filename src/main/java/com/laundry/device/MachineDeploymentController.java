@@ -6,7 +6,10 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -27,10 +30,27 @@ public class MachineDeploymentController {
 
     private final MachineDeploymentService deployment;
 
-    public record PairBody(@NotBlank String deviceId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class PairBody {
+        @NotBlank
+        private final String deviceId;
+
+        public PairBody(String deviceId) {
+            this.deviceId = deviceId;
+        }
     }
 
-    public record MaintenanceBody(String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class MaintenanceBody {
+        private final String reason;
+
+        public MaintenanceBody(String reason) {
+            this.reason = reason;
+        }
     }
 
     @GetMapping("/provisioning")
@@ -42,7 +62,7 @@ public class MachineDeploymentController {
     @PostMapping("/pairing")
     @Operation(summary = "Gắn bo đã duyệt vào máy chưa có bo; self-test chạy khi người vận hành bấm (POST /self-test)")
     public ProvisioningView pair(@PathVariable String code, @Valid @RequestBody PairBody body) {
-        return deployment.pair(code, body.deviceId());
+        return deployment.pair(code, body.getDeviceId());
     }
 
     @PostMapping("/self-test")
@@ -60,7 +80,7 @@ public class MachineDeploymentController {
     @PostMapping("/maintenance")
     @Operation(summary = "Tạm ngừng cho thuê máy đang hoạt động để sửa; từ chối khi máy còn lượt mở")
     public ProvisioningView maintenance(@PathVariable String code, @RequestBody(required = false) MaintenanceBody body) {
-        return deployment.startMaintenance(code, body == null ? null : body.reason());
+        return deployment.startMaintenance(code, body == null ? null : body.getReason());
     }
 
     @PostMapping("/unpair")

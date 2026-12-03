@@ -7,7 +7,10 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -46,19 +49,89 @@ public class ViolationController {
      * recentCount: số lần vi phạm trong cửa sổ đang tính; prepayPenalty: đang bị buộc trả 100% theo chính sách;
      * bookingBannedUntil: đang bị khóa đặt lịch thủ công.
      */
-    public record ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus,
-                               long totalCount, long recentCount, long noShowCount, long lateCancelCount,
-                               Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil,
-                               String bookingBanReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ViolatorView {
+        private final UUID userId;
+        private final String fullName;
+        private final String email;
+        private final String phone;
+        private final String accountStatus;
+        private final long totalCount;
+        private final long recentCount;
+        private final long noShowCount;
+        private final long lateCancelCount;
+        private final Instant lastViolationAt;
+        private final boolean prepayPenalty;
+        private final Instant bookingBannedUntil;
+        private final String bookingBanReason;
+
+        public ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus, long totalCount, long recentCount, long noShowCount, long lateCancelCount, Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil, String bookingBanReason) {
+            this.userId = userId;
+            this.fullName = fullName;
+            this.email = email;
+            this.phone = phone;
+            this.accountStatus = accountStatus;
+            this.totalCount = totalCount;
+            this.recentCount = recentCount;
+            this.noShowCount = noShowCount;
+            this.lateCancelCount = lateCancelCount;
+            this.lastViolationAt = lastViolationAt;
+            this.prepayPenalty = prepayPenalty;
+            this.bookingBannedUntil = bookingBannedUntil;
+            this.bookingBanReason = bookingBanReason;
+        }
     }
 
-    public record ViolationSummary(int threshold, int windowDays, int penaltyDays, long violators, long penalized,
-                                   long banned, List<ViolatorView> items) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ViolationSummary {
+        private final int threshold;
+        private final int windowDays;
+        private final int penaltyDays;
+        private final long violators;
+        private final long penalized;
+        private final long banned;
+        private final List<ViolatorView> items;
+
+        public ViolationSummary(int threshold, int windowDays, int penaltyDays, long violators, long penalized, long banned, List<ViolatorView> items) {
+            this.threshold = threshold;
+            this.windowDays = windowDays;
+            this.penaltyDays = penaltyDays;
+            this.violators = violators;
+            this.penalized = penalized;
+            this.banned = banned;
+            this.items = items;
+        }
     }
 
-    public record ViolationOrder(UUID orderId, String code, String service, String cancellationKind,
-                                 Instant scheduledStartAt, Instant cancelledAt, long paidAmount, long forfeitedAmount,
-                                 String cancelReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ViolationOrder {
+        private final UUID orderId;
+        private final String code;
+        private final String service;
+        private final String cancellationKind;
+        private final Instant scheduledStartAt;
+        private final Instant cancelledAt;
+        private final long paidAmount;
+        private final long forfeitedAmount;
+        private final String cancelReason;
+
+        public ViolationOrder(UUID orderId, String code, String service, String cancellationKind, Instant scheduledStartAt, Instant cancelledAt, long paidAmount, long forfeitedAmount, String cancelReason) {
+            this.orderId = orderId;
+            this.code = code;
+            this.service = service;
+            this.cancellationKind = cancellationKind;
+            this.scheduledStartAt = scheduledStartAt;
+            this.cancelledAt = cancelledAt;
+            this.paidAmount = paidAmount;
+            this.forfeitedAmount = forfeitedAmount;
+            this.cancelReason = cancelReason;
+        }
     }
 
     @GetMapping("/api/admin/violations")
@@ -111,25 +184,46 @@ public class ViolationController {
         }, Timestamp.from(windowStart), Timestamp.from(now), like, like, like);
 
         List<ViolatorView> items = onlyActive
-                ? rows.stream().filter(r -> r.prepayPenalty() || r.bookingBannedUntil() != null
-                || r.recentCount() >= s.getViolationThreshold()).toList()
+                ? rows.stream().filter(r -> r.isPrepayPenalty() || r.getBookingBannedUntil() != null
+                || r.getRecentCount() >= s.getViolationThreshold()).toList()
                 : rows;
         return new ViolationSummary(s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays(),
-                rows.size(), rows.stream().filter(ViolatorView::prepayPenalty).count(),
-                rows.stream().filter(r -> r.bookingBannedUntil() != null).count(), items);
+                rows.size(), rows.stream().filter(ViolatorView::isPrepayPenalty).count(),
+                rows.stream().filter(r -> r.getBookingBannedUntil() != null).count(), items);
     }
 
-    public record WaiveBody(@NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class WaiveBody {
+        @NotBlank
+        private final String reason;
+
+        public WaiveBody(String reason) {
+            this.reason = reason;
+        }
     }
 
-    public record WaiveResult(UUID orderId, String code, long refunded) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class WaiveResult {
+        private final UUID orderId;
+        private final String code;
+        private final long refunded;
+
+        public WaiveResult(UUID orderId, String code, long refunded) {
+            this.orderId = orderId;
+            this.code = code;
+            this.refunded = refunded;
+        }
     }
 
     @PostMapping("/api/admin/violations/orders/{orderId}/waive")
     @Operation(summary = "Miễn vi phạm do lỗi hệ thống: đơn thôi tính vi phạm và hoàn lại tiền giữ chỗ đã giữ vào ví khách")
     public WaiveResult waive(@PathVariable UUID orderId, @Valid @RequestBody WaiveBody body) {
-        BookingService.Waived w = booking.waiveViolation(orderId, body.reason());
-        return new WaiveResult(w.order().getId(), w.order().getCode(), w.refunded());
+        BookingService.Waived w = booking.waiveViolation(orderId, body.getReason());
+        return new WaiveResult(w.getOrder().getId(), w.getOrder().getCode(), w.getRefunded());
     }
 
     @GetMapping("/api/admin/violations/{userId}")

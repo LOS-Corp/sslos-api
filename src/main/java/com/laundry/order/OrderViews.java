@@ -7,7 +7,10 @@ import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
 import com.laundry.refund.Refund;
 import com.laundry.refund.RefundService;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,17 +37,81 @@ public class OrderViews {
     private final com.laundry.assisted.LaundryViews laundryViews;
     private final VoucherService vouchers;
 
-    public record LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, long priceAmount,
-                          int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt,
-                          Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt,
-                          Instant finishedAt, int extraMinutes, String interruptionReason,
-                          /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LegView {
+        private final int legNo;
+        private final Machine.Type machineType;
+        private final UUID machineId;
+        private final String machineCode;
+        private final long priceAmount;
+        private final int cycleMinutes;
+        private final BigDecimal capacityKg;
+        private final OrderLeg.Status status;
+        private final Instant plannedStartAt;
+        private final Instant startDeadlineAt;
+        private final Instant activationExpiresAt;
+        private final Instant startedAt;
+        private final Instant expectedEndAt;
+        private final Instant finishedAt;
+        private final int extraMinutes;
+        private final String interruptionReason;
+        private final /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
+                          Instant unloadDeadlineAt;
+
+        public LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, long priceAmount, int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt, Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, int extraMinutes, String interruptionReason, /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
                           Instant unloadDeadlineAt) {
+            this.legNo = legNo;
+            this.machineType = machineType;
+            this.machineId = machineId;
+            this.machineCode = machineCode;
+            this.priceAmount = priceAmount;
+            this.cycleMinutes = cycleMinutes;
+            this.capacityKg = capacityKg;
+            this.status = status;
+            this.plannedStartAt = plannedStartAt;
+            this.startDeadlineAt = startDeadlineAt;
+            this.activationExpiresAt = activationExpiresAt;
+            this.startedAt = startedAt;
+            this.expectedEndAt = expectedEndAt;
+            this.finishedAt = finishedAt;
+            this.extraMinutes = extraMinutes;
+            this.interruptionReason = interruptionReason;
+            this.unloadDeadlineAt = unloadDeadlineAt;
+        }
     }
 
-    public record IntentView(UUID id, PaymentIntent.Purpose purpose, long amount, long walletAmount, long gatewayAmount,
-                             PaymentIntent.Status status, String qrCode, String checkoutUrl, Instant expiresAt,
-                             Instant paidAt, PaymentIntent.Gateway gateway) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class IntentView {
+        private final UUID id;
+        private final PaymentIntent.Purpose purpose;
+        private final long amount;
+        private final long walletAmount;
+        private final long gatewayAmount;
+        private final PaymentIntent.Status status;
+        private final String qrCode;
+        private final String checkoutUrl;
+        private final Instant expiresAt;
+        private final Instant paidAt;
+        private final PaymentIntent.Gateway gateway;
+
+        public IntentView(UUID id, PaymentIntent.Purpose purpose, long amount, long walletAmount, long gatewayAmount, PaymentIntent.Status status, String qrCode, String checkoutUrl, Instant expiresAt, Instant paidAt, PaymentIntent.Gateway gateway) {
+            this.id = id;
+            this.purpose = purpose;
+            this.amount = amount;
+            this.walletAmount = walletAmount;
+            this.gatewayAmount = gatewayAmount;
+            this.status = status;
+            this.qrCode = qrCode;
+            this.checkoutUrl = checkoutUrl;
+            this.expiresAt = expiresAt;
+            this.paidAt = paidAt;
+            this.gateway = gateway;
+        }
+
         public static IntentView of(PaymentIntent i) {
             return i == null ? null : new IntentView(i.getId(), i.getPurpose(), i.getAmount(), i.getWalletAmount(),
                     i.getGatewayAmount(), i.getStatus(), i.getQrCode(), i.getCheckoutUrl(), i.getExpiresAt(), i.getPaidAt(),
@@ -53,32 +120,132 @@ public class OrderViews {
     }
 
     /** Biên nhận (§14). */
-    public record ReceiptView(String receiptNo, Payment.Method method, long amount, Payment.Status status,
-                              Payment.RejectReason rejectReason, Instant receivedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ReceiptView {
+        private final String receiptNo;
+        private final Payment.Method method;
+        private final long amount;
+        private final Payment.Status status;
+        private final Payment.RejectReason rejectReason;
+        private final Instant receivedAt;
+
+        public ReceiptView(String receiptNo, Payment.Method method, long amount, Payment.Status status, Payment.RejectReason rejectReason, Instant receivedAt) {
+            this.receiptNo = receiptNo;
+            this.method = method;
+            this.amount = amount;
+            this.status = status;
+            this.rejectReason = rejectReason;
+            this.receivedAt = receivedAt;
+        }
     }
 
-    public record RefundView(UUID id, long amount, Refund.Reason reason, Refund.Destination destination,
-                             Refund.Status status, String note, Instant createdAt, Instant completedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RefundView {
+        private final UUID id;
+        private final long amount;
+        private final Refund.Reason reason;
+        private final Refund.Destination destination;
+        private final Refund.Status status;
+        private final String note;
+        private final Instant createdAt;
+        private final Instant completedAt;
+
+        public RefundView(UUID id, long amount, Refund.Reason reason, Refund.Destination destination, Refund.Status status, String note, Instant createdAt, Instant completedAt) {
+            this.id = id;
+            this.amount = amount;
+            this.reason = reason;
+            this.destination = destination;
+            this.status = status;
+            this.note = note;
+            this.createdAt = createdAt;
+            this.completedAt = completedAt;
+        }
+
         public static RefundView of(Refund r) {
             return new RefundView(r.getId(), r.getAmount(), r.getReasonCode(), r.getDestination(), r.getStatus(),
                     r.getReasonText(), r.getCreatedAt(), r.getCompletedAt());
         }
     }
 
-    public record OrderView(UUID id, String code, String qrToken, Order.Channel channel, Order.Service service,
-                            Order.Status status, Instant scheduledStartAt, Instant holdExpiresAt, Instant checkinOpensAt,
-                            Instant checkinDeadlineAt, long totalAmount, long depositAmount, long paidAmount,
-                            long refundedAmount, long forfeitedAmount, long remainingAmount, int rescheduleCount,
-                            Order.CancellationKind cancellationKind, String cancelReason, Instant createdAt,
-                            Instant completedAt, Instant cancelledAt, List<LegView> legs, IntentView pendingPayment,
-                            List<ReceiptView> receipts, List<RefundView> refunds,
-                            com.laundry.assisted.LaundryViews.LaundryView laundry,
-                            /** Mã trang theo dõi đơn trên điện thoại (cùng điều kiện với qrToken). */
-                            String trackToken,
-                            /** Đồ khách để quên trong máy, nhân viên đang giữ hoặc đã trả (không gồm đồ đã thanh lý). */
-                            List<FoundItemService.CustomerView> foundItems,
-                            /** Tiền giảm nhờ mã giảm giá (totalAmount đã trừ) và mã đã dùng (null nếu không dùng). */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class OrderView {
+        private final UUID id;
+        private final String code;
+        private final String qrToken;
+        private final Order.Channel channel;
+        private final Order.Service service;
+        private final Order.Status status;
+        private final Instant scheduledStartAt;
+        private final Instant holdExpiresAt;
+        private final Instant checkinOpensAt;
+        private final Instant checkinDeadlineAt;
+        private final long totalAmount;
+        private final long depositAmount;
+        private final long paidAmount;
+        private final long refundedAmount;
+        private final long forfeitedAmount;
+        private final long remainingAmount;
+        private final int rescheduleCount;
+        private final Order.CancellationKind cancellationKind;
+        private final String cancelReason;
+        private final Instant createdAt;
+        private final Instant completedAt;
+        private final Instant cancelledAt;
+        private final List<LegView> legs;
+        private final IntentView pendingPayment;
+        private final List<ReceiptView> receipts;
+        private final List<RefundView> refunds;
+        private final com.laundry.assisted.LaundryViews.LaundryView laundry;
+        private final /** Mã trang theo dõi đơn trên điện thoại (cùng điều kiện với qrToken). */
+                            String trackToken;
+        private final /** Đồ khách để quên trong máy, nhân viên đang giữ hoặc đã trả (không gồm đồ đã thanh lý). */
+                            List<FoundItemService.CustomerView> foundItems;
+        private final /** Tiền giảm nhờ mã giảm giá (totalAmount đã trừ) và mã đã dùng (null nếu không dùng). */
+                            long discountAmount;
+        private final String voucherCode;
+
+        public OrderView(UUID id, String code, String qrToken, Order.Channel channel, Order.Service service, Order.Status status, Instant scheduledStartAt, Instant holdExpiresAt, Instant checkinOpensAt, Instant checkinDeadlineAt, long totalAmount, long depositAmount, long paidAmount, long refundedAmount, long forfeitedAmount, long remainingAmount, int rescheduleCount, Order.CancellationKind cancellationKind, String cancelReason, Instant createdAt, Instant completedAt, Instant cancelledAt, List<LegView> legs, IntentView pendingPayment, List<ReceiptView> receipts, List<RefundView> refunds, com.laundry.assisted.LaundryViews.LaundryView laundry, /** Mã trang theo dõi đơn trên điện thoại (cùng điều kiện với qrToken). */
+                            String trackToken, /** Đồ khách để quên trong máy, nhân viên đang giữ hoặc đã trả (không gồm đồ đã thanh lý). */
+                            List<FoundItemService.CustomerView> foundItems, /** Tiền giảm nhờ mã giảm giá (totalAmount đã trừ) và mã đã dùng (null nếu không dùng). */
                             long discountAmount, String voucherCode) {
+            this.id = id;
+            this.code = code;
+            this.qrToken = qrToken;
+            this.channel = channel;
+            this.service = service;
+            this.status = status;
+            this.scheduledStartAt = scheduledStartAt;
+            this.holdExpiresAt = holdExpiresAt;
+            this.checkinOpensAt = checkinOpensAt;
+            this.checkinDeadlineAt = checkinDeadlineAt;
+            this.totalAmount = totalAmount;
+            this.depositAmount = depositAmount;
+            this.paidAmount = paidAmount;
+            this.refundedAmount = refundedAmount;
+            this.forfeitedAmount = forfeitedAmount;
+            this.remainingAmount = remainingAmount;
+            this.rescheduleCount = rescheduleCount;
+            this.cancellationKind = cancellationKind;
+            this.cancelReason = cancelReason;
+            this.createdAt = createdAt;
+            this.completedAt = completedAt;
+            this.cancelledAt = cancelledAt;
+            this.legs = legs;
+            this.pendingPayment = pendingPayment;
+            this.receipts = receipts;
+            this.refunds = refunds;
+            this.laundry = laundry;
+            this.trackToken = trackToken;
+            this.foundItems = foundItems;
+            this.discountAmount = discountAmount;
+            this.voucherCode = voucherCode;
+        }
     }
 
     /** {@code withQr}: chỉ chủ đơn (app) và kiosk vừa bán (biên nhận) mới thấy mã QR. */
@@ -100,7 +267,7 @@ public class OrderViews {
         List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
         Map<UUID, String> codes = machines.findAllById(ls.stream().map(OrderLeg::getMachineId).toList()).stream()
                 .collect(Collectors.toMap(Machine::getId, Machine::getCode));
-        int unloadMinutes = support.policy(o).unloadMinutes();
+        int unloadMinutes = support.policy(o).getUnloadMinutes();
         PaymentIntent pending = payments.intentsOf(o.getId()).stream()
                 .filter(i -> i.getStatus() == PaymentIntent.Status.PENDING).reduce((a, b) -> b).orElse(null);
         return new OrderView(o.getId(), o.getCode(), withQr ? qr.orderToken(o.getId()) : null, o.getChannel(),

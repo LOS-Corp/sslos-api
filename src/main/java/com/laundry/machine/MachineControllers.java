@@ -94,7 +94,7 @@ public final class MachineControllers {
         @PutMapping("/api/owner/machines/{id}/price")
         @Operation(summary = "Đặt giá một lượt; null = ngừng bán. Đơn đã đặt giữ giá cũ")
         public MachineView price(@PathVariable UUID id, @Valid @RequestBody MachineDtos.SetPrice body) {
-            return service.setPrice(id, body.priceVnd(), body.reason());
+            return service.setPrice(id, body.getPriceVnd(), body.getReason());
         }
 
         @PostMapping("/api/owner/machines/{id}/time-packs")
@@ -118,7 +118,7 @@ public final class MachineControllers {
         @ResponseStatus(HttpStatus.CREATED)
         @Operation(summary = "Lên lịch bảo trì; trùng lượt đã đặt thì từ chối và trả danh sách đơn bị trùng")
         public MaintenanceView addMaintenance(@PathVariable UUID id, @Valid @RequestBody MachineDtos.MaintenanceBody body) {
-            return service.addMaintenance(id, body.startsAt(), body.endsAt(), body.reason());
+            return service.addMaintenance(id, body.getStartsAt(), body.getEndsAt(), body.getReason());
         }
 
         @DeleteMapping("/api/owner/machines/{id}/maintenance/{reservationId}")
@@ -138,7 +138,7 @@ public final class MachineControllers {
         @PutMapping("/api/staff/machines/{id}/status")
         @Operation(summary = "Chuyển máy sang Lỗi/Bảo trì (hoặc ACTIVE). Đơn đã gán được chuyển máy hoặc hoàn 100% (§12)")
         public MachineView status(@PathVariable UUID id, @Valid @RequestBody MachineDtos.SetStatus body) {
-            return service.setStatus(id, body.status(), body.reason());
+            return service.setStatus(id, body.getStatus(), body.getReason());
         }
     }
 }

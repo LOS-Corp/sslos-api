@@ -18,7 +18,10 @@ import com.laundry.order.OrderEventLog;
 import com.laundry.order.OrderRepository;
 import com.laundry.realtime.RealtimePublisher;
 import com.laundry.security.Actor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -77,8 +80,29 @@ public class LaundryMachineService {
 
     /** Một máy để nhân viên chọn: {@code available = false} kèm lý do (đang lỗi, mất kết nối, có khách đặt...).
      *  {@code cycleMinutes}: thời gian chạy của máy (theo giá / profile của máy). */
-    public record MachineOption(UUID id, String code, String name, Machine.Type type, BigDecimal capacityKg,
-                                int cycleMinutes, boolean available, String unavailableReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class MachineOption {
+        private final UUID id;
+        private final String code;
+        private final String name;
+        private final Machine.Type type;
+        private final BigDecimal capacityKg;
+        private final int cycleMinutes;
+        private final boolean available;
+        private final String unavailableReason;
+
+        public MachineOption(UUID id, String code, String name, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, boolean available, String unavailableReason) {
+            this.id = id;
+            this.code = code;
+            this.name = name;
+            this.type = type;
+            this.capacityKg = capacityKg;
+            this.cycleMinutes = cycleMinutes;
+            this.available = available;
+            this.unavailableReason = unavailableReason;
+        }
     }
 
     /** Máy dùng được cho bước {@code step} (giặt: máy giặt, sấy: máy sấy) của đơn. */
@@ -279,15 +303,15 @@ public class LaundryMachineService {
     @EventListener
     @Transactional
     public void onAuth(DeviceEvents.Auth e) {
-        if (e.machineId() == null) return;
-        JsonNode b = e.body();
+        if (e.getMachineId() == null) return;
+        JsonNode b = e.getBody();
         UUID authorizationId = uuid(b.path("authorizationId").asString(null));
         if (authorizationId == null) return;
         LaundryMachineRun found = runs.findByAuthorizationId(authorizationId)
-                .filter(r -> r.getMachineId().equals(e.machineId())).orElse(null);
+                .filter(r -> r.getMachineId().equals(e.getMachineId())).orElse(null);
         if (found == null) return;
         LaundryMachineRun run = runs.lock(found.getId()).orElseThrow();
-        switch (e.type()) {
+        switch (e.getType()) {
             case "START_REQUEST" -> startRequest(e, run, b);
             case "STARTED" -> started(e, run);
             case "AUTH_ACK" -> {
@@ -296,13 +320,13 @@ public class LaundryMachineService {
                 }
             }
             case "START_REJECTED", "START_FAILED", "AUTH_EXPIRED" ->
-                    deviceFailed(e, run, "Máy không chạy (" + e.type() + " " + b.path("reason").asString("") + ")");
-            case "LOAD_WEIGHED" -> commands.trySend(new DeviceCommandService.Target(e.deviceId(),
+                    deviceFailed(e, run, "Máy không chạy (" + e.getType() + " " + b.path("reason").asString("") + ")");
+            case "LOAD_WEIGHED" -> commands.trySend(new DeviceCommandService.Target(e.getDeviceId(),
                             b.path("machineId").asString("")), DeviceCommandService.Spec.system("LOAD_VERDICT",
                     Map.of("authorizationId", authorizationId.toString(), "accepted", true, "reason", "",
                             "expiresInSeconds", Math.max(10, Duration.between(clock.instant(), run.getAuthorizedUntil())
                                     .toSeconds()))));
-            default -> log.debug("[LAUNDRY RUN] {} auth {} ignored", e.deviceId(), e.type());
+            default -> log.debug("[LAUNDRY RUN] {} auth {} ignored", e.getDeviceId(), e.getType());
         }
     }
 
@@ -321,9 +345,9 @@ public class LaundryMachineService {
         fields.put("reason", denied == null ? "" : denied);
         fields.put("bootId", b.path("bootId").asString(""));
         fields.put("validForMs", 5000);
-        commands.trySend(new DeviceCommandService.Target(e.deviceId(), b.path("machineId").asString("")),
+        commands.trySend(new DeviceCommandService.Target(e.getDeviceId(), b.path("machineId").asString("")),
                 DeviceCommandService.Spec.system("START_APPROVAL", fields));
-        events.device(run.getOrderId(), denied == null ? "START_APPROVED" : "START_DENIED", e.deviceId(),
+        events.device(run.getOrderId(), denied == null ? "START_APPROVED" : "START_DENIED", e.getDeviceId(),
                 denied == null ? Map.of("machine", code(run.getMachineId())) : Map.of("reason", denied));
     }
 
@@ -342,7 +366,7 @@ public class LaundryMachineService {
                 reservations.saveAndFlush(r);
             }
         });
-        events.device(run.getOrderId(), "LAUNDRY_MACHINE_STARTED", e.deviceId(), Map.of("step", run.getStep().name(),
+        events.device(run.getOrderId(), "LAUNDRY_MACHINE_STARTED", e.getDeviceId(), Map.of("step", run.getStep().name(),
                 "machine", code(run.getMachineId()), "expectedEnd", run.getExpectedEndAt().toString()));
         realtime.machineChanged(run.getMachineId(), "LAUNDRY_RUNNING");
     }
@@ -350,32 +374,32 @@ public class LaundryMachineService {
     private void deviceFailed(DeviceEvents.Auth e, LaundryMachineRun run, String why) {
         if (run.getStatus() != LaundryMachineRun.Status.AUTHORIZED) return;
         close(run, LaundryMachineRun.Status.FAILED, why.strip(), false);
-        events.device(run.getOrderId(), "LAUNDRY_MACHINE_FAILED", e.deviceId(), Map.of("machine",
+        events.device(run.getOrderId(), "LAUNDRY_MACHINE_FAILED", e.getDeviceId(), Map.of("machine",
                 code(run.getMachineId()), "reason", run.getFailureReason()));
     }
 
     @EventListener
     @Transactional
     public void onSnapshot(DeviceEvents.Snapshot e) {
-        if (e.machineId() == null) return;
-        JsonNode b = e.body();
+        if (e.getMachineId() == null) return;
+        JsonNode b = e.getBody();
         String status = b.path("status").asString("").toUpperCase();
         String phase = b.path("phase").asString("").toUpperCase();
         boolean running = b.path("running").asBoolean(false);
         String runId = b.path("runId").asString("");
         Instant now = clock.instant();
-        for (LaundryMachineRun r : runs.findByMachineIdAndStatusIn(e.machineId(), EnumSet.of(LaundryMachineRun.Status.RUNNING))) {
+        for (LaundryMachineRun r : runs.findByMachineIdAndStatusIn(e.getMachineId(), EnumSet.of(LaundryMachineRun.Status.RUNNING))) {
             if (!runId.isEmpty() && !runId.equals(r.getId().toString())) continue;
             LaundryMachineRun run = runs.lock(r.getId()).orElseThrow();
             if ("COMPLETED".equals(phase) || "COMPLETED".equals(status)) {
-                finished(e.deviceId(), run, null);
+                finished(e.getDeviceId(), run, null);
             } else if ("ERROR".equals(status)) {
-                finished(e.deviceId(), run, "Máy báo lỗi: " + b.path("error").asString(""));
+                finished(e.getDeviceId(), run, "Máy báo lỗi: " + b.path("error").asString(""));
             } else if (!running && (IDLE_PHASES.contains(phase) || IDLE_PHASES.contains(status))
                     && run.getStartedAt() != null && run.getStartedAt().isBefore(now.minusSeconds(30))) {
                 // Về rảnh mà không thấy COMPLETED: gần giờ xong thì coi như xong, còn sớm là bị dừng giữa chừng.
                 boolean nearEnd = run.getExpectedEndAt() == null || !run.getExpectedEndAt().isAfter(now.plusSeconds(60));
-                finished(e.deviceId(), run, nearEnd ? null : "Máy dừng trước khi xong");
+                finished(e.getDeviceId(), run, nearEnd ? null : "Máy dừng trước khi xong");
             } else if (running && b.has("remainingSeconds")) {
                 run.setExpectedEndAt(now.plusSeconds(b.path("remainingSeconds").asLong(0)));
             }
@@ -385,17 +409,17 @@ public class LaundryMachineService {
     @EventListener
     @Transactional
     public void onEvent(DeviceEvents.Event e) {
-        if (e.machineId() == null) return;
-        String runId = e.body().path("runId").asString("");
-        boolean completed = "STATE_CHANGED".equals(e.type())
-                && ("COMPLETED".equalsIgnoreCase(e.body().path("phase").asString(""))
-                || "COMPLETED".equalsIgnoreCase(e.body().path("status").asString("")));
-        boolean stopped = "CYCLE_STOPPED".equals(e.type());
+        if (e.getMachineId() == null) return;
+        String runId = e.getBody().path("runId").asString("");
+        boolean completed = "STATE_CHANGED".equals(e.getType())
+                && ("COMPLETED".equalsIgnoreCase(e.getBody().path("phase").asString(""))
+                || "COMPLETED".equalsIgnoreCase(e.getBody().path("status").asString("")));
+        boolean stopped = "CYCLE_STOPPED".equals(e.getType());
         if (!completed && !stopped) return;
-        for (LaundryMachineRun r : runs.findByMachineIdAndStatusIn(e.machineId(), EnumSet.of(LaundryMachineRun.Status.RUNNING))) {
+        for (LaundryMachineRun r : runs.findByMachineIdAndStatusIn(e.getMachineId(), EnumSet.of(LaundryMachineRun.Status.RUNNING))) {
             if (!runId.isEmpty() && !runId.equals(r.getId().toString())) continue;
-            finished(e.deviceId(), runs.lock(r.getId()).orElseThrow(), completed ? null
-                    : "Máy bị dừng (" + e.body().path("reason").asString("") + ")");
+            finished(e.getDeviceId(), runs.lock(r.getId()).orElseThrow(), completed ? null
+                    : "Máy bị dừng (" + e.getBody().path("reason").asString("") + ")");
         }
     }
 

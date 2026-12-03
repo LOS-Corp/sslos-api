@@ -76,8 +76,8 @@ public class PaymentService {
         intent.setAmount(amount);
         intent.setExpiresAt(expiresAt);
         Actor.current().ifPresent(a -> {
-            if (a instanceof Actor.User u) intent.setCreatedBy(u.id());
-            if (a instanceof Actor.Kiosk k) intent.setKioskId(k.id());
+            if (a instanceof Actor.User u) intent.setCreatedBy(u.getId());
+            if (a instanceof Actor.Kiosk k) intent.setKioskId(k.getId());
         });
         long fromWallet = 0;
         if (useWallet && order.getCustomerId() != null && wallets.exists(order.getCustomerId())) {
@@ -101,10 +101,10 @@ public class PaymentService {
         Long code = jdbc.queryForObject("select nextval('payos_order_code_seq')", Long.class);
         intent.setPayosOrderCode(code);
         PaymentGateways.Created link = gateways.create(code, intent.getGatewayAmount(), "SSLOS " + order.getCode(), expiresAt);
-        intent.setGateway(link.gateway());
-        intent.setCheckoutUrl(link.checkoutUrl());
-        intent.setQrCode(link.qrCode());
-        intent.setPayosPaymentLinkId(link.paymentLinkId());
+        intent.setGateway(link.getGateway());
+        intent.setCheckoutUrl(link.getCheckoutUrl());
+        intent.setQrCode(link.getQrCode());
+        intent.setPayosPaymentLinkId(link.getPaymentLinkId());
         return intent;
     }
 
@@ -180,10 +180,10 @@ public class PaymentService {
         Long code = jdbc.queryForObject("select nextval('payos_order_code_seq')", Long.class);
         PaymentGateways.Created link = gateways.create(gateway, code, i.getGatewayAmount(), "SSLOS " + orderCode, i.getExpiresAt());
         i.setPayosOrderCode(code);
-        i.setGateway(link.gateway());
-        i.setCheckoutUrl(link.checkoutUrl());
-        i.setQrCode(link.qrCode());
-        i.setPayosPaymentLinkId(link.paymentLinkId());
+        i.setGateway(link.getGateway());
+        i.setCheckoutUrl(link.getCheckoutUrl());
+        i.setQrCode(link.getQrCode());
+        i.setPayosPaymentLinkId(link.getPaymentLinkId());
         AfterCommit.run(() -> gateways.cancel(oldGateway, oldCode, "Khách đổi cổng thanh toán"));
         return i;
     }

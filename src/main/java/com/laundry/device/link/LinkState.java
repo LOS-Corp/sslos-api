@@ -1,6 +1,9 @@
 package com.laundry.device.link;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 /**
  * Nội dung down/link gửi cho bo (lúc HELLO, khi thay đổi, và mỗi 10 s làm keepalive).
@@ -8,7 +11,21 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * Không còn qrUrl: màn hình máy chỉ hướng dẫn "Check-in tại kiosk" (§1).
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record LinkState(State state, String deviceId, String machineCode, String machineType) {
+@Getter
+@EqualsAndHashCode
+@ToString
+public final class LinkState {
+    private final State state;
+    private final String deviceId;
+    private final String machineCode;
+    private final String machineType;
+
+    public LinkState(State state, String deviceId, String machineCode, String machineType) {
+        this.state = state;
+        this.deviceId = deviceId;
+        this.machineCode = machineCode;
+        this.machineType = machineType;
+    }
 
     public enum State { HELLO_REQUIRED, PENDING, VERIFIED, BOUND, REVOKED, DUPLICATE, AUTH_FAILED }
 

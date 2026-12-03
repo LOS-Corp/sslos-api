@@ -1,5 +1,8 @@
 package com.laundry.payment;
 
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -17,8 +20,29 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param cancelUrl     khi khách hủy
  */
 @ConfigurationProperties(prefix = "app.sepay")
-public record SePayProperties(String env, String merchantId, String secretKey, String ipnSecretKey, String publicBaseUrl,
-                              String successUrl, String errorUrl, String cancelUrl) {
+@Getter
+@EqualsAndHashCode
+@ToString
+public final class SePayProperties {
+    private final String env;
+    private final String merchantId;
+    private final String secretKey;
+    private final String ipnSecretKey;
+    private final String publicBaseUrl;
+    private final String successUrl;
+    private final String errorUrl;
+    private final String cancelUrl;
+
+    public SePayProperties(String env, String merchantId, String secretKey, String ipnSecretKey, String publicBaseUrl, String successUrl, String errorUrl, String cancelUrl) {
+        this.env = env;
+        this.merchantId = merchantId;
+        this.secretKey = secretKey;
+        this.ipnSecretKey = ipnSecretKey;
+        this.publicBaseUrl = publicBaseUrl;
+        this.successUrl = successUrl;
+        this.errorUrl = errorUrl;
+        this.cancelUrl = cancelUrl;
+    }
 
     public boolean configured() {
         return notBlank(merchantId) && notBlank(secretKey);

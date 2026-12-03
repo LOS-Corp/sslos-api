@@ -114,8 +114,8 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
         }
         Actor.User user = jwt.parse(header.substring(7).trim())
                 .orElseThrow(() -> new MessageDeliveryException("Token không hợp lệ hoặc đã hết hạn"));
-        if (user.roles().stream().noneMatch(OPERATORS::contains)) throw new MessageDeliveryException("Không có quyền");
+        if (user.getRoles().stream().noneMatch(OPERATORS::contains)) throw new MessageDeliveryException("Không có quyền");
         return new UsernamePasswordAuthenticationToken(user, null,
-                user.roles().stream().map(r -> new org.springframework.security.core.authority.SimpleGrantedAuthority(r.authority())).toList());
+                user.getRoles().stream().map(r -> new org.springframework.security.core.authority.SimpleGrantedAuthority(r.authority())).toList());
     }
 }

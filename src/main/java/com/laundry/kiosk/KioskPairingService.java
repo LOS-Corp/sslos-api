@@ -5,7 +5,10 @@ import com.laundry.common.Reasons;
 import com.laundry.common.Tokens;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -46,11 +49,41 @@ public class KioskPairingService {
     private final AuditService audit;
     private final Clock clock;
 
-    public record Started(UUID pairingId, String code, String pollToken, Instant expiresAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Started {
+        private final UUID pairingId;
+        private final String code;
+        private final String pollToken;
+        private final Instant expiresAt;
+
+        public Started(UUID pairingId, String code, String pollToken, Instant expiresAt) {
+            this.pairingId = pairingId;
+            this.code = code;
+            this.pollToken = pollToken;
+            this.expiresAt = expiresAt;
+        }
     }
 
     /** Trạng thái cho kiosk: PENDING / EXPIRED / APPROVED (kèm khóa, chỉ lần đầu) / CLAIMED. */
-    public record Status(String status, Instant expiresAt, String apiKey, String kioskCode, String kioskName) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Status {
+        private final String status;
+        private final Instant expiresAt;
+        private final String apiKey;
+        private final String kioskCode;
+        private final String kioskName;
+
+        public Status(String status, Instant expiresAt, String apiKey, String kioskCode, String kioskName) {
+            this.status = status;
+            this.expiresAt = expiresAt;
+            this.apiKey = apiKey;
+            this.kioskCode = kioskCode;
+            this.kioskName = kioskName;
+        }
     }
 
     @Transactional

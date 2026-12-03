@@ -10,7 +10,10 @@ import com.laundry.user.User;
 import com.laundry.user.UserDtos.UserView;
 import com.laundry.user.UserRepository;
 import com.laundry.user.UserService;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -48,7 +51,23 @@ public class AuthService {
     /** Một mật khẩu băm sẵn để so khi email không tồn tại: thời gian trả lời như nhau, không lộ email nào có. */
     private static final String DUMMY_HASH = "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5BVNCj5iNXfFvbWBzQuLhAI9hpLBi";
 
-    public record AuthTokens(String accessToken, String refreshToken, long expiresIn, String tokenType, UserView user) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AuthTokens {
+        private final String accessToken;
+        private final String refreshToken;
+        private final long expiresIn;
+        private final String tokenType;
+        private final UserView user;
+
+        public AuthTokens(String accessToken, String refreshToken, long expiresIn, String tokenType, UserView user) {
+            this.accessToken = accessToken;
+            this.refreshToken = refreshToken;
+            this.expiresIn = expiresIn;
+            this.tokenType = tokenType;
+            this.user = user;
+        }
     }
 
     @Transactional
@@ -95,7 +114,7 @@ public class AuthService {
         if (!user.isActive()) throw new BusinessException(ErrorCode.ACCOUNT_LOCKED);
         AuthTokens next = issue(user, token.getFamilyId(), userAgent, ip);
         token.setRevokedAt(now);
-        refreshTokens.findByTokenHash(Tokens.sha256Hex(next.refreshToken())).ifPresent(n -> token.setReplacedBy(n.getId()));
+        refreshTokens.findByTokenHash(Tokens.sha256Hex(next.getRefreshToken())).ifPresent(n -> token.setReplacedBy(n.getId()));
         return next;
     }
 

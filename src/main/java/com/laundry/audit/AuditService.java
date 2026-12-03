@@ -34,10 +34,10 @@ public class AuditService {
         Actor actor = Actor.current().orElse(null);
         if (actor instanceof Actor.User u) {
             log.setActorType("USER");
-            log.setActorUserId(u.id());
+            log.setActorUserId(u.getId());
         } else if (actor instanceof Actor.Kiosk k) {
             log.setActorType("KIOSK");
-            log.setActorRef(k.id().toString());
+            log.setActorRef(k.getId().toString());
         } else {
             log.setActorType("SYSTEM");
         }

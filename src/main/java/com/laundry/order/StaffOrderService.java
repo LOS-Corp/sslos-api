@@ -9,7 +9,10 @@ import com.laundry.device.DeviceCommandService;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.refund.Refund;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -74,8 +77,8 @@ public class StaffOrderService {
                 .filter(Machine::sellable).filter(m -> !m.getId().equals(leg.getMachineId()))
                 .filter(m -> commands.isOnline(m.getId())).toList();
         return candidates.stream().filter(m -> {
-            Instant end = now.plus(Duration.ofMinutes(p.startWindowMinutes() + m.getCycleMinutes() + p.unloadMinutes()
-                    + p.cleanupMinutes()));
+            Instant end = now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + p.getUnloadMinutes()
+                    + p.getCleanupMinutes()));
             return support.snapshot(java.util.List.of(m.getId()), now, end).free(m.getId(), now, end, o.getId());
         }).map(m -> new SwitchOption(m.getId(), m.getCode(), m.getDisplayName(), m.getCapacityKg(), m.getCycleMinutes(),
                 m.getPriceVnd(), 0)).toList();
@@ -95,8 +98,8 @@ public class StaffOrderService {
                 .filter(Machine::sellable).orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH));
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
-        Instant end = now.plus(Duration.ofMinutes(p.startWindowMinutes() + m.getCycleMinutes() + p.unloadMinutes()
-                + p.cleanupMinutes()));
+        Instant end = now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + p.getUnloadMinutes()
+                + p.getCleanupMinutes()));
         if (!support.snapshot(java.util.List.of(machineId), now, end).free(machineId, now, end, o.getId())) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE);
         }
@@ -106,12 +109,12 @@ public class StaffOrderService {
         leg.setCycleMinutes(m.getCycleMinutes());
         leg.setStartedAt(null);
         leg.setFinishedAt(null);
-        leg.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.startWindowMinutes())));
+        leg.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.getStartWindowMinutes())));
         legs.flush();
         ActivationService.Result r = booking.activateCurrentLeg(o, DeviceCommand.Source.STAFF, null, reason);
         audit.user("ORDER_LEG_RERUN", "order", orderId.toString(), reason, null,
-                Map.of("legNo", legNo, "machine", m.getCode(), "activated", r.ok()));
-        if (!r.ok()) throw new BusinessException(ErrorCode.DEVICE_NOT_CONNECTED, r.problem());
+                Map.of("legNo", legNo, "machine", m.getCode(), "activated", r.isOk()));
+        if (!r.isOk()) throw new BusinessException(ErrorCode.DEVICE_NOT_CONNECTED, r.getProblem());
         return o;
     }
 
@@ -131,8 +134,27 @@ public class StaffOrderService {
     }
 
     /** Máy đổi được cho một lượt chưa chạy: cùng loại, đang bán, có kết nối, rảnh suốt khoảng giữ máy của lượt. */
-    public record SwitchOption(UUID machineId, String code, String displayName, java.math.BigDecimal capacityKg,
-                               int cycleMinutes, long priceVnd, long refundIfSwitched) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class SwitchOption {
+        private final UUID machineId;
+        private final String code;
+        private final String displayName;
+        private final java.math.BigDecimal capacityKg;
+        private final int cycleMinutes;
+        private final long priceVnd;
+        private final long refundIfSwitched;
+
+        public SwitchOption(UUID machineId, String code, String displayName, java.math.BigDecimal capacityKg, int cycleMinutes, long priceVnd, long refundIfSwitched) {
+            this.machineId = machineId;
+            this.code = code;
+            this.displayName = displayName;
+            this.capacityKg = capacityKg;
+            this.cycleMinutes = cycleMinutes;
+            this.priceVnd = priceVnd;
+            this.refundIfSwitched = refundIfSwitched;
+        }
     }
 
     @Transactional(readOnly = true)

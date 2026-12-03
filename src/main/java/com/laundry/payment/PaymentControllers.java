@@ -4,7 +4,10 @@ import com.laundry.common.error.BusinessException;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -82,7 +85,17 @@ public final class PaymentControllers {
     public static class PaymentMethodsController {
         private final PaymentGateways gateways;
 
-        public record PaymentMethods(PaymentIntent.Gateway defaultGateway, java.util.List<PaymentIntent.Gateway> gateways) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class PaymentMethods {
+            private final PaymentIntent.Gateway defaultGateway;
+            private final java.util.List<PaymentIntent.Gateway> gateways;
+
+            public PaymentMethods(PaymentIntent.Gateway defaultGateway, java.util.List<PaymentIntent.Gateway> gateways) {
+                this.defaultGateway = defaultGateway;
+                this.gateways = gateways;
+            }
         }
 
         @GetMapping("/api/public/payment-methods")
@@ -104,7 +117,15 @@ public final class PaymentControllers {
         private final PaymentService payments;
         private final PaymentGateways gateway;
 
-        public record SimulateBody(Long amount) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class SimulateBody {
+            private final Long amount;
+
+            public SimulateBody(Long amount) {
+                this.amount = amount;
+            }
         }
 
         @PostMapping("/api/dev/payments/{intentId}/simulate")
@@ -113,7 +134,7 @@ public final class PaymentControllers {
             PaymentIntent i = payments.intent(intentId);
             if (!gateway.simulated(i.getGateway())) throw BusinessException.notFound("chức năng giả lập thanh toán");
             if (i.getPayosOrderCode() == null) return Map.of("result", "NO_GATEWAY_PART");
-            long amount = body != null && body.amount() != null ? body.amount() : i.getGatewayAmount();
+            long amount = body != null && body.getAmount() != null ? body.getAmount() : i.getGatewayAmount();
             return payments.onGatewayPaid(PaymentGateways.methodOf(i), i.getPayosOrderCode(), amount, "SIM" + UUID.randomUUID().toString()
                             .substring(0, 12), "970436", "0123456789", "NGUYEN VAN A", null)
                     .<Map<String, Object>>map(p -> Map.of("result", p.getStatus().name(), "receiptNo", p.getReceiptNo()))

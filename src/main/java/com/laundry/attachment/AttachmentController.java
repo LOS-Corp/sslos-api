@@ -2,7 +2,10 @@ package com.laundry.attachment;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -29,8 +32,32 @@ public class AttachmentController {
     private final AttachmentService service;
 
     /** {@code url}: đọc trực tiếp ngắn hạn (R2 presigned), {@code null} thì đọc qua API tải xuống. */
-    public record AttachmentView(UUID id, String ownerType, UUID ownerId, String purpose, String note, String contentType,
-                                 long sizeBytes, Instant createdAt, String url) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AttachmentView {
+        private final UUID id;
+        private final String ownerType;
+        private final UUID ownerId;
+        private final String purpose;
+        private final String note;
+        private final String contentType;
+        private final long sizeBytes;
+        private final Instant createdAt;
+        private final String url;
+
+        public AttachmentView(UUID id, String ownerType, UUID ownerId, String purpose, String note, String contentType, long sizeBytes, Instant createdAt, String url) {
+            this.id = id;
+            this.ownerType = ownerType;
+            this.ownerId = ownerId;
+            this.purpose = purpose;
+            this.note = note;
+            this.contentType = contentType;
+            this.sizeBytes = sizeBytes;
+            this.createdAt = createdAt;
+            this.url = url;
+        }
+
         public static AttachmentView of(Attachment a, String url) {
             return new AttachmentView(a.getId(), a.getOwnerType(), a.getOwnerId(), a.getPurpose(), a.getNote(),
                     a.getContentType(), a.getSizeBytes(), a.getCreatedAt(), url);

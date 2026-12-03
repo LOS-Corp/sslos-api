@@ -112,11 +112,11 @@ public class RefundService {
         if (amount > cap) throw new BusinessException(ErrorCode.REFUND_EXCEEDS_PAID);
         Actor.User staff = Actor.user();
         Refund r = base(order, amount, Refund.Kind.EXCEPTION, Refund.Reason.EXCEPTION, reason);
-        r.setRequestedBy(staff.id());
+        r.setRequestedBy(staff.getId());
         long limit = store.settings().getStaffRefundLimitVnd();
         boolean selfApprove = amount <= limit || staff.has(Role.OWNER);
         if (selfApprove) {
-            approveInternal(order, r, staff.id(), amount > refundable);
+            approveInternal(order, r, staff.getId(), amount > refundable);
         } else {
             r.setStatus(Refund.Status.PENDING_APPROVAL);
             refunds.save(r);

@@ -5,7 +5,10 @@ import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -38,14 +41,56 @@ public class TrackController {
     private final MachineRunService runs;
     private final FoundItemService foundItems;
 
-    public record TrackLeg(int legNo, Machine.Type machineType, String machineCode, OrderLeg.Status status,
-                           int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt,
-                           Instant finishedAt, Instant unloadDeadlineAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class TrackLeg {
+        private final int legNo;
+        private final Machine.Type machineType;
+        private final String machineCode;
+        private final OrderLeg.Status status;
+        private final int cycleMinutes;
+        private final Instant activationExpiresAt;
+        private final Instant startedAt;
+        private final Instant expectedEndAt;
+        private final Instant finishedAt;
+        private final Instant unloadDeadlineAt;
+
+        public TrackLeg(int legNo, Machine.Type machineType, String machineCode, OrderLeg.Status status, int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, Instant unloadDeadlineAt) {
+            this.legNo = legNo;
+            this.machineType = machineType;
+            this.machineCode = machineCode;
+            this.status = status;
+            this.cycleMinutes = cycleMinutes;
+            this.activationExpiresAt = activationExpiresAt;
+            this.startedAt = startedAt;
+            this.expectedEndAt = expectedEndAt;
+            this.finishedAt = finishedAt;
+            this.unloadDeadlineAt = unloadDeadlineAt;
+        }
     }
 
-    public record TrackView(String code, Order.Service service, Order.Status status, Instant scheduledStartAt,
-                            Instant checkinDeadlineAt, List<TrackLeg> legs,
-                            List<FoundItemService.CustomerView> foundItems) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class TrackView {
+        private final String code;
+        private final Order.Service service;
+        private final Order.Status status;
+        private final Instant scheduledStartAt;
+        private final Instant checkinDeadlineAt;
+        private final List<TrackLeg> legs;
+        private final List<FoundItemService.CustomerView> foundItems;
+
+        public TrackView(String code, Order.Service service, Order.Status status, Instant scheduledStartAt, Instant checkinDeadlineAt, List<TrackLeg> legs, List<FoundItemService.CustomerView> foundItems) {
+            this.code = code;
+            this.service = service;
+            this.status = status;
+            this.scheduledStartAt = scheduledStartAt;
+            this.checkinDeadlineAt = checkinDeadlineAt;
+            this.legs = legs;
+            this.foundItems = foundItems;
+        }
     }
 
     @GetMapping("/api/public/track/{id}/{token}")
@@ -71,7 +116,7 @@ public class TrackController {
         List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
         Map<UUID, String> codes = machines.findAllById(ls.stream().map(OrderLeg::getMachineId).toList()).stream()
                 .collect(Collectors.toMap(Machine::getId, Machine::getCode));
-        int unloadMinutes = support.policy(o).unloadMinutes();
+        int unloadMinutes = support.policy(o).getUnloadMinutes();
         return new TrackView(o.getCode(), o.getService(), o.getStatus(), o.getScheduledStartAt(),
                 o.getCheckinDeadlineAt(), ls.stream().map(l -> new TrackLeg(l.getLegNo(), l.getMachineType(),
                 codes.get(l.getMachineId()), l.getStatus(), l.getCycleMinutes() + l.getExtraMinutes(),

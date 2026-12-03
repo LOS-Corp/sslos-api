@@ -1,6 +1,9 @@
 package com.laundry.machine;
 
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -24,8 +27,23 @@ public class MachineStatusResolver {
 
     public enum DisplayStatus { READY, RESERVED, AWAITING_START, RUNNING, AWAITING_UNLOAD, NEEDS_CHECK, ERROR, MAINTENANCE, OFFLINE, RETIRED }
 
-    public record Live(DisplayStatus status, boolean online, String deviceId, Integer remainingSeconds,
-                       Instant busyUntil) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Live {
+        private final DisplayStatus status;
+        private final boolean online;
+        private final String deviceId;
+        private final Integer remainingSeconds;
+        private final Instant busyUntil;
+
+        public Live(DisplayStatus status, boolean online, String deviceId, Integer remainingSeconds, Instant busyUntil) {
+            this.status = status;
+            this.online = online;
+            this.deviceId = deviceId;
+            this.remainingSeconds = remainingSeconds;
+            this.busyUntil = busyUntil;
+        }
     }
 
     private final NamedParameterJdbcTemplate jdbc;

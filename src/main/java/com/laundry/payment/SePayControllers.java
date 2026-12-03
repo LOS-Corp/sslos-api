@@ -87,8 +87,8 @@ public final class SePayControllers {
         @Operation(summary = "SePay báo đơn đã thanh toán (IPN)")
         public ResponseEntity<Map<String, Object>> ipn(@RequestHeader(value = "X-Secret-Key", required = false) String key,
                                                        @RequestBody JsonNode body) {
-            boolean valid = SePayProperties.notBlank(props.ipnSecretKey()) && key != null
-                    && Tokens.constantTimeEquals(props.ipnSecretKey().trim(), key.trim());
+            boolean valid = SePayProperties.notBlank(props.getIpnSecretKey()) && key != null
+                    && Tokens.constantTimeEquals(props.getIpnSecretKey().trim(), key.trim());
             JsonNode order = body.path("order");
             String invoice = order.path("order_invoice_number").asString("");
             String type = body.path("notification_type").asString("");
@@ -156,9 +156,9 @@ public final class SePayControllers {
             for (Map<String, Object> row : pending) {
                 long code = ((Number) row.get("payos_order_code")).longValue();
                 long expected = ((Number) row.get("gateway_amount")).longValue();
-                sepay.status(code).filter(SePayGateway.OrderStatus::paid).ifPresent(s -> {
+                sepay.status(code).filter(SePayGateway.OrderStatus::isPaid).ifPresent(s -> {
                     try {
-                        payments.onGatewayPaid(Payment.Method.SEPAY, code, s.amount() > 0 ? s.amount() : expected,
+                        payments.onGatewayPaid(Payment.Method.SEPAY, code, s.getAmount() > 0 ? s.getAmount() : expected,
                                 SePayGateway.invoice(code), null, null, null, null);
                         log.info("SePay sync: {} paid", SePayGateway.invoice(code));
                     } catch (RuntimeException e) {

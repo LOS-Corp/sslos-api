@@ -11,7 +11,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -40,25 +43,103 @@ public class StaffOrderController {
     private final StoreService store;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
-    public record ReasonBody(@NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ReasonBody {
+        @NotBlank
+        private final String reason;
+
+        public ReasonBody(String reason) {
+            this.reason = reason;
+        }
     }
 
-    public record CancelBody(boolean storeFault, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CancelBody {
+        private final boolean storeFault;
+        @NotBlank
+        private final String reason;
+
+        public CancelBody(boolean storeFault, String reason) {
+            this.storeFault = storeFault;
+            this.reason = reason;
+        }
     }
 
-    public record StopBody(boolean storeFault, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class StopBody {
+        private final boolean storeFault;
+        @NotBlank
+        private final String reason;
+
+        public StopBody(boolean storeFault, String reason) {
+            this.storeFault = storeFault;
+            this.reason = reason;
+        }
     }
 
-    public record MachineBody(@NotNull UUID machineId, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class MachineBody {
+        @NotNull
+        private final UUID machineId;
+        @NotBlank
+        private final String reason;
+
+        public MachineBody(UUID machineId, String reason) {
+            this.machineId = machineId;
+            this.reason = reason;
+        }
     }
 
-    public record ExceptionRefundBody(@NotNull UUID orderId, @Min(1000) long amount, @NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ExceptionRefundBody {
+        @NotNull
+        private final UUID orderId;
+        @Min(1000)
+        private final long amount;
+        @NotBlank
+        private final String reason;
+
+        public ExceptionRefundBody(UUID orderId, long amount, String reason) {
+            this.orderId = orderId;
+            this.amount = amount;
+            this.reason = reason;
+        }
     }
 
-    public record CompleteRefundBody(String transferReference, UUID proofAttachmentId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CompleteRefundBody {
+        private final String transferReference;
+        private final UUID proofAttachmentId;
+
+        public CompleteRefundBody(String transferReference, UUID proofAttachmentId) {
+            this.transferReference = transferReference;
+            this.proofAttachmentId = proofAttachmentId;
+        }
     }
 
-    public record DetailView(OrderViews.OrderView order, List<OrderEventLog.EventView> history) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DetailView {
+        private final OrderViews.OrderView order;
+        private final List<OrderEventLog.EventView> history;
+
+        public DetailView(OrderViews.OrderView order, List<OrderEventLog.EventView> history) {
+            this.order = order;
+            this.history = history;
+        }
     }
 
     @GetMapping("/api/staff/orders")
@@ -109,21 +190,21 @@ public class StaffOrderController {
     @PostMapping("/api/staff/orders/{id}/activate")
     @Operation(summary = "Kích hoạt máy thủ công khi kiosk lỗi (§12), bắt buộc lý do")
     public KioskController.ScanView activate(@PathVariable UUID id, @Valid @RequestBody ReasonBody body) {
-        CheckInService.Result r = checkIn.staffActivate(id, body.reason());
-        return new KioskController.ScanView(r.outcome(), r.message(), r.machineCode(), r.until(),
-                views.view(r.order(), false), OrderViews.IntentView.of(r.payment()), r.alternatives());
+        CheckInService.Result r = checkIn.staffActivate(id, body.getReason());
+        return new KioskController.ScanView(r.getOutcome(), r.getMessage(), r.getMachineCode(), r.getUntil(),
+                views.view(r.getOrder(), false), OrderViews.IntentView.of(r.getPayment()), r.getAlternatives());
     }
 
     @PostMapping("/api/staff/orders/{id}/cancel")
     @Operation(summary = "Hủy đơn; storeFault = lỗi cửa hàng: hoàn 100%, không tính vi phạm")
     public OrderViews.OrderView cancel(@PathVariable UUID id, @Valid @RequestBody CancelBody body) {
-        return views.view(booking.cancelByStaff(id, body.storeFault(), body.reason()), false);
+        return views.view(booking.cancelByStaff(id, body.isStoreFault(), body.getReason()), false);
     }
 
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/stop")
     @Operation(summary = "Dừng máy của khách; storeFault: lượt bị gián đoạn, cho chạy lại hoặc hoàn 100%")
     public OrderViews.OrderView stop(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody StopBody body) {
-        return views.view(staff.stop(id, legNo, body.storeFault(), body.reason()), false);
+        return views.view(staff.stop(id, legNo, body.isStoreFault(), body.getReason()), false);
     }
 
     @GetMapping("/api/staff/orders/{id}/legs/{legNo}/rerun-options")
@@ -135,13 +216,13 @@ public class StaffOrderController {
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/rerun")
     @Operation(summary = "Máy hỏng giữa chừng: chạy lại miễn phí trên máy khác cùng loại")
     public OrderViews.OrderView rerun(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody MachineBody body) {
-        return views.view(staff.rerun(id, legNo, body.machineId(), body.reason()), false);
+        return views.view(staff.rerun(id, legNo, body.getMachineId(), body.getReason()), false);
     }
 
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/refund")
     @Operation(summary = "Hoàn 100% giá lượt bị gián đoạn do sự cố cửa hàng")
     public OrderViews.OrderView refundLeg(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody ReasonBody body) {
-        return views.view(staff.refundLeg(id, legNo, body.reason()), false);
+        return views.view(staff.refundLeg(id, legNo, body.getReason()), false);
     }
 
     @GetMapping("/api/staff/orders/{id}/legs/{legNo}/switch-options")
@@ -154,7 +235,7 @@ public class StaffOrderController {
     @Operation(summary = "Đổi lượt chưa chạy sang máy khác; máy rẻ hơn thì hoàn phần chênh vào ví, đắt hơn không thu thêm")
     public OrderViews.OrderView switchMachine(@PathVariable UUID id, @PathVariable int legNo,
                                               @Valid @RequestBody MachineBody body) {
-        return views.view(staff.switchMachine(id, legNo, body.machineId(), body.reason()), false);
+        return views.view(staff.switchMachine(id, legNo, body.getMachineId(), body.getReason()), false);
     }
 
     // ---- Hoàn tiền ----
@@ -162,7 +243,7 @@ public class StaffOrderController {
     @PostMapping("/api/staff/refunds")
     @Operation(summary = "Hoàn ngoại lệ (khiếu nại...): đến hạn mức nhân viên tự duyệt, trên hạn mức chờ chủ cửa hàng")
     public OrderViews.RefundView exception(@Valid @RequestBody ExceptionRefundBody body) {
-        return OrderViews.RefundView.of(refunds.exception(body.orderId(), body.amount(), body.reason()));
+        return OrderViews.RefundView.of(refunds.exception(body.getOrderId(), body.getAmount(), body.getReason()));
     }
 
     @GetMapping("/api/staff/refunds")
@@ -176,7 +257,7 @@ public class StaffOrderController {
     @PostMapping("/api/staff/refunds/{id}/complete")
     @Operation(summary = "Đã chuyển khoản / trả tại quầy cho khách vãng lai")
     public OrderViews.RefundView complete(@PathVariable UUID id, @RequestBody CompleteRefundBody body) {
-        return OrderViews.RefundView.of(refunds.complete(id, body.transferReference(), body.proofAttachmentId()));
+        return OrderViews.RefundView.of(refunds.complete(id, body.getTransferReference(), body.getProofAttachmentId()));
     }
 
     @PostMapping("/api/owner/refunds/{id}/approve")
@@ -186,7 +267,7 @@ public class StaffOrderController {
 
     @PostMapping("/api/owner/refunds/{id}/reject")
     public OrderViews.RefundView reject(@PathVariable UUID id, @Valid @RequestBody ReasonBody body) {
-        return OrderViews.RefundView.of(refunds.reject(id, body.reason()));
+        return OrderViews.RefundView.of(refunds.reject(id, body.getReason()));
     }
 
     @GetMapping("/api/owner/refunds")

@@ -6,6 +6,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 /**
  * Tính tiền giặt hộ (§4.2), thuần, không cần DB.
@@ -26,13 +29,55 @@ public final class LaundryPricing {
     public enum LineType { WEIGHT, SPECIAL_ITEM, IRONING, EXPRESS_SURCHARGE, REJECTED_ITEM }
 
     /** Một dòng tính tiền theo món (từ bảng giá). */
-    public record ItemInput(LineType type, String description, BigDecimal quantity, long unitPrice) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ItemInput {
+        private final LineType type;
+        private final String description;
+        private final BigDecimal quantity;
+        private final long unitPrice;
+
+        public ItemInput(LineType type, String description, BigDecimal quantity, long unitPrice) {
+            this.type = type;
+            this.description = description;
+            this.quantity = quantity;
+            this.unitPrice = unitPrice;
+        }
     }
 
-    public record Line(LineType type, String description, BigDecimal quantity, long unitPrice, long amount) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Line {
+        private final LineType type;
+        private final String description;
+        private final BigDecimal quantity;
+        private final long unitPrice;
+        private final long amount;
+
+        public Line(LineType type, String description, BigDecimal quantity, long unitPrice, long amount) {
+            this.type = type;
+            this.description = description;
+            this.quantity = quantity;
+            this.unitPrice = unitPrice;
+            this.amount = amount;
+        }
     }
 
-    public record Quote(BigDecimal billableWeightKg, List<Line> lines, long amount) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Quote {
+        private final BigDecimal billableWeightKg;
+        private final List<Line> lines;
+        private final long amount;
+
+        public Quote(BigDecimal billableWeightKg, List<Line> lines, long amount) {
+            this.billableWeightKg = billableWeightKg;
+            this.lines = lines;
+            this.amount = amount;
+        }
     }
 
     /** Khối lượng tính tiền: làm tròn lên theo {@code step}, không dưới {@code minimum}. */
@@ -72,10 +117,10 @@ public final class LaundryPricing {
                 billable, pricePerKg, weight));
         long subtotal = weight;
         for (ItemInput i : items) {
-            if (i.quantity() == null || i.quantity().signum() <= 0) throw new IllegalArgumentException("Số lượng phải lớn hơn 0");
-            long amount = i.type() == LineType.REJECTED_ITEM ? 0
-                    : i.quantity().multiply(BigDecimal.valueOf(i.unitPrice())).setScale(0, RoundingMode.CEILING).longValueExact();
-            lines.add(new Line(i.type(), i.description(), i.quantity(), i.type() == LineType.REJECTED_ITEM ? 0 : i.unitPrice(),
+            if (i.getQuantity() == null || i.getQuantity().signum() <= 0) throw new IllegalArgumentException("Số lượng phải lớn hơn 0");
+            long amount = i.getType() == LineType.REJECTED_ITEM ? 0
+                    : i.getQuantity().multiply(BigDecimal.valueOf(i.getUnitPrice())).setScale(0, RoundingMode.CEILING).longValueExact();
+            lines.add(new Line(i.getType(), i.getDescription(), i.getQuantity(), i.getType() == LineType.REJECTED_ITEM ? 0 : i.getUnitPrice(),
                     amount));
             subtotal += amount;
         }

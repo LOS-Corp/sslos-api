@@ -5,6 +5,9 @@ import com.laundry.refund.Refund;
 
 import java.time.Duration;
 import java.time.Instant;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 /**
  * Hủy / không đến (§11), hàm thuần.
@@ -22,7 +25,21 @@ public final class CancellationRules {
     private CancellationRules() {
     }
 
-    public record Outcome(Order.CancellationKind kind, long refund, long forfeit, Refund.Reason reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Outcome {
+        private final Order.CancellationKind kind;
+        private final long refund;
+        private final long forfeit;
+        private final Refund.Reason reason;
+
+        public Outcome(Order.CancellationKind kind, long refund, long forfeit, Refund.Reason reason) {
+            this.kind = kind;
+            this.refund = refund;
+            this.forfeit = forfeit;
+            this.reason = reason;
+        }
     }
 
     /** Khách (hoặc kiosk) chủ động hủy một đơn chưa có chặng nào chạy. */
@@ -49,8 +66,8 @@ public final class CancellationRules {
 
     public static boolean isFree(Order o, OrderPolicy p, Instant now) {
         Instant t = o.getScheduledStartAt();
-        boolean early = now.isBefore(t.minus(Duration.ofMinutes(p.freeCancelBeforeMinutes())));
-        boolean justBooked = !now.isAfter(o.getCreatedAt().plus(Duration.ofMinutes(p.freeCancelAfterBookingMinutes())))
+        boolean early = now.isBefore(t.minus(Duration.ofMinutes(p.getFreeCancelBeforeMinutes())));
+        boolean justBooked = !now.isAfter(o.getCreatedAt().plus(Duration.ofMinutes(p.getFreeCancelAfterBookingMinutes())))
                 && now.isBefore(t);
         return early || justBooked;
     }
@@ -58,12 +75,12 @@ public final class CancellationRules {
     /** Đổi giờ miễn phí 1 lần, trước T − 60'. */
     public static boolean canReschedule(Order o, OrderPolicy p, Instant now) {
         return o.getChannel() == Order.Channel.APP && o.getStatus() == Order.Status.CONFIRMED && o.getRescheduleCount() == 0
-                && now.isBefore(o.getScheduledStartAt().minus(Duration.ofMinutes(p.freeCancelBeforeMinutes())));
+                && now.isBefore(o.getScheduledStartAt().minus(Duration.ofMinutes(p.getFreeCancelBeforeMinutes())));
     }
 
     /** Tiền giữ chỗ = % giá đơn (làm tròn lên 1.000 đ), không quá số đã trả. */
     static long forfeit(Order o, OrderPolicy p, long paid) {
-        long f = Money.percentRoundedUp(o.getTotalAmount(), p.forfeitPercent(), p.depositRoundingVnd());
+        long f = Money.percentRoundedUp(o.getTotalAmount(), p.getForfeitPercent(), p.getDepositRoundingVnd());
         return Math.max(0, Math.min(f, paid));
     }
 }

@@ -6,7 +6,10 @@ import com.laundry.common.Tokens;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.security.Actor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -80,7 +83,26 @@ public class KioskAuthService {
     }
 
     /** {@code paired}: kiosk đang có khóa (đã ghép); chưa ghép hoặc đã thu hồi thì false. */
-    public record KioskView(UUID id, String code, String name, String status, Instant lastSeenAt, boolean paired) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class KioskView {
+        private final UUID id;
+        private final String code;
+        private final String name;
+        private final String status;
+        private final Instant lastSeenAt;
+        private final boolean paired;
+
+        public KioskView(UUID id, String code, String name, String status, Instant lastSeenAt, boolean paired) {
+            this.id = id;
+            this.code = code;
+            this.name = name;
+            this.status = status;
+            this.lastSeenAt = lastSeenAt;
+            this.paired = paired;
+        }
+
         static KioskView of(Kiosk k) {
             return new KioskView(k.getId(), k.getCode(), k.getName(), k.getStatus(), k.getLastSeenAt(), k.getApiKeyHash() != null);
         }

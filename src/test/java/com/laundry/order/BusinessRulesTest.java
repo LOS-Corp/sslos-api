@@ -46,23 +46,23 @@ class BusinessRulesTest {
         @Test
         void firstLegHoldsGraceStartRunUnloadCleanup() {
             Timeline.Window w = Timeline.firstLeg(T, 35, P);
-            assertThat(w.start()).isEqualTo(T);
-            assertThat(Duration.between(T, w.unloadEnd()).toMinutes()).isEqualTo(10 + 3 + 35 + 10);
-            assertThat(Duration.between(T, w.end()).toMinutes()).isEqualTo(10 + 3 + 35 + 10 + 5);
+            assertThat(w.getStart()).isEqualTo(T);
+            assertThat(Duration.between(T, w.getUnloadEnd()).toMinutes()).isEqualTo(10 + 3 + 35 + 10);
+            assertThat(Duration.between(T, w.getEnd()).toMinutes()).isEqualTo(10 + 3 + 35 + 10 + 5);
         }
 
         @Test
         void comboDryerStartsWhenWasherEndsAtTheLatest() {
             Timeline.Window d = Timeline.dryerAfterWash(T, 35, 40, P);
-            assertThat(Duration.between(T, d.start()).toMinutes()).isEqualTo(48);
-            assertThat(Duration.between(d.start(), d.end()).toMinutes()).isEqualTo(10 + 40 + 10 + 5);
+            assertThat(Duration.between(T, d.getStart()).toMinutes()).isEqualTo(48);
+            assertThat(Duration.between(d.getStart(), d.getEnd()).toMinutes()).isEqualTo(10 + 40 + 10 + 5);
         }
 
         @Test
         void startedMachineGivesBackUnusedGrace() {
             Instant started = T.plusSeconds(60);
             assertThat(Timeline.endAfterStart(started, 35, 0, P)).isEqualTo(started.plusSeconds(60L * (35 + 10 + 5)));
-            assertThat(Timeline.endAfterStart(started, 35, 0, P)).isBefore(Timeline.firstLeg(T, 35, P).end());
+            assertThat(Timeline.endAfterStart(started, 35, 0, P)).isBefore(Timeline.firstLeg(T, 35, P).getEnd());
         }
     }
 
@@ -84,18 +84,18 @@ class BusinessRulesTest {
         void freeBeforeTMinus60() {
             Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 55_000);
             CancellationRules.Outcome r = CancellationRules.cancel(o, P, T.minus(Duration.ofMinutes(61)));
-            assertThat(r.kind()).isEqualTo(Order.CancellationKind.FREE);
-            assertThat(r.refund()).isEqualTo(55_000);
-            assertThat(r.forfeit()).isZero();
+            assertThat(r.getKind()).isEqualTo(Order.CancellationKind.FREE);
+            assertThat(r.getRefund()).isEqualTo(55_000);
+            assertThat(r.getForfeit()).isZero();
         }
 
         @Test
         void freeWithinTenMinutesOfBookingEvenCloseToT() {
             Instant booked = T.minus(Duration.ofMinutes(20));
             Order o = order(Order.Channel.APP, booked, 11_000);
-            assertThat(CancellationRules.cancel(o, P, booked.plus(Duration.ofMinutes(9))).kind())
+            assertThat(CancellationRules.cancel(o, P, booked.plus(Duration.ofMinutes(9))).getKind())
                     .isEqualTo(Order.CancellationKind.FREE);
-            assertThat(CancellationRules.cancel(o, P, booked.plus(Duration.ofMinutes(11))).kind())
+            assertThat(CancellationRules.cancel(o, P, booked.plus(Duration.ofMinutes(11))).getKind())
                     .isEqualTo(Order.CancellationKind.LATE);
         }
 
@@ -103,18 +103,18 @@ class BusinessRulesTest {
         void lateCancelKeepsDepositAndRefundsTheRest() {
             Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 55_000);
             CancellationRules.Outcome r = CancellationRules.cancel(o, P, T.minus(Duration.ofMinutes(30)));
-            assertThat(r.kind()).isEqualTo(Order.CancellationKind.LATE);
-            assertThat(r.forfeit()).isEqualTo(11_000);
-            assertThat(r.refund()).isEqualTo(44_000);
-            assertThat(r.reason()).isEqualTo(Refund.Reason.LATE_CANCEL_EXCESS);
+            assertThat(r.getKind()).isEqualTo(Order.CancellationKind.LATE);
+            assertThat(r.getForfeit()).isEqualTo(11_000);
+            assertThat(r.getRefund()).isEqualTo(44_000);
+            assertThat(r.getReason()).isEqualTo(Refund.Reason.LATE_CANCEL_EXCESS);
         }
 
         @Test
         void noShowWithOnlyDepositPaidLosesDepositOnly() {
             Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 11_000);
             CancellationRules.Outcome r = CancellationRules.noShow(o, P);
-            assertThat(r.forfeit()).isEqualTo(11_000);
-            assertThat(r.refund()).isZero();
+            assertThat(r.getForfeit()).isEqualTo(11_000);
+            assertThat(r.getRefund()).isZero();
         }
 
         @Test
@@ -122,17 +122,17 @@ class BusinessRulesTest {
             OrderPolicy penalty = new OrderPolicy(15, 10, 3, 10, 5, 10, 10, 100, 20, 1000, 60, 10, 60);
             Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 55_000);
             CancellationRules.Outcome r = CancellationRules.noShow(o, penalty);
-            assertThat(r.forfeit()).isEqualTo(11_000);
-            assertThat(r.refund()).isEqualTo(44_000);
+            assertThat(r.getForfeit()).isEqualTo(11_000);
+            assertThat(r.getRefund()).isEqualTo(44_000);
         }
 
         @Test
         void kioskCancelBeforeStartRefundsAllAndAbandonRefundsEighty() {
             Order o = order(Order.Channel.KIOSK, T.minusSeconds(60), 55_000);
-            assertThat(CancellationRules.cancel(o, P, T.plusSeconds(60)).refund()).isEqualTo(55_000);
+            assertThat(CancellationRules.cancel(o, P, T.plusSeconds(60)).getRefund()).isEqualTo(55_000);
             CancellationRules.Outcome abandon = CancellationRules.noShow(o, P);
-            assertThat(abandon.refund()).isEqualTo(44_000);
-            assertThat(abandon.reason()).isEqualTo(Refund.Reason.ABANDONED_80);
+            assertThat(abandon.getRefund()).isEqualTo(44_000);
+            assertThat(abandon.getReason()).isEqualTo(Refund.Reason.ABANDONED_80);
         }
 
         @Test

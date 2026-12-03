@@ -6,7 +6,10 @@ import com.laundry.device.link.MqttProperties;
 import com.laundry.device.link.MqttTransport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -47,10 +50,38 @@ public class SystemController {
     /** UP: bình thường; DEGRADED: chạy được nhưng có phần đáng lo; DOWN: không dùng được. */
     public enum Level { UP, DEGRADED, DOWN }
 
-    public record Component(String key, String name, Level level, String message, Map<String, Object> details) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Component {
+        private final String key;
+        private final String name;
+        private final Level level;
+        private final String message;
+        private final Map<String, Object> details;
+
+        public Component(String key, String name, Level level, String message, Map<String, Object> details) {
+            this.key = key;
+            this.name = name;
+            this.level = level;
+            this.message = message;
+            this.details = details;
+        }
     }
 
-    public record Health(Level overall, Instant checkedAt, List<Component> components) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Health {
+        private final Level overall;
+        private final Instant checkedAt;
+        private final List<Component> components;
+
+        public Health(Level overall, Instant checkedAt, List<Component> components) {
+            this.overall = overall;
+            this.checkedAt = checkedAt;
+            this.components = components;
+        }
     }
 
     @GetMapping("/api/admin/system/health")
@@ -61,7 +92,7 @@ public class SystemController {
         components.add(database());
         components.add(broker());
         components.add(devices());
-        Level overall = components.stream().map(Component::level)
+        Level overall = components.stream().map(Component::getLevel)
                 .reduce(Level.UP, (a, b) -> a.ordinal() >= b.ordinal() ? a : b);
         return new Health(overall, clock.instant(), components);
     }
@@ -109,21 +140,21 @@ public class SystemController {
 
     private Component broker() {
         Map<String, Object> d = new LinkedHashMap<>();
-        d.put("enabled", mqtt.enabled());
+        d.put("enabled", mqtt.isEnabled());
         d.put("brokerUrl", mqtt.brokerUrl());
-        d.put("deviceTlsPort", mqtt.deviceTlsPort());
-        if (!mqtt.enabled()) {
+        d.put("deviceTlsPort", mqtt.getDeviceTlsPort());
+        if (!mqtt.isEnabled()) {
             return new Component("broker", "EMQX (MQTT)", Level.DEGRADED, "Backend đang tắt MQTT (app.mqtt.enabled=false)", d);
         }
         MqttTransport t = transport.getIfAvailable();
         boolean session = t != null && t.isBrokerConnected();
-        boolean tls = reachable(mqtt.host(), mqtt.deviceTlsPort());
+        boolean tls = reachable(mqtt.getHost(), mqtt.getDeviceTlsPort());
         d.put("backendSession", session);
         d.put("deviceTlsListener", tls);
         if (session && tls) return new Component("broker", "EMQX (MQTT)", Level.UP, "Backend đã nối broker; cổng TLS cho bo đang mở", d);
         if (!session) return new Component("broker", "EMQX (MQTT)", Level.DOWN, "Backend chưa nối được broker: bo không nhận lệnh", d);
         return new Component("broker", "EMQX (MQTT)", Level.DEGRADED,
-                "Không mở được cổng TLS " + mqtt.deviceTlsPort() + ": bo mới không kết nối được", d);
+                "Không mở được cổng TLS " + mqtt.getDeviceTlsPort() + ": bo mới không kết nối được", d);
     }
 
     private Component devices() {
@@ -173,11 +204,42 @@ public class SystemController {
 
     // ---- Thống kê hệ thống ----
 
-    public record DayPoint(LocalDate date, long orders, long revenueVnd, long newUsers) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DayPoint {
+        private final LocalDate date;
+        private final long orders;
+        private final long revenueVnd;
+        private final long newUsers;
+
+        public DayPoint(LocalDate date, long orders, long revenueVnd, long newUsers) {
+            this.date = date;
+            this.orders = orders;
+            this.revenueVnd = revenueVnd;
+            this.newUsers = newUsers;
+        }
     }
 
-    public record Stats(Instant generatedAt, Map<String, Long> users, Map<String, Long> orders,
-                        Map<String, Long> money, Map<String, Long> service, List<DayPoint> daily) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Stats {
+        private final Instant generatedAt;
+        private final Map<String, Long> users;
+        private final Map<String, Long> orders;
+        private final Map<String, Long> money;
+        private final Map<String, Long> service;
+        private final List<DayPoint> daily;
+
+        public Stats(Instant generatedAt, Map<String, Long> users, Map<String, Long> orders, Map<String, Long> money, Map<String, Long> service, List<DayPoint> daily) {
+            this.generatedAt = generatedAt;
+            this.users = users;
+            this.orders = orders;
+            this.money = money;
+            this.service = service;
+            this.daily = daily;
+        }
     }
 
     @GetMapping("/api/admin/system/stats")

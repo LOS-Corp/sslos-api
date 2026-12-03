@@ -64,15 +64,15 @@ public class MachineService {
 
     @Transactional
     public MachineView create(CreateMachine body) {
-        if (machines.existsByCode(body.code())) throw new BusinessException(ErrorCode.CONFLICT, "Số hiệu máy đã tồn tại");
+        if (machines.existsByCode(body.getCode())) throw new BusinessException(ErrorCode.CONFLICT, "Số hiệu máy đã tồn tại");
         Machine m = new Machine();
-        m.setCode(body.code());
-        m.setDisplayName(cleanName(body.displayName()));
-        m.setMachineType(body.type());
-        m.setCapacityKg(body.capacityKg());
-        m.setCycleMinutes(body.cycleMinutes());
-        m.setAutoDosing(body.autoDosing());
-        m.setDisplayOrder(body.displayOrder());
+        m.setCode(body.getCode());
+        m.setDisplayName(cleanName(body.getDisplayName()));
+        m.setMachineType(body.getType());
+        m.setCapacityKg(body.getCapacityKg());
+        m.setCycleMinutes(body.getCycleMinutes());
+        m.setAutoDosing(body.isAutoDosing());
+        m.setDisplayOrder(body.getDisplayOrder());
         machines.saveAndFlush(m);
         audit.user("MACHINE_CREATED", "machine", m.getId().toString(), "Thêm máy " + m.getCode(), null,
                 Map.of("code", m.getCode(), "type", m.getMachineType(), "capacityKg", m.getCapacityKg()));
@@ -84,32 +84,32 @@ public class MachineService {
         Machine m = get(id);
         Map<String, Object> before = new LinkedHashMap<>();
         Map<String, Object> after = new LinkedHashMap<>();
-        if (body.displayName() != null) {
-            String name = cleanName(body.displayName());
+        if (body.getDisplayName() != null) {
+            String name = cleanName(body.getDisplayName());
             if (!java.util.Objects.equals(name, m.getDisplayName())) {
                 before.put("displayName", m.getDisplayName());
                 after.put("displayName", name);
                 m.setDisplayName(name);
             }
         }
-        if (body.capacityKg() != null && body.capacityKg().compareTo(m.getCapacityKg()) != 0) {
+        if (body.getCapacityKg() != null && body.getCapacityKg().compareTo(m.getCapacityKg()) != 0) {
             before.put("capacityKg", m.getCapacityKg());
-            after.put("capacityKg", body.capacityKg());
-            m.setCapacityKg(body.capacityKg());
+            after.put("capacityKg", body.getCapacityKg());
+            m.setCapacityKg(body.getCapacityKg());
             // Profile giá theo công suất chỉ áp cho đúng số kg: đổi công suất thì máy tách khỏi profile đó.
             boolean capacityBound = m.getPriceProfileId() != null && profiles.findById(m.getPriceProfileId())
-                    .map(p -> p.getCapacityKg() != null && p.getCapacityKg().compareTo(body.capacityKg()) != 0).orElse(false);
+                    .map(p -> p.getCapacityKg() != null && p.getCapacityKg().compareTo(body.getCapacityKg()) != 0).orElse(false);
             if (capacityBound) detachProfile(m, before, after);
         }
-        if (body.cycleMinutes() != null && body.cycleMinutes() != m.getCycleMinutes()) {
+        if (body.getCycleMinutes() != null && body.getCycleMinutes() != m.getCycleMinutes()) {
             before.put("cycleMinutes", m.getCycleMinutes());
-            after.put("cycleMinutes", body.cycleMinutes());
-            m.setCycleMinutes(body.cycleMinutes());
+            after.put("cycleMinutes", body.getCycleMinutes());
+            m.setCycleMinutes(body.getCycleMinutes());
             detachProfile(m, before, after);
         }
-        if (body.autoDosing() != null) m.setAutoDosing(body.autoDosing());
-        if (body.displayOrder() != null) m.setDisplayOrder(body.displayOrder());
-        audit.user("MACHINE_UPDATED", "machine", id.toString(), Reasons.require(body.reason()), before, after);
+        if (body.getAutoDosing() != null) m.setAutoDosing(body.getAutoDosing());
+        if (body.getDisplayOrder() != null) m.setDisplayOrder(body.getDisplayOrder());
+        audit.user("MACHINE_UPDATED", "machine", id.toString(), Reasons.require(body.getReason()), before, after);
         return view(id);
     }
 
@@ -165,14 +165,14 @@ public class MachineService {
         }
         DryerTimePack p = new DryerTimePack();
         p.setMachineId(machineId);
-        p.setMinutes(body.minutes());
-        p.setPriceVnd(body.priceVnd());
-        p.setActive(body.active());
+        p.setMinutes(body.getMinutes());
+        p.setPriceVnd(body.getPriceVnd());
+        p.setActive(body.isActive());
         packs.saveAndFlush(p);
         Map<String, Object> before = new LinkedHashMap<>();
-        Map<String, Object> after = new LinkedHashMap<>(Map.of("minutes", body.minutes(), "priceVnd", body.priceVnd()));
+        Map<String, Object> after = new LinkedHashMap<>(Map.of("minutes", body.getMinutes(), "priceVnd", body.getPriceVnd()));
         detachProfile(m, before, after);
-        audit.user("DRYER_PACK_ADDED", "machine", machineId.toString(), Reasons.require(body.reason()), before, after);
+        audit.user("DRYER_PACK_ADDED", "machine", machineId.toString(), Reasons.require(body.getReason()), before, after);
         return PackView.of(p);
     }
 
@@ -181,12 +181,12 @@ public class MachineService {
         DryerTimePack p = packs.findById(packId).filter(x -> x.getMachineId().equals(machineId))
                 .orElseThrow(() -> BusinessException.notFound("gói sấy"));
         Map<String, Object> before = new LinkedHashMap<>(Map.of("minutes", p.getMinutes(), "priceVnd", p.getPriceVnd(), "active", p.isActive()));
-        Map<String, Object> after = new LinkedHashMap<>(Map.of("minutes", body.minutes(), "priceVnd", body.priceVnd(), "active", body.active()));
-        p.setMinutes(body.minutes());
-        p.setPriceVnd(body.priceVnd());
-        p.setActive(body.active());
+        Map<String, Object> after = new LinkedHashMap<>(Map.of("minutes", body.getMinutes(), "priceVnd", body.getPriceVnd(), "active", body.isActive()));
+        p.setMinutes(body.getMinutes());
+        p.setPriceVnd(body.getPriceVnd());
+        p.setActive(body.isActive());
         detachProfile(get(machineId), before, after);
-        audit.user("DRYER_PACK_CHANGED", "machine", machineId.toString(), Reasons.require(body.reason()), before, after);
+        audit.user("DRYER_PACK_CHANGED", "machine", machineId.toString(), Reasons.require(body.getReason()), before, after);
         return PackView.of(p);
     }
 

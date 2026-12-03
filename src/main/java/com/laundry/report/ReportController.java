@@ -7,7 +7,10 @@ import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -51,29 +54,152 @@ public class ReportController {
     // Doanh thu, lợi nhuận, hiệu suất
     // ==================================================================================
 
-    public record Totals(long machineRevenueVnd, long grossVnd, long refundedVnd, long netVnd,
-                         long runs, long washRuns, long dryRuns, long estimatedCostVnd, long estimatedProfitVnd,
-                         long orders, long completedOrders, long cancelledOrders, long noShowOrders,
-                         long averageOrderVnd) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Totals {
+        private final long machineRevenueVnd;
+        private final long grossVnd;
+        private final long refundedVnd;
+        private final long netVnd;
+        private final long runs;
+        private final long washRuns;
+        private final long dryRuns;
+        private final long estimatedCostVnd;
+        private final long estimatedProfitVnd;
+        private final long orders;
+        private final long completedOrders;
+        private final long cancelledOrders;
+        private final long noShowOrders;
+        private final long averageOrderVnd;
+
+        public Totals(long machineRevenueVnd, long grossVnd, long refundedVnd, long netVnd, long runs, long washRuns, long dryRuns, long estimatedCostVnd, long estimatedProfitVnd, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd) {
+            this.machineRevenueVnd = machineRevenueVnd;
+            this.grossVnd = grossVnd;
+            this.refundedVnd = refundedVnd;
+            this.netVnd = netVnd;
+            this.runs = runs;
+            this.washRuns = washRuns;
+            this.dryRuns = dryRuns;
+            this.estimatedCostVnd = estimatedCostVnd;
+            this.estimatedProfitVnd = estimatedProfitVnd;
+            this.orders = orders;
+            this.completedOrders = completedOrders;
+            this.cancelledOrders = cancelledOrders;
+            this.noShowOrders = noShowOrders;
+            this.averageOrderVnd = averageOrderVnd;
+        }
     }
 
-    public record DayRow(LocalDate date, long grossVnd, long refundedVnd, long netVnd, long runs, long orders) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DayRow {
+        private final LocalDate date;
+        private final long grossVnd;
+        private final long refundedVnd;
+        private final long netVnd;
+        private final long runs;
+        private final long orders;
+
+        public DayRow(LocalDate date, long grossVnd, long refundedVnd, long netVnd, long runs, long orders) {
+            this.date = date;
+            this.grossVnd = grossVnd;
+            this.refundedVnd = refundedVnd;
+            this.netVnd = netVnd;
+            this.runs = runs;
+            this.orders = orders;
+        }
     }
 
-    public record ServiceRow(String service, long revenueVnd, long count) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ServiceRow {
+        private final String service;
+        private final long revenueVnd;
+        private final long count;
+
+        public ServiceRow(String service, long revenueVnd, long count) {
+            this.service = service;
+            this.revenueVnd = revenueVnd;
+            this.count = count;
+        }
     }
 
-    public record MachineRow(UUID machineId, String code, String displayName, String type, long runs, long runMinutes,
-                             long revenueVnd, long interrupted, double utilizationPercent) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class MachineRow {
+        private final UUID machineId;
+        private final String code;
+        private final String displayName;
+        private final String type;
+        private final long runs;
+        private final long runMinutes;
+        private final long revenueVnd;
+        private final long interrupted;
+        private final double utilizationPercent;
+
+        public MachineRow(UUID machineId, String code, String displayName, String type, long runs, long runMinutes, long revenueVnd, long interrupted, double utilizationPercent) {
+            this.machineId = machineId;
+            this.code = code;
+            this.displayName = displayName;
+            this.type = type;
+            this.runs = runs;
+            this.runMinutes = runMinutes;
+            this.revenueVnd = revenueVnd;
+            this.interrupted = interrupted;
+            this.utilizationPercent = utilizationPercent;
+        }
     }
 
-    public record HourRow(int hour, long runs, double utilizationPercent) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class HourRow {
+        private final int hour;
+        private final long runs;
+        private final double utilizationPercent;
+
+        public HourRow(int hour, long runs, double utilizationPercent) {
+            this.hour = hour;
+            this.runs = runs;
+            this.utilizationPercent = utilizationPercent;
+        }
     }
 
-    public record RevenueReport(LocalDate from, LocalDate to, String timezone, long openMinutes, Totals totals,
-                                Totals previous, List<DayRow> daily, List<ServiceRow> byService,
-                                List<MachineRow> byMachine, List<HourRow> byHour, long washCostPerRunVnd,
-                                long dryCostPerRunVnd) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RevenueReport {
+        private final LocalDate from;
+        private final LocalDate to;
+        private final String timezone;
+        private final long openMinutes;
+        private final Totals totals;
+        private final Totals previous;
+        private final List<DayRow> daily;
+        private final List<ServiceRow> byService;
+        private final List<MachineRow> byMachine;
+        private final List<HourRow> byHour;
+        private final long washCostPerRunVnd;
+        private final long dryCostPerRunVnd;
+
+        public RevenueReport(LocalDate from, LocalDate to, String timezone, long openMinutes, Totals totals, Totals previous, List<DayRow> daily, List<ServiceRow> byService, List<MachineRow> byMachine, List<HourRow> byHour, long washCostPerRunVnd, long dryCostPerRunVnd) {
+            this.from = from;
+            this.to = to;
+            this.timezone = timezone;
+            this.openMinutes = openMinutes;
+            this.totals = totals;
+            this.previous = previous;
+            this.daily = daily;
+            this.byService = byService;
+            this.byMachine = byMachine;
+            this.byHour = byHour;
+            this.washCostPerRunVnd = washCostPerRunVnd;
+            this.dryCostPerRunVnd = dryCostPerRunVnd;
+        }
     }
 
     @GetMapping("/api/owner/reports/revenue")
@@ -129,7 +255,7 @@ public class ReportController {
                 select o.service, coalesce(sum(p.amount), 0), count(distinct o.id) from payments p join orders o on o.id = p.order_id
                 where p.status = 'CAPTURED' and p.received_at >= ? and p.received_at < ? group by o.service
                 """, (rs, i) -> new ServiceRow(rs.getString(1), rs.getLong(2), rs.getLong(3)), a, b));
-        byService.sort(Comparator.comparingLong(ServiceRow::revenueVnd).reversed());
+        byService.sort(Comparator.comparingLong(ServiceRow::getRevenueVnd).reversed());
 
         long openMinutes = openMinutes(start, end);
         List<MachineRow> byMachine = jdbc.query("""
@@ -211,12 +337,50 @@ public class ReportController {
     // Giao dịch
     // ==================================================================================
 
-    public record TransactionRow(String source, UUID id, String reference, String orderCode, String service,
-                                 String method, String status, long amountVnd, Instant at, String note) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class TransactionRow {
+        private final String source;
+        private final UUID id;
+        private final String reference;
+        private final String orderCode;
+        private final String service;
+        private final String method;
+        private final String status;
+        private final long amountVnd;
+        private final Instant at;
+        private final String note;
+
+        public TransactionRow(String source, UUID id, String reference, String orderCode, String service, String method, String status, long amountVnd, Instant at, String note) {
+            this.source = source;
+            this.id = id;
+            this.reference = reference;
+            this.orderCode = orderCode;
+            this.service = service;
+            this.method = method;
+            this.status = status;
+            this.amountVnd = amountVnd;
+            this.at = at;
+            this.note = note;
+        }
     }
 
-    public record TransactionPage(PageResponse<TransactionRow> page, long capturedVnd, long rejectedVnd,
-                                  long refundedVnd) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class TransactionPage {
+        private final PageResponse<TransactionRow> page;
+        private final long capturedVnd;
+        private final long rejectedVnd;
+        private final long refundedVnd;
+
+        public TransactionPage(PageResponse<TransactionRow> page, long capturedVnd, long rejectedVnd, long refundedVnd) {
+            this.page = page;
+            this.capturedVnd = capturedVnd;
+            this.rejectedVnd = rejectedVnd;
+            this.refundedVnd = refundedVnd;
+        }
     }
 
     @GetMapping("/api/owner/payments")
@@ -288,17 +452,70 @@ public class ReportController {
     // Dự báo nhu cầu (thống kê, không phải mô hình AI)
     // ==================================================================================
 
-    public record HourForecast(int hour, double expectedRuns, double utilizationPercent, boolean open) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class HourForecast {
+        private final int hour;
+        private final double expectedRuns;
+        private final double utilizationPercent;
+        private final boolean open;
+
+        public HourForecast(int hour, double expectedRuns, double utilizationPercent, boolean open) {
+            this.hour = hour;
+            this.expectedRuns = expectedRuns;
+            this.utilizationPercent = utilizationPercent;
+            this.open = open;
+        }
     }
 
-    public record DayForecast(LocalDate date, DayOfWeek dayOfWeek, double expectedRuns, List<HourForecast> hours,
-                              List<Integer> peakHours) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DayForecast {
+        private final LocalDate date;
+        private final DayOfWeek dayOfWeek;
+        private final double expectedRuns;
+        private final List<HourForecast> hours;
+        private final List<Integer> peakHours;
+
+        public DayForecast(LocalDate date, DayOfWeek dayOfWeek, double expectedRuns, List<HourForecast> hours, List<Integer> peakHours) {
+            this.date = date;
+            this.dayOfWeek = dayOfWeek;
+            this.expectedRuns = expectedRuns;
+            this.hours = hours;
+            this.peakHours = peakHours;
+        }
     }
 
     /** heatmap[d][h]: số lượt trung bình có trọng số, d = 0 thứ Hai ... 6 Chủ nhật. */
-    public record Forecast(String method, int historyWeeks, long historyRuns, String confidence, double trendFactor,
-                           int machines, double averageCycleMinutes, List<DayForecast> days, double[][] heatmap,
-                           List<String> notes) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Forecast {
+        private final String method;
+        private final int historyWeeks;
+        private final long historyRuns;
+        private final String confidence;
+        private final double trendFactor;
+        private final int machines;
+        private final double averageCycleMinutes;
+        private final List<DayForecast> days;
+        private final double[][] heatmap;
+        private final List<String> notes;
+
+        public Forecast(String method, int historyWeeks, long historyRuns, String confidence, double trendFactor, int machines, double averageCycleMinutes, List<DayForecast> days, double[][] heatmap, List<String> notes) {
+            this.method = method;
+            this.historyWeeks = historyWeeks;
+            this.historyRuns = historyRuns;
+            this.confidence = confidence;
+            this.trendFactor = trendFactor;
+            this.machines = machines;
+            this.averageCycleMinutes = averageCycleMinutes;
+            this.days = days;
+            this.heatmap = heatmap;
+            this.notes = notes;
+        }
     }
 
     @GetMapping("/api/owner/reports/forecast")
@@ -383,9 +600,9 @@ public class ReportController {
                 double util = machines == 0 ? 0 : Math.min(100, round2(expected * avgCycle / (60.0 * machines) * 100));
                 hours.add(new HourForecast(h, expected, util, open[h]));
             }
-            List<Integer> peaks = hours.stream().filter(x -> x.expectedRuns() > 0)
-                    .sorted(Comparator.comparingDouble(HourForecast::expectedRuns).reversed())
-                    .limit(3).map(HourForecast::hour).sorted().toList();
+            List<Integer> peaks = hours.stream().filter(x -> x.getExpectedRuns() > 0)
+                    .sorted(Comparator.comparingDouble(HourForecast::getExpectedRuns).reversed())
+                    .limit(3).map(HourForecast::getHour).sorted().toList();
             out.add(new DayForecast(date, date.getDayOfWeek(), round2(sum), hours, peaks));
         }
 

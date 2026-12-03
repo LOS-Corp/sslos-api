@@ -14,7 +14,10 @@ import com.laundry.payment.PaymentService;
 import com.laundry.refund.Refund;
 import com.laundry.refund.RefundService;
 import com.laundry.store.StoreSettings;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.event.EventListener;
@@ -49,7 +52,17 @@ public class DryerExtensionService {
     private final OrderEventLog events;
     private final Clock clock;
 
-    public record Purchase(DryerExtension extension, PaymentIntent intent) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Purchase {
+        private final DryerExtension extension;
+        private final PaymentIntent intent;
+
+        public Purchase(DryerExtension extension, PaymentIntent intent) {
+            this.extension = extension;
+            this.intent = intent;
+        }
     }
 
     @Transactional
@@ -69,9 +82,9 @@ public class DryerExtensionService {
         int pending = extensions.findByOrderLegIdOrderByCreatedAt(leg.getId()).stream()
                 .filter(e -> e.getStatus() == DryerExtension.Status.PENDING_PAYMENT || e.getStatus() == DryerExtension.Status.PAID)
                 .mapToInt(DryerExtension::getMinutes).sum();
-        if (leg.getExtraMinutes() + pending + pack.getMinutes() > p.dryerExtensionMaxMinutes()) {
+        if (leg.getExtraMinutes() + pending + pack.getMinutes() > p.getDryerExtensionMaxMinutes()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    "Mỗi lượt chỉ sấy thêm tối đa " + p.dryerExtensionMaxMinutes() + " phút");
+                    "Mỗi lượt chỉ sấy thêm tối đa " + p.getDryerExtensionMaxMinutes() + " phút");
         }
         var r = support.reservation(leg);
         if (!support.tryResize(leg, r.getStartsAt(), r.getEndsAt().plus(Duration.ofMinutes(pack.getMinutes())))) {
@@ -92,9 +105,9 @@ public class DryerExtensionService {
 
     @EventListener
     public void onPaid(PaymentEvents.IntentPaid e) {
-        if (e.purpose() != PaymentIntent.Purpose.DRYER_EXTENSION) return;
-        extensions.findByPaymentIntentId(e.intentId()).filter(x -> x.getStatus() == DryerExtension.Status.PENDING_PAYMENT)
-                .ifPresent(ext -> paid(ext, orders.lock(e.orderId()).orElseThrow(),
+        if (e.getPurpose() != PaymentIntent.Purpose.DRYER_EXTENSION) return;
+        extensions.findByPaymentIntentId(e.getIntentId()).filter(x -> x.getStatus() == DryerExtension.Status.PENDING_PAYMENT)
+                .ifPresent(ext -> paid(ext, orders.lock(e.getOrderId()).orElseThrow(),
                         legs.lock(ext.getOrderLegId()).orElseThrow()));
     }
 
@@ -120,8 +133,8 @@ public class DryerExtensionService {
     @EventListener
     @Transactional
     public void onExpired(PaymentEvents.IntentExpired e) {
-        if (e.purpose() != PaymentIntent.Purpose.DRYER_EXTENSION) return;
-        extensions.findByPaymentIntentId(e.intentId()).filter(x -> x.getStatus() == DryerExtension.Status.PENDING_PAYMENT)
+        if (e.getPurpose() != PaymentIntent.Purpose.DRYER_EXTENSION) return;
+        extensions.findByPaymentIntentId(e.getIntentId()).filter(x -> x.getStatus() == DryerExtension.Status.PENDING_PAYMENT)
                 .ifPresent(ext -> {
                     ext.setStatus(DryerExtension.Status.EXPIRED);
                     giveBack(legs.lock(ext.getOrderLegId()).orElseThrow(), ext.getMinutes());
@@ -130,12 +143,12 @@ public class DryerExtensionService {
 
     @EventListener
     public void onAck(DeviceEvents.CommandAck e) {
-        if (e.commandId() == null || !"EXTEND_CYCLE".equals(e.command())) return;
-        extensions.findByDeviceCommandId(e.commandId()).filter(x -> x.getStatus() == DryerExtension.Status.PAID)
+        if (e.getCommandId() == null || !"EXTEND_CYCLE".equals(e.getCommand())) return;
+        extensions.findByDeviceCommandId(e.getCommandId()).filter(x -> x.getStatus() == DryerExtension.Status.PAID)
                 .ifPresent(ext -> {
                     OrderLeg leg = legs.lock(ext.getOrderLegId()).orElseThrow();
                     Order o = orders.lock(leg.getOrderId()).orElseThrow();
-                    if (e.success()) {
+                    if (e.isSuccess()) {
                         ext.setStatus(DryerExtension.Status.APPLIED);
                         ext.setAppliedAt(clock.instant());
                         leg.setExtraMinutes(leg.getExtraMinutes() + ext.getMinutes());
@@ -145,7 +158,7 @@ public class DryerExtensionService {
                         events.record(o.getId(), "DRYER_EXTENDED", o.getStatus(), o.getStatus(),
                                 Map.of("minutes", ext.getMinutes()));
                     } else {
-                        fail(ext, o, leg, "Máy từ chối: " + e.reason());
+                        fail(ext, o, leg, "Máy từ chối: " + e.getReason());
                     }
                 });
     }

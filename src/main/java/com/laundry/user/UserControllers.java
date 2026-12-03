@@ -68,30 +68,30 @@ public final class UserControllers {
         @PutMapping("/{id}")
         @Operation(summary = "Sửa họ tên, số điện thoại của tài khoản (bắt buộc lý do, ghi nhật ký)")
         public UserView profile(@PathVariable UUID id, @Valid @RequestBody UserDtos.AdminUpdateProfile body) {
-            return service.adminUpdateProfile(id, body.fullName(), body.phone(), body.reason());
+            return service.adminUpdateProfile(id, body.getFullName(), body.getPhone(), body.getReason());
         }
 
         @PutMapping("/{id}/password")
         @ResponseStatus(HttpStatus.NO_CONTENT)
         @Operation(summary = "Đặt lại mật khẩu; người dùng bị đăng xuất khỏi mọi phiên")
         public void resetPassword(@PathVariable UUID id, @Valid @RequestBody UserDtos.ResetPassword body) {
-            service.adminResetPassword(id, body.password(), body.reason());
+            service.adminResetPassword(id, body.getPassword(), body.getReason());
         }
 
         @PutMapping("/{id}/roles")
         public UserView roles(@PathVariable UUID id, @Valid @RequestBody UserDtos.UpdateRoles body) {
-            return service.updateRoles(id, body.roles(), body.reason());
+            return service.updateRoles(id, body.getRoles(), body.getReason());
         }
 
         @PutMapping("/{id}/status")
         public UserView status(@PathVariable UUID id, @Valid @RequestBody UserDtos.UpdateStatus body) {
-            return service.updateStatus(id, body.status(), body.reason());
+            return service.updateStatus(id, body.getStatus(), body.getReason());
         }
 
         @PutMapping("/{id}/booking-ban")
         @Operation(summary = "Khóa quyền đặt trước của khách tới `until` (vi phạm); until null = gỡ khóa")
         public UserView bookingBan(@PathVariable UUID id, @Valid @RequestBody UserDtos.BookingBan body) {
-            return service.setBookingBan(id, body.until(), body.reason());
+            return service.setBookingBan(id, body.getUntil(), body.getReason());
         }
     }
 
@@ -116,13 +116,13 @@ public final class UserControllers {
 
         @PutMapping("/{id}/status")
         public UserView status(@PathVariable UUID id, @Valid @RequestBody UserDtos.UpdateStatus body) {
-            return service.ownerUpdateStaffStatus(id, body.status(), body.reason());
+            return service.ownerUpdateStaffStatus(id, body.getStatus(), body.getReason());
         }
 
         @PutMapping("/{id}/password")
         @ResponseStatus(HttpStatus.NO_CONTENT)
         public void resetPassword(@PathVariable UUID id, @Valid @RequestBody UserDtos.ResetPassword body) {
-            service.ownerResetStaffPassword(id, body.password(), body.reason());
+            service.ownerResetStaffPassword(id, body.getPassword(), body.getReason());
         }
     }
 }

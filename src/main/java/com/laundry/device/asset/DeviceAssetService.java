@@ -8,7 +8,10 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -39,23 +42,86 @@ public class DeviceAssetService {
     private final AuditService audit;
 
     /** Thông tin xác nhận. warrantyUntil null = không có bảo hành. */
-    public record AssetInput(@NotNull UUID modelId,
-                             @NotNull @Min(0) @Max(10_000_000_000L) Long purchaseCost,
-                             LocalDate warrantyUntil,
-                             @Size(max = 500) String technicalSpecs) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AssetInput {
+        @NotNull
+        private final UUID modelId;
+        @NotNull
+        @Min(0)
+        @Max(10_000_000_000L)
+        private final Long purchaseCost;
+        private final LocalDate warrantyUntil;
+        @Size(max = 500)
+        private final String technicalSpecs;
+
+        public AssetInput(UUID modelId, Long purchaseCost, LocalDate warrantyUntil, String technicalSpecs) {
+            this.modelId = modelId;
+            this.purchaseCost = purchaseCost;
+            this.warrantyUntil = warrantyUntil;
+            this.technicalSpecs = technicalSpecs;
+        }
     }
 
-    public record AssetView(String deviceId, UUID modelId, UUID brandId, String manufacturer, String model,
-                            String machineType, Long purchaseCost, LocalDate warrantyUntil, String technicalSpecs,
-                            Instant updatedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AssetView {
+        private final String deviceId;
+        private final UUID modelId;
+        private final UUID brandId;
+        private final String manufacturer;
+        private final String model;
+        private final String machineType;
+        private final Long purchaseCost;
+        private final LocalDate warrantyUntil;
+        private final String technicalSpecs;
+        private final Instant updatedAt;
+
+        public AssetView(String deviceId, UUID modelId, UUID brandId, String manufacturer, String model, String machineType, Long purchaseCost, LocalDate warrantyUntil, String technicalSpecs, Instant updatedAt) {
+            this.deviceId = deviceId;
+            this.modelId = modelId;
+            this.brandId = brandId;
+            this.manufacturer = manufacturer;
+            this.model = model;
+            this.machineType = machineType;
+            this.purchaseCost = purchaseCost;
+            this.warrantyUntil = warrantyUntil;
+            this.technicalSpecs = technicalSpecs;
+            this.updatedAt = updatedAt;
+        }
     }
 
     /**
      * Hoàn vốn tính từ lúc bo được gắn vào máy hiện tại (since). Doanh thu = giá các lượt máy đã chạy + gói sấy thêm
      * khách đã trả; chưa trừ hoàn tiền vì hoàn tiền ghi theo đơn, không theo máy.
      */
-    public record StatsView(String deviceId, String machineCode, Instant since, int maintenanceCount, int rentalCount,
-                            long revenue, Long purchaseCost, Integer paybackPercent, Long remaining) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class StatsView {
+        private final String deviceId;
+        private final String machineCode;
+        private final Instant since;
+        private final int maintenanceCount;
+        private final int rentalCount;
+        private final long revenue;
+        private final Long purchaseCost;
+        private final Integer paybackPercent;
+        private final Long remaining;
+
+        public StatsView(String deviceId, String machineCode, Instant since, int maintenanceCount, int rentalCount, long revenue, Long purchaseCost, Integer paybackPercent, Long remaining) {
+            this.deviceId = deviceId;
+            this.machineCode = machineCode;
+            this.since = since;
+            this.maintenanceCount = maintenanceCount;
+            this.rentalCount = rentalCount;
+            this.revenue = revenue;
+            this.purchaseCost = purchaseCost;
+            this.paybackPercent = paybackPercent;
+            this.remaining = remaining;
+        }
     }
 
     private static final String SELECT = """
@@ -81,24 +147,24 @@ public class DeviceAssetService {
     @Transactional
     public AssetView update(String deviceId, AssetInput input, String reason) {
         AssetView before = get(deviceId);
-        MachineCatalogService.ModelView model = catalog.model(input.modelId());
+        MachineCatalogService.ModelView model = catalog.model(input.getModelId());
         String deviceType = jdbc.queryForObject("select device_type from devices where id = :id", Map.of("id", deviceId), String.class);
-        if (model.machineType() != null && !model.machineType().equals(deviceType)) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Model " + model.name() + " dành cho "
-                    + switch (model.machineType()) {
+        if (model.getMachineType() != null && !model.getMachineType().equals(deviceType)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Model " + model.getName() + " dành cho "
+                    + switch (model.getMachineType()) {
                         case "DRYER" -> "máy sấy";
                         case "LOCKER" -> "tủ đồ";
                         default -> "máy giặt";
                     } + ", không khớp loại thiết bị");
         }
-        String specs = input.technicalSpecs() == null || input.technicalSpecs().isBlank() ? null : input.technicalSpecs().trim();
+        String specs = input.getTechnicalSpecs() == null || input.getTechnicalSpecs().isBlank() ? null : input.getTechnicalSpecs().trim();
         jdbc.update("""
                 update devices set model_id = :model, purchase_cost_vnd = :cost, warranty_until = :warranty,
                                    technical_specs = :specs, asset_updated_at = now()
                 where id = :id
-                """, new MapSqlParameterSource("id", deviceId).addValue("model", input.modelId())
-                .addValue("cost", input.purchaseCost())
-                .addValue("warranty", input.warrantyUntil() == null ? null : Date.valueOf(input.warrantyUntil()))
+                """, new MapSqlParameterSource("id", deviceId).addValue("model", input.getModelId())
+                .addValue("cost", input.getPurchaseCost())
+                .addValue("warranty", input.getWarrantyUntil() == null ? null : Date.valueOf(input.getWarrantyUntil()))
                 .addValue("specs", specs));
         AssetView after = get(deviceId);
         audit.user("DEVICE_ASSET_CHANGED", "device", deviceId, reason, snapshot(before), snapshot(after));
@@ -152,7 +218,7 @@ public class DeviceAssetService {
                     """, p, Integer.class);
             maintenance = windows == null ? 0 : windows;
         }
-        Long cost = asset.purchaseCost();
+        Long cost = asset.getPurchaseCost();
         Integer percent = cost == null || cost == 0 ? null : (int) Math.min(9_999, Math.floor(revenue * 100.0 / cost));
         Long remaining = cost == null ? null : Math.max(0, cost - revenue);
         return new StatsView(deviceId, (String) link.get("code"), since, maintenance, rentals, revenue, cost, percent, remaining);
@@ -171,12 +237,12 @@ public class DeviceAssetService {
 
     private static Map<String, Object> snapshot(AssetView a) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("modelId", a.modelId() == null ? null : a.modelId().toString());
-        m.put("manufacturer", a.manufacturer());
-        m.put("model", a.model());
-        m.put("purchaseCost", a.purchaseCost());
-        m.put("warrantyUntil", a.warrantyUntil() == null ? null : a.warrantyUntil().toString());
-        m.put("technicalSpecs", a.technicalSpecs());
+        m.put("modelId", a.getModelId() == null ? null : a.getModelId().toString());
+        m.put("manufacturer", a.getManufacturer());
+        m.put("model", a.getModel());
+        m.put("purchaseCost", a.getPurchaseCost());
+        m.put("warrantyUntil", a.getWarrantyUntil() == null ? null : a.getWarrantyUntil().toString());
+        m.put("technicalSpecs", a.getTechnicalSpecs());
         return m;
     }
 }

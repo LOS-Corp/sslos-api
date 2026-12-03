@@ -6,7 +6,10 @@ import com.laundry.common.error.ErrorCode;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
 import com.laundry.user.UserRepository;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,9 +41,31 @@ public class KioskReceiptService {
      * {@code voucher} null: không in mã (chương trình tắt, đơn có đồ bỏ quên, mã đã bị thu hồi...).
      * {@code voucherValidDays} / {@code voucherMinOrderVnd}: điều kiện in kèm mã.
      */
-    public record KioskReceipt(OrderViews.OrderView order, String storeName, String storeAddress, String storePhone,
-                               String phoneLast4, VoucherService.VoucherView voucher, int voucherValidDays,
-                               long voucherMinOrderVnd, Instant printedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class KioskReceipt {
+        private final OrderViews.OrderView order;
+        private final String storeName;
+        private final String storeAddress;
+        private final String storePhone;
+        private final String phoneLast4;
+        private final VoucherService.VoucherView voucher;
+        private final int voucherValidDays;
+        private final long voucherMinOrderVnd;
+        private final Instant printedAt;
+
+        public KioskReceipt(OrderViews.OrderView order, String storeName, String storeAddress, String storePhone, String phoneLast4, VoucherService.VoucherView voucher, int voucherValidDays, long voucherMinOrderVnd, Instant printedAt) {
+            this.order = order;
+            this.storeName = storeName;
+            this.storeAddress = storeAddress;
+            this.storePhone = storePhone;
+            this.phoneLast4 = phoneLast4;
+            this.voucher = voucher;
+            this.voucherValidDays = voucherValidDays;
+            this.voucherMinOrderVnd = voucherMinOrderVnd;
+            this.printedAt = printedAt;
+        }
     }
 
     @Transactional

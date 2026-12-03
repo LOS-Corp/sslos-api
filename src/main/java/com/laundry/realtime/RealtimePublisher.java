@@ -58,33 +58,33 @@ public class RealtimePublisher {
 
     @EventListener
     public void onSnapshot(DeviceEvents.Snapshot e) {
-        boolean periodic = !"status".equals(e.channel());
-        if (e.machineId() != null) machine(e.machineId(), e.channel(), periodic);
-        if (e.lockerId() != null) locker(e.lockerId(), e.channel(), periodic);
+        boolean periodic = !"status".equals(e.getChannel());
+        if (e.getMachineId() != null) machine(e.getMachineId(), e.getChannel(), periodic);
+        if (e.getLockerId() != null) locker(e.getLockerId(), e.getChannel(), periodic);
     }
 
     @EventListener
     public void onEvent(DeviceEvents.Event e) {
-        if (e.machineId() != null) machine(e.machineId(), e.type(), false);
-        if (e.lockerId() != null) locker(e.lockerId(), e.type(), false);
+        if (e.getMachineId() != null) machine(e.getMachineId(), e.getType(), false);
+        if (e.getLockerId() != null) locker(e.getLockerId(), e.getType(), false);
     }
 
     @EventListener
     public void onAuth(DeviceEvents.Auth e) {
-        if (e.machineId() != null) machine(e.machineId(), e.type(), false);
-        if (e.lockerId() != null) locker(e.lockerId(), e.type(), false);
+        if (e.getMachineId() != null) machine(e.getMachineId(), e.getType(), false);
+        if (e.getLockerId() != null) locker(e.getLockerId(), e.getType(), false);
     }
 
     @EventListener
     public void onConnectivity(DeviceEvents.Connectivity e) {
-        String reason = e.online() ? "ONLINE" : "OFFLINE";
-        if (e.machineId() != null) machine(e.machineId(), reason, false);
-        if (e.lockerId() != null) locker(e.lockerId(), reason, false);
+        String reason = e.isOnline() ? "ONLINE" : "OFFLINE";
+        if (e.getMachineId() != null) machine(e.getMachineId(), reason, false);
+        if (e.getLockerId() != null) locker(e.getLockerId(), reason, false);
     }
 
     @EventListener
     public void onAvailability(MachineAvailabilityChanged e) {
-        machine(e.machineId(), e.available() ? "AVAILABLE" : "UNAVAILABLE", false);
+        machine(e.getMachineId(), e.isAvailable() ? "AVAILABLE" : "UNAVAILABLE", false);
     }
 
     // ==================================================================================

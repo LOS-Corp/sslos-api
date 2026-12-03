@@ -3,6 +3,9 @@ package com.laundry.payment;
 import com.laundry.common.Tokens;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -31,7 +34,19 @@ import java.util.Map;
 @Slf4j
 public class PayOsGateway {
 
-    public record Link(String checkoutUrl, String qrCode, String paymentLinkId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Link {
+        private final String checkoutUrl;
+        private final String qrCode;
+        private final String paymentLinkId;
+
+        public Link(String checkoutUrl, String qrCode, String paymentLinkId) {
+            this.checkoutUrl = checkoutUrl;
+            this.qrCode = qrCode;
+            this.paymentLinkId = paymentLinkId;
+        }
     }
 
     private final PayOsProperties props;
@@ -47,8 +62,8 @@ public class PayOsGateway {
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5)).build());
         factory.setReadTimeout(Duration.ofSeconds(10));
-        this.http = RestClient.builder().baseUrl(props.baseUrl() == null ? "https://api-merchant.payos.vn"
-                : props.baseUrl().replaceAll("/+$", "")).requestFactory(factory).build();
+        this.http = RestClient.builder().baseUrl(props.getBaseUrl() == null ? "https://api-merchant.payos.vn"
+                : props.getBaseUrl().replaceAll("/+$", "")).requestFactory(factory).build();
     }
 
     public boolean simulated() {
@@ -66,19 +81,19 @@ public class PayOsGateway {
             return new Link("sim://payos/" + orderCode, "SIMULATED|" + orderCode + "|" + amount, "sim-" + orderCode);
         }
         String desc = description.length() > 25 ? description.substring(0, 25) : description;
-        String data = "amount=" + amount + "&cancelUrl=" + props.cancelUrl() + "&description=" + desc
-                + "&orderCode=" + orderCode + "&returnUrl=" + props.returnUrl();
+        String data = "amount=" + amount + "&cancelUrl=" + props.getCancelUrl() + "&description=" + desc
+                + "&orderCode=" + orderCode + "&returnUrl=" + props.getReturnUrl();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("orderCode", orderCode);
         body.put("amount", amount);
         body.put("description", desc);
-        body.put("cancelUrl", props.cancelUrl());
-        body.put("returnUrl", props.returnUrl());
+        body.put("cancelUrl", props.getCancelUrl());
+        body.put("returnUrl", props.getReturnUrl());
         body.put("expiredAt", expiresAt.getEpochSecond());
-        body.put("signature", Tokens.hmacSha256Hex(props.checksumKey(), data));
+        body.put("signature", Tokens.hmacSha256Hex(props.getChecksumKey(), data));
         try {
             String response = http.post().uri("/v2/payment-requests")
-                    .header("x-client-id", props.clientId()).header("x-api-key", props.apiKey())
+                    .header("x-client-id", props.getClientId()).header("x-api-key", props.getApiKey())
                     .contentType(MediaType.APPLICATION_JSON).body(mapper.writeValueAsString(body))
                     .retrieve().body(String.class);
             JsonNode json = mapper.readTree(response);
@@ -101,7 +116,7 @@ public class PayOsGateway {
         if (simulated()) return;
         try {
             http.post().uri("/v2/payment-requests/{code}/cancel", orderCode)
-                    .header("x-client-id", props.clientId()).header("x-api-key", props.apiKey())
+                    .header("x-client-id", props.getClientId()).header("x-api-key", props.getApiKey())
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(mapper.writeValueAsString(Map.of("cancellationReason", reason)))
                     .retrieve().toBodilessEntity();
@@ -126,7 +141,7 @@ public class PayOsGateway {
             if (!sb.isEmpty()) sb.append('&');
             sb.append(k).append('=').append(value);
         }
-        String expected = Tokens.hmacSha256Hex(props.checksumKey(), sb.toString());
+        String expected = Tokens.hmacSha256Hex(props.getChecksumKey(), sb.toString());
         return Tokens.constantTimeEquals(expected, signature.toLowerCase(Locale.ROOT));
     }
 }

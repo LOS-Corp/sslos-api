@@ -23,7 +23,10 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -54,14 +57,60 @@ public final class IssueControllers {
     private IssueControllers() {
     }
 
-    public record IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId,
-                            String orderCode, String description, IssueReport.Status status, String response,
-                            Instant resolvedAt, Instant createdAt, Instant updatedAt,
-                            IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName,
-                            String reporterContact) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class IssueView {
+        private final UUID id;
+        private final IssueReport.Category category;
+        private final UUID machineId;
+        private final String machineCode;
+        private final UUID orderId;
+        private final String orderCode;
+        private final String description;
+        private final IssueReport.Status status;
+        private final String response;
+        private final Instant resolvedAt;
+        private final Instant createdAt;
+        private final Instant updatedAt;
+        private final IssueReport.ReporterRole reporterRole;
+        private final IssueReport.Target target;
+        private final String reporterName;
+        private final String reporterContact;
+
+        public IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId, String orderCode, String description, IssueReport.Status status, String response, Instant resolvedAt, Instant createdAt, Instant updatedAt, IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName, String reporterContact) {
+            this.id = id;
+            this.category = category;
+            this.machineId = machineId;
+            this.machineCode = machineCode;
+            this.orderId = orderId;
+            this.orderCode = orderCode;
+            this.description = description;
+            this.status = status;
+            this.response = response;
+            this.resolvedAt = resolvedAt;
+            this.createdAt = createdAt;
+            this.updatedAt = updatedAt;
+            this.reporterRole = reporterRole;
+            this.target = target;
+            this.reporterName = reporterName;
+            this.reporterContact = reporterContact;
+        }
     }
 
-    public record UpdateBody(@NotNull IssueReport.Status status, @Size(max = 1000) String response) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class UpdateBody {
+        @NotNull
+        private final IssueReport.Status status;
+        @Size(max = 1000)
+        private final String response;
+
+        public UpdateBody(IssueReport.Status status, String response) {
+            this.status = status;
+            this.response = response;
+        }
     }
 
     private static final List<IssueReport.Status> OPEN = List.of(IssueReport.Status.OPEN, IssueReport.Status.IN_PROGRESS);
@@ -83,8 +132,24 @@ public final class IssueControllers {
         private final MachineRepository machines;
         private final OrderRepository orders;
 
-        public record CreateBody(@NotNull IssueReport.Category category, UUID machineId, UUID orderId,
-                                 @NotBlank @Size(max = 1000) String description) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class CreateBody {
+            @NotNull
+            private final IssueReport.Category category;
+            private final UUID machineId;
+            private final UUID orderId;
+            @NotBlank
+            @Size(max = 1000)
+            private final String description;
+
+            public CreateBody(IssueReport.Category category, UUID machineId, UUID orderId, String description) {
+                this.category = category;
+                this.machineId = machineId;
+                this.orderId = orderId;
+                this.description = description;
+            }
         }
 
         @PostMapping("/api/issues")
@@ -93,20 +158,20 @@ public final class IssueControllers {
         @Transactional
         public IssueView create(@Valid @RequestBody CreateBody body) {
             UUID me = Actor.userId();
-            if (body.machineId() != null && !machines.existsById(body.machineId())) throw BusinessException.notFound("máy");
-            if (body.orderId() != null && orders.findById(body.orderId())
+            if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
+            if (body.getOrderId() != null && orders.findById(body.getOrderId())
                     .filter(o -> me.equals(o.getCustomerId())).isEmpty()) throw BusinessException.notFound("đơn");
-            if (body.category() == IssueReport.Category.MACHINE_ERROR && body.machineId() == null && body.orderId() == null) {
+            if (body.getCategory() == IssueReport.Category.MACHINE_ERROR && body.getMachineId() == null && body.getOrderId() == null) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn máy hoặc đơn bị lỗi");
             }
             IssueReport r = new IssueReport();
             r.setReporterId(me);
             r.setReporterRole(IssueReport.ReporterRole.CUSTOMER);
-            r.setCategory(body.category());
-            r.setTarget(IssueReport.routeFor(body.category(), IssueReport.ReporterRole.CUSTOMER));
-            r.setMachineId(body.machineId());
-            r.setOrderId(body.orderId());
-            r.setDescription(body.description().strip());
+            r.setCategory(body.getCategory());
+            r.setTarget(IssueReport.routeFor(body.getCategory(), IssueReport.ReporterRole.CUSTOMER));
+            r.setMachineId(body.getMachineId());
+            r.setOrderId(body.getOrderId());
+            r.setDescription(body.getDescription().strip());
             issues.saveAndFlush(r);
             return views.view(r);
         }
@@ -130,13 +195,41 @@ public final class IssueControllers {
         private final IssueViews views;
         private final MachineRepository machines;
 
-        public record CreateBody(@NotNull IssueReport.Category category, UUID machineId,
-                                 @NotBlank @Size(max = 1000) String description,
-                                 @Pattern(regexp = "^0\\d{9,10}$", message = "Số điện thoại không hợp lệ") String phone) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class CreateBody {
+            @NotNull
+            private final IssueReport.Category category;
+            private final UUID machineId;
+            @NotBlank
+            @Size(max = 1000)
+            private final String description;
+            @Pattern(regexp = "^0\\d{9,10}$", message = "Số điện thoại không hợp lệ")
+            private final String phone;
+
+            public CreateBody(IssueReport.Category category, UUID machineId, String description, String phone) {
+                this.category = category;
+                this.machineId = machineId;
+                this.description = description;
+                this.phone = phone;
+            }
         }
 
         /** Đã gửi: mã tham chiếu ngắn và nơi xử lý, để kiosk báo khách. */
-        public record Created(UUID id, String reference, IssueReport.Target target) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class Created {
+            private final UUID id;
+            private final String reference;
+            private final IssueReport.Target target;
+
+            public Created(UUID id, String reference, IssueReport.Target target) {
+                this.id = id;
+                this.reference = reference;
+                this.target = target;
+            }
         }
 
         @PostMapping("/api/kiosk/issues")
@@ -144,15 +237,15 @@ public final class IssueControllers {
         @Operation(summary = "Khách báo lỗi tại kiosk (không cần tài khoản); số điện thoại không bắt buộc để được gọi lại")
         @Transactional
         public Created create(@Valid @RequestBody CreateBody body) {
-            if (body.machineId() != null && !machines.existsById(body.machineId())) throw BusinessException.notFound("máy");
+            if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
             IssueReport r = new IssueReport();
-            r.setKioskId(Actor.kiosk().id());
-            r.setContactPhone(body.phone() == null || body.phone().isBlank() ? null : body.phone().strip());
+            r.setKioskId(Actor.kiosk().getId());
+            r.setContactPhone(body.getPhone() == null || body.getPhone().isBlank() ? null : body.getPhone().strip());
             r.setReporterRole(IssueReport.ReporterRole.CUSTOMER);
-            r.setCategory(body.category());
-            r.setTarget(IssueReport.routeFor(body.category(), IssueReport.ReporterRole.CUSTOMER));
-            r.setMachineId(body.machineId());
-            r.setDescription(body.description().strip());
+            r.setCategory(body.getCategory());
+            r.setTarget(IssueReport.routeFor(body.getCategory(), IssueReport.ReporterRole.CUSTOMER));
+            r.setMachineId(body.getMachineId());
+            r.setDescription(body.getDescription().strip());
             issues.saveAndFlush(r);
             return new Created(r.getId(), reference(r.getId()), r.getTarget());
         }
@@ -194,7 +287,7 @@ public final class IssueControllers {
             requireOwner();
             IssueReport r = issues.findById(id).filter(i -> i.getTarget() == IssueReport.Target.STORE)
                     .orElseThrow(() -> BusinessException.notFound("báo lỗi"));
-            return views.view(workflow.update(r, body.status(), body.response()));
+            return views.view(workflow.update(r, body.getStatus(), body.getResponse()));
         }
     }
 
@@ -211,8 +304,22 @@ public final class IssueControllers {
         private final IssueViews views;
         private final MachineRepository machines;
 
-        public record CreateBody(@NotNull IssueReport.Category category, UUID machineId,
-                                 @NotBlank @Size(max = 1000) String description) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class CreateBody {
+            @NotNull
+            private final IssueReport.Category category;
+            private final UUID machineId;
+            @NotBlank
+            @Size(max = 1000)
+            private final String description;
+
+            public CreateBody(IssueReport.Category category, UUID machineId, String description) {
+                this.category = category;
+                this.machineId = machineId;
+                this.description = description;
+            }
         }
 
         @PostMapping("/api/staff/support-tickets")
@@ -221,15 +328,15 @@ public final class IssueControllers {
         @Transactional
         public IssueView create(@Valid @RequestBody CreateBody body) {
             Actor.User me = Actor.user();
-            if (body.machineId() != null && !machines.existsById(body.machineId())) throw BusinessException.notFound("máy");
+            if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
             IssueReport.ReporterRole role = me.has(Role.OWNER) ? IssueReport.ReporterRole.OWNER : IssueReport.ReporterRole.STAFF;
             IssueReport r = new IssueReport();
-            r.setReporterId(me.id());
+            r.setReporterId(me.getId());
             r.setReporterRole(role);
-            r.setCategory(body.category());
-            r.setTarget(IssueReport.routeFor(body.category(), role));
-            r.setMachineId(body.machineId());
-            r.setDescription(body.description().strip());
+            r.setCategory(body.getCategory());
+            r.setTarget(IssueReport.routeFor(body.getCategory(), role));
+            r.setMachineId(body.getMachineId());
+            r.setDescription(body.getDescription().strip());
             issues.saveAndFlush(r);
             return views.view(r);
         }
@@ -255,7 +362,19 @@ public final class IssueControllers {
         private final IssueWorkflow workflow;
 
         /** Số ticket đang mở: tổng, theo nơi nhận và theo người gửi. */
-        public record Summary(long open, Map<IssueReport.Target, Long> byTarget, Map<IssueReport.ReporterRole, Long> byReporter) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class Summary {
+            private final long open;
+            private final Map<IssueReport.Target, Long> byTarget;
+            private final Map<IssueReport.ReporterRole, Long> byReporter;
+
+            public Summary(long open, Map<IssueReport.Target, Long> byTarget, Map<IssueReport.ReporterRole, Long> byReporter) {
+                this.open = open;
+                this.byTarget = byTarget;
+                this.byReporter = byReporter;
+            }
         }
 
         @GetMapping("/api/admin/tickets")
@@ -294,7 +413,7 @@ public final class IssueControllers {
         @Transactional
         public IssueView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
             IssueReport r = issues.findById(id).orElseThrow(() -> BusinessException.notFound("ticket"));
-            return views.view(workflow.update(r, body.status(), body.response()));
+            return views.view(workflow.update(r, body.getStatus(), body.getResponse()));
         }
     }
 

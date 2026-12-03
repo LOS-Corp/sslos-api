@@ -10,7 +10,10 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import com.laundry.security.Actor;
@@ -39,19 +42,80 @@ public class LockerAdminController {
     private final LockerCompartmentRepository compartments;
     private final AuditService audit;
 
-    public record CreateLocker(@NotBlank @Pattern(regexp = "^[A-Z0-9-]{1,10}$") String code,
-                               @Size(max = 120) String name,
-                               @Min(1) @Max(24) int compartments) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CreateLocker {
+        @NotBlank
+        @Pattern(regexp = "^[A-Z0-9-]{1,10}$")
+        private final String code;
+        @Size(max = 120)
+        private final String name;
+        @Min(1)
+        @Max(24)
+        private final int compartments;
+
+        public CreateLocker(String code, String name, int compartments) {
+            this.code = code;
+            this.name = name;
+            this.compartments = compartments;
+        }
     }
 
-    public record SyncCompartments(@Min(1) @Max(24) int count, @Size(max = 500) String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class SyncCompartments {
+        @Min(1)
+        @Max(24)
+        private final int count;
+        @Size(max = 500)
+        private final String reason;
+
+        public SyncCompartments(int count, String reason) {
+            this.count = count;
+            this.reason = reason;
+        }
     }
 
-    public record CompartmentView(UUID id, int no, String adminStatus, Boolean doorClosed, Boolean unlocked,
-                                  Instant stateUpdatedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CompartmentView {
+        private final UUID id;
+        private final int no;
+        private final String adminStatus;
+        private final Boolean doorClosed;
+        private final Boolean unlocked;
+        private final Instant stateUpdatedAt;
+
+        public CompartmentView(UUID id, int no, String adminStatus, Boolean doorClosed, Boolean unlocked, Instant stateUpdatedAt) {
+            this.id = id;
+            this.no = no;
+            this.adminStatus = adminStatus;
+            this.doorClosed = doorClosed;
+            this.unlocked = unlocked;
+            this.stateUpdatedAt = stateUpdatedAt;
+        }
     }
 
-    public record LockerView(UUID id, String code, String name, String adminStatus, List<CompartmentView> compartments) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LockerView {
+        private final UUID id;
+        private final String code;
+        private final String name;
+        private final String adminStatus;
+        private final List<CompartmentView> compartments;
+
+        public LockerView(UUID id, String code, String name, String adminStatus, List<CompartmentView> compartments) {
+            this.id = id;
+            this.code = code;
+            this.name = name;
+            this.adminStatus = adminStatus;
+            this.compartments = compartments;
+        }
     }
 
     @GetMapping({"/api/admin/lockers", "/api/owner/lockers", "/api/staff/lockers"})
@@ -64,19 +128,19 @@ public class LockerAdminController {
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public LockerView create(@Valid @RequestBody CreateLocker body) {
-        if (lockers.existsByCode(body.code())) throw new BusinessException(ErrorCode.CONFLICT, "Mã tủ đã tồn tại");
+        if (lockers.existsByCode(body.getCode())) throw new BusinessException(ErrorCode.CONFLICT, "Mã tủ đã tồn tại");
         Locker l = new Locker();
-        l.setCode(body.code());
-        l.setName(body.name());
+        l.setCode(body.getCode());
+        l.setName(body.getName());
         lockers.saveAndFlush(l);
-        compartments.saveAll(IntStream.rangeClosed(1, body.compartments()).mapToObj(no -> {
+        compartments.saveAll(IntStream.rangeClosed(1, body.getCompartments()).mapToObj(no -> {
             LockerCompartment c = new LockerCompartment();
             c.setLockerId(l.getId());
             c.setCompartmentNo(no);
             return c;
         }).toList());
         audit.user("LOCKER_CREATED", "locker", l.getId().toString(), "Thêm tủ " + l.getCode(), null,
-                Map.of("compartments", body.compartments()));
+                Map.of("compartments", body.getCompartments()));
         return view(l);
     }
 
@@ -92,7 +156,7 @@ public class LockerAdminController {
         Locker l = lockers.findById(id).orElseThrow(() -> BusinessException.notFound("tủ locker"));
         Set<Integer> existing = compartments.findByLockerIdOrderByCompartmentNo(id).stream()
                 .map(LockerCompartment::getCompartmentNo).collect(Collectors.toSet());
-        List<Integer> added = IntStream.rangeClosed(1, body.count()).filter(no -> !existing.contains(no)).boxed().toList();
+        List<Integer> added = IntStream.rangeClosed(1, body.getCount()).filter(no -> !existing.contains(no)).boxed().toList();
         if (!added.isEmpty()) {
             compartments.saveAll(added.stream().map(no -> {
                 LockerCompartment c = new LockerCompartment();
@@ -102,7 +166,7 @@ public class LockerAdminController {
             }).toList());
             compartments.flush();
             audit.user("LOCKER_COMPARTMENTS_ADDED", "locker", id.toString(),
-                    body.reason() == null || body.reason().isBlank() ? "Thêm ngăn cho tủ " + l.getCode() : body.reason().strip(),
+                    body.getReason() == null || body.getReason().isBlank() ? "Thêm ngăn cho tủ " + l.getCode() : body.getReason().strip(),
                     Map.of("compartments", existing.size()), Map.of("added", added));
         }
         return view(l);

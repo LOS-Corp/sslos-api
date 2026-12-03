@@ -35,18 +35,18 @@ class LaundryPricingTest {
                 new LaundryPricing.ItemInput(LaundryPricing.LineType.SPECIAL_ITEM, "Chăn", BigDecimal.ONE, 40_000),
                 new LaundryPricing.ItemInput(LaundryPricing.LineType.REJECTED_ITEM, "Áo da", BigDecimal.ONE, 0)));
         // 4,5 kg x 12.000 = 54.000; + chăn 40.000 = 94.000; phụ phí 50% = 47.000
-        assertThat(q.billableWeightKg()).isEqualByComparingTo("4.5");
-        assertThat(q.amount()).isEqualTo(141_000);
-        assertThat(q.lines()).extracting(LaundryPricing.Line::type).containsExactly(LaundryPricing.LineType.WEIGHT,
+        assertThat(q.getBillableWeightKg()).isEqualByComparingTo("4.5");
+        assertThat(q.getAmount()).isEqualTo(141_000);
+        assertThat(q.getLines()).extracting(LaundryPricing.Line::getType).containsExactly(LaundryPricing.LineType.WEIGHT,
                 LaundryPricing.LineType.SPECIAL_ITEM, LaundryPricing.LineType.REJECTED_ITEM,
                 LaundryPricing.LineType.EXPRESS_SURCHARGE);
-        assertThat(q.lines().get(2).amount()).isZero();
+        assertThat(q.getLines().get(2).getAmount()).isZero();
     }
 
     @Test
     void quoteNeverBelowPrepaidMinimum() {
         LaundryPricing.Quote q = LaundryPricing.quote(new BigDecimal("1.0"), MIN, STEP, 12_000, 0, 40_000, List.of());
-        assertThat(q.amount()).isEqualTo(40_000);
+        assertThat(q.getAmount()).isEqualTo(40_000);
     }
 
     @Test

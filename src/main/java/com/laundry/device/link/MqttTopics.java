@@ -3,6 +3,9 @@ package com.laundry.device.link;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 /**
  * The MQTT topic tree of the device link. The same names are hard-coded in the firmware
@@ -54,7 +57,18 @@ public final class MqttTopics {
     }
 
     /** A topic the backend receives: {@code channel} is {@code null} for presence. */
-    public record Inbound(String deviceId, String channel) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Inbound {
+        private final String deviceId;
+        private final String channel;
+
+        public Inbound(String deviceId, String channel) {
+            this.deviceId = deviceId;
+            this.channel = channel;
+        }
+
         public boolean isPresence() {
             return channel == null;
         }

@@ -14,7 +14,10 @@ import com.laundry.machine.MachineRepository;
 import com.laundry.order.OrderLeg;
 import com.laundry.order.OrderLegRepository;
 import com.laundry.security.Actor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,10 +44,47 @@ public class DeviceAdminService {
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
-    public record DeviceView(String id, Device.Type type, Device.LinkState linkState, String keyFingerprint,
-                             String firmwareVersion, UUID machineId, String machineCode, UUID lockerId,
-                             String lockerCode, boolean online, boolean connected, Instant lastSeenAt, String lastIp,
-                             Integer lastRssi, Instant approvedAt, Instant revokedAt, String revokeReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DeviceView {
+        private final String id;
+        private final Device.Type type;
+        private final Device.LinkState linkState;
+        private final String keyFingerprint;
+        private final String firmwareVersion;
+        private final UUID machineId;
+        private final String machineCode;
+        private final UUID lockerId;
+        private final String lockerCode;
+        private final boolean online;
+        private final boolean connected;
+        private final Instant lastSeenAt;
+        private final String lastIp;
+        private final Integer lastRssi;
+        private final Instant approvedAt;
+        private final Instant revokedAt;
+        private final String revokeReason;
+
+        public DeviceView(String id, Device.Type type, Device.LinkState linkState, String keyFingerprint, String firmwareVersion, UUID machineId, String machineCode, UUID lockerId, String lockerCode, boolean online, boolean connected, Instant lastSeenAt, String lastIp, Integer lastRssi, Instant approvedAt, Instant revokedAt, String revokeReason) {
+            this.id = id;
+            this.type = type;
+            this.linkState = linkState;
+            this.keyFingerprint = keyFingerprint;
+            this.firmwareVersion = firmwareVersion;
+            this.machineId = machineId;
+            this.machineCode = machineCode;
+            this.lockerId = lockerId;
+            this.lockerCode = lockerCode;
+            this.online = online;
+            this.connected = connected;
+            this.lastSeenAt = lastSeenAt;
+            this.lastIp = lastIp;
+            this.lastRssi = lastRssi;
+            this.approvedAt = approvedAt;
+            this.revokedAt = revokedAt;
+            this.revokeReason = revokeReason;
+        }
     }
 
     @Transactional(readOnly = true)

@@ -14,7 +14,10 @@ import com.laundry.machine.MachineReservationRepository;
 import com.laundry.security.Actor;
 import com.laundry.order.OrderLeg;
 import com.laundry.order.OrderLegRepository;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -68,15 +71,57 @@ public class MachineDeploymentService {
     @Value("${app.deployment.self-test-button-seconds:60}")
     private int buttonSeconds = 60;
 
-    public record ProvisioningView(String machineCode, DeploymentStatus deploymentStatus, String deviceId,
-                                   String deviceStatus, boolean deviceConnected, boolean online,
-                                   Instant lastHeartbeatAt, String firmwareVersion, Instant lastSelfTestAt,
-                                   Boolean lastSelfTestPassed, String lastSelfTestDetail, Instant maintenanceSince,
-                                   Instant commissionedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ProvisioningView {
+        private final String machineCode;
+        private final DeploymentStatus deploymentStatus;
+        private final String deviceId;
+        private final String deviceStatus;
+        private final boolean deviceConnected;
+        private final boolean online;
+        private final Instant lastHeartbeatAt;
+        private final String firmwareVersion;
+        private final Instant lastSelfTestAt;
+        private final Boolean lastSelfTestPassed;
+        private final String lastSelfTestDetail;
+        private final Instant maintenanceSince;
+        private final Instant commissionedAt;
+
+        public ProvisioningView(String machineCode, DeploymentStatus deploymentStatus, String deviceId, String deviceStatus, boolean deviceConnected, boolean online, Instant lastHeartbeatAt, String firmwareVersion, Instant lastSelfTestAt, Boolean lastSelfTestPassed, String lastSelfTestDetail, Instant maintenanceSince, Instant commissionedAt) {
+            this.machineCode = machineCode;
+            this.deploymentStatus = deploymentStatus;
+            this.deviceId = deviceId;
+            this.deviceStatus = deviceStatus;
+            this.deviceConnected = deviceConnected;
+            this.online = online;
+            this.lastHeartbeatAt = lastHeartbeatAt;
+            this.firmwareVersion = firmwareVersion;
+            this.lastSelfTestAt = lastSelfTestAt;
+            this.lastSelfTestPassed = lastSelfTestPassed;
+            this.lastSelfTestDetail = lastSelfTestDetail;
+            this.maintenanceSince = maintenanceSince;
+            this.commissionedAt = commissionedAt;
+        }
     }
 
     /** {@code commandId} dạng SELFTEST-&lt;uuid&gt;; uuid là id dòng device_commands (bo nhận và trả lại uuid trần). */
-    public record SelfTestReceipt(String commandId, int buttonTimeoutSeconds, String machineCode, String deviceId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class SelfTestReceipt {
+        private final String commandId;
+        private final int buttonTimeoutSeconds;
+        private final String machineCode;
+        private final String deviceId;
+
+        public SelfTestReceipt(String commandId, int buttonTimeoutSeconds, String machineCode, String deviceId) {
+            this.commandId = commandId;
+            this.buttonTimeoutSeconds = buttonTimeoutSeconds;
+            this.machineCode = machineCode;
+            this.deviceId = deviceId;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -187,10 +232,10 @@ public class MachineDeploymentService {
 
     @EventListener
     public void onEvent(DeviceEvents.Event e) {
-        if (e.machineId() == null || !"SELF_TEST_RESULT".equals(e.type())) return;
-        Machine m = machines.lock(e.machineId()).orElse(null);
+        if (e.getMachineId() == null || !"SELF_TEST_RESULT".equals(e.getType())) return;
+        Machine m = machines.lock(e.getMachineId()).orElse(null);
         if (m == null) return;
-        JsonNode b = e.body();
+        JsonNode b = e.getBody();
         UUID commandId = DeviceInbound.uuid(DeviceInbound.text(b, "commandId"));
         boolean current = commandId != null && commandId.equals(m.getSelfTestCommandId());
         // Kết quả của lệnh cũ (đã có lệnh mới) bỏ qua; kết quả trễ sau khi đã báo hết hạn vẫn nhận nếu đúng lệnh.
@@ -203,18 +248,18 @@ public class MachineDeploymentService {
         JsonNode checks = b.path("checks");
         String detail = mapper.writeValueAsString(checks.isObject() ? checks : mapper.createObjectNode());
         record(m, b.path("passed").asBoolean(false), detail);
-        audit.device(e.deviceId(), "MACHINE_SELF_TEST_RESULT", "machine", m.getId().toString(),
+        audit.device(e.getDeviceId(), "MACHINE_SELF_TEST_RESULT", "machine", m.getId().toString(),
                 Map.of("passed", m.getLastSelfTestPassed(), "commandId", String.valueOf(commandId)));
     }
 
     /** Bo từ chối lệnh SELF_TEST (ví dụ BUSY): kết thúc lượt kiểm tra là không đạt kèm lý do. */
     @EventListener
     public void onAck(DeviceEvents.CommandAck e) {
-        if (e.success() || e.commandId() == null || !SELF_TEST.equals(e.command())) return;
-        machines.findBySelfTestCommandId(e.commandId()).flatMap(x -> machines.lock(x.getId()))
-                .filter(m -> m.getDeploymentStatus() == DeploymentStatus.TESTING && e.commandId().equals(m.getSelfTestCommandId()))
-                .ifPresent(m -> record(m, false, json(Map.of("reason", e.reason() == null || e.reason().isBlank()
-                        ? "REJECTED" : e.reason()))));
+        if (e.isSuccess() || e.getCommandId() == null || !SELF_TEST.equals(e.getCommand())) return;
+        machines.findBySelfTestCommandId(e.getCommandId()).flatMap(x -> machines.lock(x.getId()))
+                .filter(m -> m.getDeploymentStatus() == DeploymentStatus.TESTING && e.getCommandId().equals(m.getSelfTestCommandId()))
+                .ifPresent(m -> record(m, false, json(Map.of("reason", e.getReason() == null || e.getReason().isBlank()
+                        ? "REJECTED" : e.getReason()))));
     }
 
     /** Self-test không có kết quả sau thời gian chờ: không đạt (NO_RESULT), cho chạy lại. */

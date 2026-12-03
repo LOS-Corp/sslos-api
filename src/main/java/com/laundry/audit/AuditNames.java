@@ -1,6 +1,10 @@
 package com.laundry.audit;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -36,7 +40,22 @@ class AuditNames {
             "machine_brand", "select id::text as id, name as label from machine_brands where id in (:ids)",
             "machine_model", "select id::text as id, name as label from machine_models where id in (:ids)");
 
-    record Names(Map<UUID, String> users, Map<String, String> kiosks, Map<String, Map<String, String>> entities) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    static final class Names {
+        private final Map<UUID, String> users;
+        private final Map<String, String> kiosks;
+        private final Map<String, Map<String, String>> entities;
+
+        /** Jackson đọc JSON qua constructor này (như record trước đây). */
+        @JsonCreator
+        Names(Map<UUID, String> users, Map<String, String> kiosks, Map<String, Map<String, String>> entities) {
+            this.users = users;
+            this.kiosks = kiosks;
+            this.entities = entities;
+        }
+
         String actor(AuditLog l) {
             if (l.getActorUserId() != null) return users.get(l.getActorUserId());
             if ("KIOSK".equals(l.getActorType()) && l.getActorRef() != null) return kiosks.get(l.getActorRef());

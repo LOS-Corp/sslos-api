@@ -40,7 +40,7 @@ public class AuthFilter extends OncePerRequestFilter {
         String kioskKey = request.getHeader(KIOSK_HEADER);
         if (header != null && header.startsWith("Bearer ")) {
             jwtService.parse(header.substring(7).trim()).ifPresent(user -> {
-                List<SimpleGrantedAuthority> authorities = user.roles().stream()
+                List<SimpleGrantedAuthority> authorities = user.getRoles().stream()
                         .map(r -> new SimpleGrantedAuthority(r.authority())).toList();
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(user, null, authorities));

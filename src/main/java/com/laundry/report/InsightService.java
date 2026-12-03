@@ -2,7 +2,10 @@ package com.laundry.report;
 
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Service;
@@ -49,20 +52,94 @@ public class InsightService {
     private final StoreService store;
     private final Clock clock;
 
-    public record MaintenanceSuggestion(UUID machineId, String code, String type, long runsSinceMaintenance,
-                                        Instant lastMaintenanceAt, long interruptions30d, String reason,
-                                        Instant suggestedStart, Instant suggestedEnd) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class MaintenanceSuggestion {
+        private final UUID machineId;
+        private final String code;
+        private final String type;
+        private final long runsSinceMaintenance;
+        private final Instant lastMaintenanceAt;
+        private final long interruptions30d;
+        private final String reason;
+        private final Instant suggestedStart;
+        private final Instant suggestedEnd;
+
+        public MaintenanceSuggestion(UUID machineId, String code, String type, long runsSinceMaintenance, Instant lastMaintenanceAt, long interruptions30d, String reason, Instant suggestedStart, Instant suggestedEnd) {
+            this.machineId = machineId;
+            this.code = code;
+            this.type = type;
+            this.runsSinceMaintenance = runsSinceMaintenance;
+            this.lastMaintenanceAt = lastMaintenanceAt;
+            this.interruptions30d = interruptions30d;
+            this.reason = reason;
+            this.suggestedStart = suggestedStart;
+            this.suggestedEnd = suggestedEnd;
+        }
     }
 
-    public record PromotionSuggestion(DayOfWeek dayOfWeek, LocalTime from, LocalTime to, double averageUtilizationPercent,
-                                      int suggestedDiscountPercent, String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class PromotionSuggestion {
+        private final DayOfWeek dayOfWeek;
+        private final LocalTime from;
+        private final LocalTime to;
+        private final double averageUtilizationPercent;
+        private final int suggestedDiscountPercent;
+        private final String reason;
+
+        public PromotionSuggestion(DayOfWeek dayOfWeek, LocalTime from, LocalTime to, double averageUtilizationPercent, int suggestedDiscountPercent, String reason) {
+            this.dayOfWeek = dayOfWeek;
+            this.from = from;
+            this.to = to;
+            this.averageUtilizationPercent = averageUtilizationPercent;
+            this.suggestedDiscountPercent = suggestedDiscountPercent;
+            this.reason = reason;
+        }
     }
 
-    public record Anomaly(String kind, UUID machineId, String code, String severity, String detail, Instant at) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Anomaly {
+        private final String kind;
+        private final UUID machineId;
+        private final String code;
+        private final String severity;
+        private final String detail;
+        private final Instant at;
+
+        public Anomaly(String kind, UUID machineId, String code, String severity, String detail, Instant at) {
+            this.kind = kind;
+            this.machineId = machineId;
+            this.code = code;
+            this.severity = severity;
+            this.detail = detail;
+            this.at = at;
+        }
     }
 
-    public record Insights(Instant generatedAt, int historyWeeks, String method, List<MaintenanceSuggestion> maintenance,
-                           List<PromotionSuggestion> promotions, List<Anomaly> anomalies) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Insights {
+        private final Instant generatedAt;
+        private final int historyWeeks;
+        private final String method;
+        private final List<MaintenanceSuggestion> maintenance;
+        private final List<PromotionSuggestion> promotions;
+        private final List<Anomaly> anomalies;
+
+        public Insights(Instant generatedAt, int historyWeeks, String method, List<MaintenanceSuggestion> maintenance, List<PromotionSuggestion> promotions, List<Anomaly> anomalies) {
+            this.generatedAt = generatedAt;
+            this.historyWeeks = historyWeeks;
+            this.method = method;
+            this.maintenance = maintenance;
+            this.promotions = promotions;
+            this.anomalies = anomalies;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -178,7 +255,7 @@ public class InsightService {
                 }
             }
         }
-        out.sort(Comparator.comparingDouble(PromotionSuggestion::averageUtilizationPercent));
+        out.sort(Comparator.comparingDouble(PromotionSuggestion::getAverageUtilizationPercent));
         return out;
     }
 
@@ -274,8 +351,8 @@ public class InsightService {
                         + " lượt, lệch xa trung bình " + round1(mean) + " lượt/ngày", at));
             }
         }
-        out.sort(Comparator.comparing((Anomaly x) -> x.severity().equals("HIGH") ? 0 : 1)
-                .thenComparing(x -> x.code() == null ? "" : x.code()));
+        out.sort(Comparator.comparing((Anomaly x) -> x.getSeverity().equals("HIGH") ? 0 : 1)
+                .thenComparing(x -> x.getCode() == null ? "" : x.getCode()));
         return out;
     }
 

@@ -62,7 +62,7 @@ public class MqttTransport implements MqttCallbackExtended {
     public void start() {
         // Backend vừa khởi động thì chưa biết bo nào online: presence (retained) sẽ báo lại.
         registry.allOffline();
-        accounts.ensureBackendAccount(properties.username(), properties.password());
+        accounts.ensureBackendAccount(properties.getUsername(), properties.getPassword());
         worker.execute(this::connect);
     }
 
@@ -102,8 +102,8 @@ public class MqttTransport implements MqttCallbackExtended {
             options.setKeepAliveInterval(20);
             options.setConnectionTimeout(10);
             options.setMaxInflight(200);
-            options.setUserName(properties.username());
-            options.setPassword(properties.password() == null ? new char[0] : properties.password().toCharArray());
+            options.setUserName(properties.getUsername());
+            options.setPassword(properties.getPassword() == null ? new char[0] : properties.getPassword().toCharArray());
             client.connect(options);
         } catch (MqttException e) {
             if (!reportedDown) {
@@ -149,9 +149,9 @@ public class MqttTransport implements MqttCallbackExtended {
 
     void handle(String topic, byte[] payload, boolean retained) {
         MqttTopics.Inbound in = MqttTopics.parse(topic).orElse(null);
-        if (in == null || !DeviceIds.isValid(in.deviceId()) || payload.length > DeviceFrame.MAX_PAYLOAD) return;
+        if (in == null || !DeviceIds.isValid(in.getDeviceId()) || payload.length > DeviceFrame.MAX_PAYLOAD) return;
         String text = new String(payload, StandardCharsets.UTF_8).strip();
-        String deviceId = in.deviceId();
+        String deviceId = in.getDeviceId();
         try {
             if (in.isPresence()) {
                 if (MqttTopics.ONLINE.equals(text)) {
@@ -164,7 +164,7 @@ public class MqttTransport implements MqttCallbackExtended {
                 return;
             }
             if (retained || text.isEmpty()) return;
-            hub.frameReceived(open(deviceId), in.channel(), text);
+            hub.frameReceived(open(deviceId), in.getChannel(), text);
         } catch (RuntimeException e) {
             log.error("[MQTT] {} {} handling failed", deviceId, topic, e);
         }

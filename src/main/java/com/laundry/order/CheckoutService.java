@@ -2,7 +2,10 @@ package com.laundry.order;
 
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,7 +24,21 @@ public class CheckoutService {
     private final VoucherService vouchers;
     private final OrderRepository orders;
 
-    public record Result(Order order, Voucher voucher, String noRewardReason, boolean printed) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Result {
+        private final Order order;
+        private final Voucher voucher;
+        private final String noRewardReason;
+        private final boolean printed;
+
+        public Result(Order order, Voucher voucher, String noRewardReason, boolean printed) {
+            this.order = order;
+            this.voucher = voucher;
+            this.noRewardReason = noRewardReason;
+            this.printed = printed;
+        }
     }
 
     @Transactional
@@ -32,6 +49,6 @@ public class CheckoutService {
         runs.unloadedByCustomer(orderId);
         Order o = orders.lock(orderId).orElseThrow();
         VoucherService.Reward reward = vouchers.rewardCheckout(o);
-        return new Result(o, reward.voucher(), reward.reason(), reward.printed());
+        return new Result(o, reward.getVoucher(), reward.getReason(), reward.isPrinted());
     }
 }
