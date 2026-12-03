@@ -49,10 +49,17 @@ public class KioskAuthService {
     }
 
     @Transactional
-    public Optional<Actor.Kiosk> authenticate(String apiKey) {
-        Optional<Kiosk> kiosk = kiosks.findByApiKeyHash(Tokens.sha256Hex(apiKey)).filter(Kiosk::isActive);
-        kiosk.ifPresent(this::touch);
-        return kiosk.map(k -> new Actor.Kiosk(k.getId(), k.getCode()));
+    public Actor.Kiosk authenticate(String apiKey) {
+        Optional<Kiosk> found = kiosks.findByApiKeyHash(Tokens.sha256Hex(apiKey));
+        if (!found.isPresent()) {
+            return null;
+        }
+        Kiosk kiosk = found.get();
+        if (!kiosk.isActive()) {
+            return null;
+        }
+        touch(kiosk);
+        return new Actor.Kiosk(kiosk.getId(), kiosk.getCode());
     }
 
     /**
@@ -60,17 +67,25 @@ public class KioskAuthService {
      * kiosk dùng chung.
      */
     @Transactional
-    public Optional<Actor.Kiosk> openKiosk() {
-        if (requireKey) return Optional.empty();
+    public Actor.Kiosk openKiosk() {
+        if (requireKey) {
+            return null;
+        }
         Optional<Kiosk> found = kiosks.findByCode(OPEN_KIOSK_CODE);
-        if (found.isEmpty()) {
+        if (!found.isPresent()) {
             // Khóa ngẫu nhiên không ai biết: kiosk này chỉ dùng được qua chế độ không khóa (hoặc ghép mã khi bật lại khóa).
             kiosks.insertIfMissing(OPEN_KIOSK_CODE, "Kiosk tại cửa hàng", Tokens.sha256Hex("kio_" + Tokens.random(32)));
             found = kiosks.findByCode(OPEN_KIOSK_CODE);
         }
-        Optional<Kiosk> kiosk = found.filter(Kiosk::isActive);
-        kiosk.ifPresent(this::touch);
-        return kiosk.map(k -> new Actor.Kiosk(k.getId(), k.getCode()));
+        if (!found.isPresent()) {
+            return null;
+        }
+        Kiosk kiosk = found.get();
+        if (!kiosk.isActive()) {
+            return null;
+        }
+        touch(kiosk);
+        return new Actor.Kiosk(kiosk.getId(), kiosk.getCode());
     }
 
     private void touch(Kiosk k) {

@@ -103,17 +103,27 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
 
     Principal authenticate(String header, String kioskKey) {
         if (kioskKey != null && !kioskKey.isBlank()) {
-            Actor.Kiosk kiosk = kioskAuth.authenticate(kioskKey.trim()).or(kioskAuth::openKiosk)
-                    .orElseThrow(() -> new MessageDeliveryException("Khóa kiosk không hợp lệ"));
+            Actor.Kiosk kiosk = kioskAuth.authenticate(kioskKey.trim());
+            if (kiosk == null) {
+                kiosk = kioskAuth.openKiosk();
+            }
+            if (kiosk == null) {
+                throw new MessageDeliveryException("Khóa kiosk không hợp lệ");
+            }
             return kioskPrincipal(kiosk);
         }
         if (header == null || !header.startsWith("Bearer ")) {
             // Kiosk ở chế độ không khóa (app.kiosk.require-key=false).
-            return kioskAuth.openKiosk().map(this::kioskPrincipal)
-                    .orElseThrow(() -> new MessageDeliveryException("Thiếu token"));
+            Actor.Kiosk openKiosk = kioskAuth.openKiosk();
+            if (openKiosk == null) {
+                throw new MessageDeliveryException("Thiếu token");
+            }
+            return kioskPrincipal(openKiosk);
         }
-        Actor.User user = jwt.parse(header.substring(7).trim())
-                .orElseThrow(() -> new MessageDeliveryException("Token không hợp lệ hoặc đã hết hạn"));
+        Actor.User user = jwt.parse(header.substring(7).trim());
+        if (user == null) {
+            throw new MessageDeliveryException("Token không hợp lệ hoặc đã hết hạn");
+        }
         if (user.getRoles().stream().noneMatch(OPERATORS::contains)) throw new MessageDeliveryException("Không có quyền");
         return new UsernamePasswordAuthenticationToken(user, null,
                 user.getRoles().stream().map(r -> new org.springframework.security.core.authority.SimpleGrantedAuthority(r.authority())).toList());

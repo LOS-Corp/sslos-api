@@ -43,16 +43,16 @@ class RealtimeConfigTest {
 
     @Test
     void acceptsActiveKioskKeyAndRejectsUnknownKey() {
-        when(kiosks.authenticate("good")).thenReturn(Optional.of(new Actor.Kiosk(UUID.randomUUID(), "K1")));
-        when(kiosks.authenticate("bad")).thenReturn(Optional.empty());
+        when(kiosks.authenticate("good")).thenReturn(new Actor.Kiosk(UUID.randomUUID(), "K1"));
+        when(kiosks.authenticate("bad")).thenReturn(null);
         assertThat(config.authenticate(null, "good")).isNotNull();
         assertThatThrownBy(() -> config.authenticate(null, "bad")).isInstanceOf(MessageDeliveryException.class);
     }
 
     @Test
     void keylessModeConnectsKioskWithoutAnyKey() {
-        when(kiosks.openKiosk()).thenReturn(Optional.of(new Actor.Kiosk(UUID.randomUUID(), "KIOSK")));
-        when(kiosks.authenticate("old")).thenReturn(Optional.empty());
+        when(kiosks.openKiosk()).thenReturn(new Actor.Kiosk(UUID.randomUUID(), "KIOSK"));
+        when(kiosks.authenticate("old")).thenReturn(null);
         assertThat(config.authenticate(null, null)).isNotNull();
         // Khóa cũ còn lưu trên máy kiosk vẫn kết nối được (rơi về kiosk dùng chung).
         assertThat(config.authenticate(null, "old")).isNotNull();

@@ -198,7 +198,7 @@ public class DeviceLinkHub {
             return;
         }
         if (session.authFailedAt != 0 && System.currentTimeMillis() - session.authFailedAt < AUTH_RETRY_MS) return;
-        Optional<byte[]> key = DeviceKeys.decodePublicKey(hello.getPublicKey());
+        Optional<byte[]> key = Optional.ofNullable(DeviceKeys.decodePublicKey(hello.getPublicKey()));
         if (key.isEmpty()) {
             session.authFailedAt = System.currentTimeMillis();
             write(connection, LinkState.of(LinkState.State.AUTH_FAILED, deviceId));

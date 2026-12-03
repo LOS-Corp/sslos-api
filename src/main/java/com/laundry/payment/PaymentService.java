@@ -75,7 +75,7 @@ public class PaymentService {
         intent.setPurpose(purpose);
         intent.setAmount(amount);
         intent.setExpiresAt(expiresAt);
-        Actor.current().ifPresent(a -> {
+        Optional.ofNullable(Actor.current()).ifPresent(a -> {
             if (a instanceof Actor.User u) intent.setCreatedBy(u.getId());
             if (a instanceof Actor.Kiosk k) intent.setKioskId(k.getId());
         });
@@ -110,7 +110,7 @@ public class PaymentService {
 
     /** Tiền payOS về (webhook). */
     @Transactional
-    public Optional<Payment> onGatewayPaid(long orderCode, long amount, String reference, String payerBin,
+    public Payment onGatewayPaid(long orderCode, long amount, String reference, String payerBin,
                                            String payerAccount, String payerName, Long webhookEventId) {
         return onGatewayPaid(Payment.Method.PAYOS, orderCode, amount, reference, payerBin, payerAccount, payerName,
                 webhookEventId);
@@ -121,41 +121,50 @@ public class PaymentService {
      * {@code reference} là mã giao dịch của cổng: cùng mã chỉ ghi một lần. Trả về payment đã ghi (CAPTURED hoặc REJECTED).
      */
     @Transactional
-    public Optional<Payment> onGatewayPaid(Payment.Method method, long orderCode, long amount, String reference,
-                                           String payerBin, String payerAccount, String payerName, Long webhookEventId) {
-        if (amount <= 0 || reference == null || reference.isBlank()) return Optional.empty();
+    public Payment onGatewayPaid(Payment.Method method, long orderCode, long amount, String reference,
+                                 String payerBin, String payerAccount, String payerName, Long webhookEventId) {
+        if (amount <= 0 || reference == null || reference.isBlank()) {
+            return null;
+        }
         List<UUID> seen = jdbc.queryForList("select id from payments where method = ? and provider_reference = ?",
                 UUID.class, method.name(), reference);
-        if (!seen.isEmpty()) return Optional.empty();   // cùng giao dịch ngân hàng: đã xử lý
+        if (!seen.isEmpty()) {
+            return null;   // cùng giao dịch ngân hàng: đã xử lý
+        }
         Instant now = clock.instant();
         Optional<PaymentIntent> found = intents.lockByOrderCode(orderCode);
-        Payment p = newPayment(found.map(PaymentIntent::getOrderId).orElse(null),
-                found.map(PaymentIntent::getId).orElse(null), method, amount, now);
+        UUID intentOrderId = null;
+        UUID intentId = null;
+        if (found.isPresent()) {
+            intentOrderId = found.get().getOrderId();
+            intentId = found.get().getId();
+        }
+        Payment p = newPayment(intentOrderId, intentId, method, amount, now);
         p.setProviderReference(reference);
         p.setPayerBankBin(payerBin);
         p.setPayerAccountNumber(payerAccount);
         p.setPayerAccountName(payerName);
         p.setWebhookEventId(webhookEventId);
-        if (found.isEmpty()) {
-            return Optional.of(reject(p, Payment.RejectReason.UNKNOWN_ORDER, Refund.Reason.AMOUNT_MISMATCH));
+        if (!found.isPresent()) {
+            return reject(p, Payment.RejectReason.UNKNOWN_ORDER, Refund.Reason.AMOUNT_MISMATCH);
         }
         PaymentIntent intent = found.get();
         if (intent.getStatus() == PaymentIntent.Status.PAID) {
-            return Optional.of(reject(p, Payment.RejectReason.INTENT_CLOSED, Refund.Reason.LATE_PAYMENT));
+            return reject(p, Payment.RejectReason.INTENT_CLOSED, Refund.Reason.LATE_PAYMENT);
         }
         if (intent.getStatus() != PaymentIntent.Status.PENDING
                 || now.isAfter(intent.getExpiresAt().plusSeconds(LATE_TOLERANCE_SECONDS))) {
-            return Optional.of(reject(p, Payment.RejectReason.LATE, Refund.Reason.LATE_PAYMENT));
+            return reject(p, Payment.RejectReason.LATE, Refund.Reason.LATE_PAYMENT);
         }
         if (amount != intent.getGatewayAmount()) {
-            return Optional.of(reject(p, Payment.RejectReason.AMOUNT_MISMATCH, Refund.Reason.AMOUNT_MISMATCH));
+            return reject(p, Payment.RejectReason.AMOUNT_MISMATCH, Refund.Reason.AMOUNT_MISMATCH);
         }
         Order order = orders.lock(intent.getOrderId()).orElseThrow();
         p.setStatus(Payment.Status.CAPTURED);
         payments.saveAndFlush(p);
         order.setPaidAmount(order.getPaidAmount() + amount);
         markPaid(intent, now);
-        return Optional.of(p);
+        return p;
     }
 
     /**

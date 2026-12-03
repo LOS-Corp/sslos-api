@@ -72,17 +72,23 @@ public final class StoreCalendar {
      * Dùng với end = lúc xong phần lấy đồ (§6.3).
      */
     public boolean fitsOpen(Instant start, Instant end) {
-        return windowContaining(start).filter(w -> !end.isAfter(w[1])).isPresent() && !closed(start, end);
+        return Optional.ofNullable(windowContaining(start)).filter(w -> !end.isAfter(w[1])).isPresent() && !closed(start, end);
     }
 
     /** Giờ đóng cửa của khung đang mở lúc {@code t}; rỗng khi đang đóng cửa. */
-    public Optional<Instant> closingAfter(Instant t) {
-        if (closed(t, t.plusSeconds(1))) return Optional.empty();
-        return windowContaining(t).map(w -> w[1]);
+    public Instant closingAfter(Instant t) {
+        if (closed(t, t.plusSeconds(1))) {
+            return null;
+        }
+        Instant[] window = windowContaining(t);
+        if (window == null) {
+            return null;
+        }
+        return window[1];
     }
 
     public boolean isOpen(Instant t) {
-        return closingAfter(t).isPresent();
+        return closingAfter(t) != null;
     }
 
     /** Có nhân viên trực lúc {@code t}. */
@@ -108,17 +114,19 @@ public final class StoreCalendar {
         return closures.stream().anyMatch(c -> c.getStartsAt().isBefore(end) && c.getEndsAt().isAfter(start));
     }
 
-    private Optional<Instant[]> windowContaining(Instant t) {
+    /** Khung giờ mở cửa chứa t: [mở, đóng]; null nếu t nằm ngoài giờ mở cửa. */
+    private Instant[] windowContaining(Instant t) {
         ZonedDateTime local = t.atZone(zone);
         LocalTime time = local.toLocalTime();
         for (Window w : open.getOrDefault(local.getDayOfWeek(), List.of())) {
             if (!time.isBefore(w.getOpens()) && time.isBefore(w.getCloses())) {
                 LocalDate d = local.toLocalDate();
-                return Optional.of(new Instant[]{d.atTime(w.getOpens()).atZone(zone).toInstant(),
-                        d.atTime(w.getCloses()).atZone(zone).toInstant()});
+                Instant opens = d.atTime(w.getOpens()).atZone(zone).toInstant();
+                Instant closes = d.atTime(w.getCloses()).atZone(zone).toInstant();
+                return new Instant[]{opens, closes};
             }
         }
-        return Optional.empty();
+        return null;
     }
 
     private static Map<DayOfWeek, List<Window>> group(List<StoreHour> hours, StoreHour.Kind kind) {

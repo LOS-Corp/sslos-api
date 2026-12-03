@@ -113,7 +113,7 @@ public class AttachmentService {
         a.setContentType(contentType);
         a.setSizeBytes(bytes.length);
         a.setSha256(sha256(bytes));
-        a.setUploadedBy(Actor.optionalUserId().orElse(null));
+        a.setUploadedBy(Actor.userIdOrNull());
         return repository.saveAndFlush(a);
     }
 

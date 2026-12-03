@@ -122,8 +122,10 @@ public class DeviceRegistrationService {
                   and expires_at >= ? and used_at is null returning nonce
                 """, String.class, nonce, deviceId, Timestamp.from(now));
         if (found.isEmpty()) throw new BusinessException(ErrorCode.INVALID_TOKEN, "Nonce không đúng hoặc đã hết hạn");
-        byte[] key = DeviceKeys.decodePublicKey(publicKey)
-                .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_FAILED, "publicKey không phải điểm P-256"));
+        byte[] key = DeviceKeys.decodePublicKey(publicKey);
+        if (key == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "publicKey không phải điểm P-256");
+        }
         if (!DeviceKeys.verify(key, DeviceKeys.registerMessage(deviceId, nonce), signature)) {
             log.warn("[IOT] Registration of {} from {}: bad signature", deviceId, clientAddress);
             throw new BusinessException(ErrorCode.INVALID_TOKEN, "Chữ ký không khớp khóa");

@@ -135,10 +135,14 @@ public final class PaymentControllers {
             if (!gateway.simulated(i.getGateway())) throw BusinessException.notFound("chức năng giả lập thanh toán");
             if (i.getPayosOrderCode() == null) return Map.of("result", "NO_GATEWAY_PART");
             long amount = body != null && body.getAmount() != null ? body.getAmount() : i.getGatewayAmount();
-            return payments.onGatewayPaid(PaymentGateways.methodOf(i), i.getPayosOrderCode(), amount, "SIM" + UUID.randomUUID().toString()
-                            .substring(0, 12), "970436", "0123456789", "NGUYEN VAN A", null)
-                    .<Map<String, Object>>map(p -> Map.of("result", p.getStatus().name(), "receiptNo", p.getReceiptNo()))
-                    .orElse(Map.of("result", "IGNORED"));
+            String reference = "SIM" + UUID.randomUUID().toString().substring(0, 12);
+            Payment p = payments.onGatewayPaid(PaymentGateways.methodOf(i), i.getPayosOrderCode(), amount, reference,
+                    "970436", "0123456789", "NGUYEN VAN A", null);
+            if (p == null) {
+                return Map.of("result", "IGNORED");
+            }
+            Map<String, Object> result = Map.of("result", p.getStatus().name(), "receiptNo", p.getReceiptNo());
+            return result;
         }
     }
 }

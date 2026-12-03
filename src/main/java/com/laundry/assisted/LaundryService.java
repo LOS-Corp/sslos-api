@@ -552,7 +552,7 @@ public class LaundryService {
         if (e.getLockerId() == null) return;
         JsonNode b = e.getBody();
         UUID commandId = uuid(b.path("accessId").asString(null));
-        Optional<DeviceCommand> cmd = devices.find(commandId).filter(c -> c.getLockerAssignmentId() != null);
+        Optional<DeviceCommand> cmd = Optional.ofNullable(devices.find(commandId)).filter(c -> c.getLockerAssignmentId() != null);
         if (cmd.isEmpty()) return;
         LockerAssignment a = assignments.lock(cmd.get().getLockerAssignmentId()).orElse(null);
         if (a == null) return;
@@ -1043,7 +1043,10 @@ public class LaundryService {
         o.setCancellationKind(kind);
         o.setCancelledAt(clock.instant());
         o.setCancelReason(why);
-        Actor.optionalUserId().ifPresent(o::setCancelledBy);
+        UUID cancelledBy = Actor.userIdOrNull();
+        if (cancelledBy != null) {
+            o.setCancelledBy(cancelledBy);
+        }
         orders.saveAndFlush(o);
         refunds.auto(o, refund, reason, why);
         if (before != Order.Status.HOLD) {

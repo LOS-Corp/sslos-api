@@ -101,8 +101,16 @@ public class DeviceCommandService {
         }
     }
 
-    public java.util.Optional<DeviceCommand> find(UUID id) {
-        return id == null ? java.util.Optional.empty() : commands.findById(id);
+    /** Lệnh theo id; null nếu id trống hoặc không có lệnh. */
+    public DeviceCommand find(UUID id) {
+        if (id == null) {
+            return null;
+        }
+        java.util.Optional<DeviceCommand> found = commands.findById(id);
+        if (!found.isPresent()) {
+            return null;
+        }
+        return found.get();
     }
 
     public Target machineTarget(UUID machineId) {

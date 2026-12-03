@@ -148,7 +148,7 @@ public class MqttTransport implements MqttCallbackExtended {
     }
 
     void handle(String topic, byte[] payload, boolean retained) {
-        MqttTopics.Inbound in = MqttTopics.parse(topic).orElse(null);
+        MqttTopics.Inbound in = MqttTopics.parse(topic);
         if (in == null || !DeviceIds.isValid(in.getDeviceId()) || payload.length > DeviceFrame.MAX_PAYLOAD) return;
         String text = new String(payload, StandardCharsets.UTF_8).strip();
         String deviceId = in.getDeviceId();

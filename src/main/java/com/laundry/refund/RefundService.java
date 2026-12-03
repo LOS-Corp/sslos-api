@@ -53,8 +53,10 @@ public class RefundService {
 
     /** Hoàn theo quy tắc cho một đơn; amount <= 0 thì bỏ qua. Gọi khi đã khóa dòng đơn. */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Optional<Refund> auto(Order order, long amount, Refund.Reason reason, String note) {
-        if (amount <= 0) return Optional.empty();
+    public Refund auto(Order order, long amount, Refund.Reason reason, String note) {
+        if (amount <= 0) {
+            return null;
+        }
         long refundable = order.getPaidAmount() - order.getRefundedAmount() - order.getForfeitedAmount();
         if (amount > refundable) {
             throw new BusinessException(ErrorCode.REFUND_EXCEEDS_PAID,
@@ -67,7 +69,7 @@ public class RefundService {
         execute(r);
         audit.system("REFUND_AUTO", "order", order.getId().toString(), reason.name(), null,
                 Map.of("amount", amount, "destination", r.getDestination()));
-        return Optional.of(r);
+        return r;
     }
 
     /** Tiền về nhưng không được ghi nhận cho đơn (muộn / sai số): hoàn đúng khoản đó. */

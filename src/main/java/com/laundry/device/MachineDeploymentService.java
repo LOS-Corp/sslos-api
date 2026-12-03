@@ -137,7 +137,7 @@ public class MachineDeploymentService {
     public ProvisioningView pair(String code, String deviceId) {
         if (deviceId == null || deviceId.isBlank()) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn thiết bị");
         Machine m = locked(code);
-        if (m.getDeploymentStatus() != DeploymentStatus.UNASSIGNED || boundDevice(m.getId()).isPresent()) {
+        if (m.getDeploymentStatus() != DeploymentStatus.UNASSIGNED || boundDevice(m.getId()) != null) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " đã gắn thiết bị; hủy liên kết trước");
         }
         Device d = devices.findById(deviceId.trim()).orElseThrow(() -> BusinessException.notFound("thiết bị"));
@@ -172,7 +172,7 @@ public class MachineDeploymentService {
         if (m.getDeploymentStatus() != DeploymentStatus.TEST_PASSED || !Boolean.TRUE.equals(m.getLastSelfTestPassed())) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " cần self-test đạt trước khi đưa vào hoạt động");
         }
-        Device d = boundDevice(m.getId()).orElseThrow(() -> new BusinessException(ErrorCode.DEVICE_STATE,
+        Device d = Optional.ofNullable(boundDevice(m.getId())).orElseThrow(() -> new BusinessException(ErrorCode.DEVICE_STATE,
                 "Máy " + m.getCode() + " chưa gắn thiết bị"));
         if (!hub.isConnected(d.getId())) throw new DeviceNotConnectedException("Thiết bị của máy " + m.getCode() + " đang ngoại tuyến");
         if (m.getAdminStatus() == Machine.AdminStatus.RETIRED) {
@@ -222,7 +222,7 @@ public class MachineDeploymentService {
     @Transactional
     public void unpair(String code) {
         Machine m = locked(code);
-        Device d = boundDevice(m.getId()).orElseThrow(() -> new BusinessException(ErrorCode.DEVICE_STATE,
+        Device d = Optional.ofNullable(boundDevice(m.getId())).orElseThrow(() -> new BusinessException(ErrorCode.DEVICE_STATE,
                 "Máy " + m.getCode() + " chưa gắn thiết bị"));
         requireNoOpenLegs(m, "hủy liên kết thiết bị");
         deviceAdmin.revoke(d.getId(), "Hủy liên kết từ mục Lắp đặt máy " + m.getCode());
@@ -315,8 +315,17 @@ public class MachineDeploymentService {
         }
     }
 
-    private Optional<Device> boundDevice(UUID machineId) {
-        return devices.findByMachineId(machineId).filter(d -> d.getLinkState() == Device.LinkState.BOUND);
+    /** Bo đang gắn với máy; null nếu chưa có. */
+    private Device boundDevice(UUID machineId) {
+        Optional<Device> found = devices.findByMachineId(machineId);
+        if (!found.isPresent()) {
+            return null;
+        }
+        Device device = found.get();
+        if (device.getLinkState() != Device.LinkState.BOUND) {
+            return null;
+        }
+        return device;
     }
 
     private Machine byCode(String code) {
@@ -332,7 +341,7 @@ public class MachineDeploymentService {
     }
 
     private ProvisioningView view(Machine m) {
-        Device d = boundDevice(m.getId()).orElse(null);
+        Device d = boundDevice(m.getId());
         if (d == null) {
             return new ProvisioningView(m.getCode(), m.getDeploymentStatus(), null, null, false, false, null, null,
                     m.getLastSelfTestAt(), m.getLastSelfTestPassed(), m.getLastSelfTestDetail(), m.getMaintenanceSince(),

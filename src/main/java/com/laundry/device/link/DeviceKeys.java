@@ -67,14 +67,17 @@ public final class DeviceKeys {
     }
 
     /** Decodes and checks a base64 public key; empty when it is not a P-256 point. */
-    public static Optional<byte[]> decodePublicKey(String base64) {
-        if (base64 == null || base64.isBlank() || base64.length() > 200) return Optional.empty();
+    /** Khoá công khai đã kiểm hợp lệ; null nếu chuỗi trống, quá dài hoặc không phải khoá. */
+    public static byte[] decodePublicKey(String base64) {
+        if (base64 == null || base64.isBlank() || base64.length() > 200) {
+            return null;
+        }
         try {
             byte[] raw = Base64.getDecoder().decode(base64.trim());
             toPublicKey(raw);
-            return Optional.of(raw);
+            return raw;
         } catch (IllegalArgumentException | GeneralSecurityException e) {
-            return Optional.empty();
+            return null;
         }
     }
 

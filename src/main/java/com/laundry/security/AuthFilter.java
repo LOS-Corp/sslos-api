@@ -13,8 +13,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Hai cách xác thực:
@@ -39,19 +39,30 @@ public class AuthFilter extends OncePerRequestFilter {
         String header = request.getHeader("Authorization");
         String kioskKey = request.getHeader(KIOSK_HEADER);
         if (header != null && header.startsWith("Bearer ")) {
-            jwtService.parse(header.substring(7).trim()).ifPresent(user -> {
-                List<SimpleGrantedAuthority> authorities = user.getRoles().stream()
-                        .map(r -> new SimpleGrantedAuthority(r.authority())).toList();
+            Actor.User user = jwtService.parse(header.substring(7).trim());
+            if (user != null) {
+                List<SimpleGrantedAuthority> authorities = new ArrayList<>();
+                for (Role role : user.getRoles()) {
+                    authorities.add(new SimpleGrantedAuthority(role.authority()));
+                }
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(user, null, authorities));
-            });
+            }
         } else {
             boolean hasKey = kioskKey != null && !kioskKey.isBlank();
             // Có khóa thì dùng khóa; không khóa (hoặc khóa cũ) mà đang tắt chế độ bắt buộc khóa: kiosk dùng chung.
-            Optional<Actor.Kiosk> kiosk = hasKey ? kioskAuth.authenticate(kioskKey.trim()) : Optional.empty();
-            if (kiosk.isEmpty() && request.getRequestURI().startsWith("/api/kiosk/")) kiosk = kioskAuth.openKiosk();
-            kiosk.ifPresent(k -> SecurityContextHolder.getContext().setAuthentication(
-                    new UsernamePasswordAuthenticationToken(k, null, List.of(new SimpleGrantedAuthority("ROLE_KIOSK")))));
+            Actor.Kiosk kiosk = null;
+            if (hasKey) {
+                kiosk = kioskAuth.authenticate(kioskKey.trim());
+            }
+            if (kiosk == null && request.getRequestURI().startsWith("/api/kiosk/")) {
+                kiosk = kioskAuth.openKiosk();
+            }
+            if (kiosk != null) {
+                List<SimpleGrantedAuthority> authorities = List.of(new SimpleGrantedAuthority("ROLE_KIOSK"));
+                SecurityContextHolder.getContext().setAuthentication(
+                        new UsernamePasswordAuthenticationToken(kiosk, null, authorities));
+            }
         }
         chain.doFilter(request, response);
     }

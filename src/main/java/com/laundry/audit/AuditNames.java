@@ -74,9 +74,9 @@ class AuditNames {
         Map<String, Set<UUID>> byType = new HashMap<>();
         for (AuditLog l : logs) {
             if (l.getActorUserId() != null) userIds.add(l.getActorUserId());
-            if ("KIOSK".equals(l.getActorType())) uuid(l.getActorRef()).ifPresent(kioskIds::add);
+            if ("KIOSK".equals(l.getActorType())) java.util.Optional.ofNullable(uuid(l.getActorRef())).ifPresent(kioskIds::add);
             if (l.getEntityType() != null && ENTITY_SQL.containsKey(l.getEntityType())) {
-                uuid(l.getEntityId()).ifPresent(id -> byType.computeIfAbsent(l.getEntityType(), k -> new HashSet<>()).add(id));
+                java.util.Optional.ofNullable(uuid(l.getEntityId())).ifPresent(id -> byType.computeIfAbsent(l.getEntityType(), k -> new HashSet<>()).add(id));
             }
         }
         Map<UUID, String> users = new HashMap<>();
@@ -97,12 +97,15 @@ class AuditNames {
         return out;
     }
 
-    private static java.util.Optional<UUID> uuid(String value) {
-        if (value == null) return java.util.Optional.empty();
+    /** UUID từ chuỗi; null nếu chuỗi trống hoặc không phải UUID. */
+    private static UUID uuid(String value) {
+        if (value == null) {
+            return null;
+        }
         try {
-            return java.util.Optional.of(UUID.fromString(value));
+            return UUID.fromString(value);
         } catch (IllegalArgumentException e) {
-            return java.util.Optional.empty();
+            return null;
         }
     }
 }

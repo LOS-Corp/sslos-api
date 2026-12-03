@@ -75,10 +75,22 @@ public final class MqttTopics {
     }
 
     /** Empty for any topic outside the inbound tree (or a malformed channel). */
-    public static Optional<Inbound> parse(String topic) {
-        if (topic == null) return Optional.empty();
+    /** Topic bo gửi lên; null nếu không phải topic hợp lệ. */
+    public static Inbound parse(String topic) {
+        if (topic == null) {
+            return null;
+        }
         Matcher m = INBOUND.matcher(topic);
-        if (!m.matches()) return Optional.empty();
-        return Optional.of(new Inbound(m.group(1), m.group(2) != null ? null : m.group(3)));
+        if (!m.matches()) {
+            return null;
+        }
+        String deviceId = m.group(1);
+        String channel;
+        if (m.group(2) != null) {
+            channel = null;
+        } else {
+            channel = m.group(3);
+        }
+        return new Inbound(deviceId, channel);
     }
 }

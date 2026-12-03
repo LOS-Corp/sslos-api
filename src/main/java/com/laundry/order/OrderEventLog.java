@@ -25,7 +25,7 @@ public class OrderEventLog {
     public void record(UUID orderId, String type, Order.Status from, Order.Status to, Map<String, ?> data) {
         String actorType = "SYSTEM";
         String actorId = null;
-        Actor actor = Actor.current().orElse(null);
+        Actor actor = Actor.current();
         if (actor instanceof Actor.User u) {
             actorType = "USER";
             actorId = u.getId().toString();

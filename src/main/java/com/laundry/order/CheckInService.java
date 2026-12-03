@@ -162,7 +162,7 @@ public class CheckInService {
     public Result switchMachine(UUID kioskId, UUID orderId, UUID machineId) {
         support.lockSchedule();
         Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
-        OrderLeg leg = currentLeg(o).orElseThrow(() -> new BusinessException(ErrorCode.ORDER_STATE));
+        OrderLeg leg = Optional.ofNullable(currentLeg(o)).orElseThrow(() -> new BusinessException(ErrorCode.ORDER_STATE));
         Alternative alt = alternatives(o, leg).stream().filter(a -> a.getMachineId().equals(machineId)).findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_UNAVAILABLE));
         Instant now = clock.instant();
@@ -184,7 +184,7 @@ public class CheckInService {
             }
         }
         List<OrderLeg> legs = support.legs(o.getId());
-        Optional<OrderLeg> current = currentLeg(o);
+        Optional<OrderLeg> current = Optional.ofNullable(currentLeg(o));
         if (current.isEmpty()) {
             OrderLeg running = legs.stream().filter(l -> l.getStatus() == OrderLeg.Status.RUNNING
                     || l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD).findFirst().orElse(null);
@@ -245,10 +245,29 @@ public class CheckInService {
                 "Mời ra máy số " + r.getMachineCode() + " bấm START trong " + window + " phút");
     }
 
-    private Optional<OrderLeg> currentLeg(Order o) {
-        return support.legs(o.getId()).stream().filter(OrderLeg::notStarted).findFirst()
-                .filter(l -> support.legs(o.getId()).stream().noneMatch(x -> x.getLegNo() < l.getLegNo()
-                        && (x.getStatus() == OrderLeg.Status.RUNNING || x.notStarted())));
+    /**
+     * Chặng đầu tiên chưa chạy của đơn; null nếu không có, hoặc còn chặng trước nó đang chạy / chưa chạy.
+     */
+    private OrderLeg currentLeg(Order o) {
+        List<OrderLeg> all = support.legs(o.getId());
+        OrderLeg first = null;
+        for (OrderLeg leg : all) {
+            if (leg.notStarted()) {
+                first = leg;
+                break;
+            }
+        }
+        if (first == null) {
+            return null;
+        }
+        for (OrderLeg other : all) {
+            boolean before = other.getLegNo() < first.getLegNo();
+            boolean busy = other.getStatus() == OrderLeg.Status.RUNNING || other.notStarted();
+            if (before && busy) {
+                return null;
+            }
+        }
+        return first;
     }
 
     /** Máy cùng loại, cùng giá, đang online, rảnh từ bây giờ tới hết khoảng giữ máy của khách. */

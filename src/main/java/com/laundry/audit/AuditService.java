@@ -31,7 +31,7 @@ public class AuditService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void user(String action, String entityType, String entityId, String reason, Object before, Object after) {
         AuditLog log = base(action, entityType, entityId, reason, before, after);
-        Actor actor = Actor.current().orElse(null);
+        Actor actor = Actor.current();
         if (actor instanceof Actor.User u) {
             log.setActorType("USER");
             log.setActorUserId(u.getId());

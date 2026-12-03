@@ -94,7 +94,7 @@ public class WalletService {
         e.setHeldAfter(held);
         e.setIdempotencyKey(key);
         e.setNote(note);
-        e.setCreatedBy(Actor.optionalUserId().orElse(null));
+        e.setCreatedBy(Actor.userIdOrNull());
         link.accept(e);
         return ledger.save(e);
     }

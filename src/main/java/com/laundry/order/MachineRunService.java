@@ -72,7 +72,7 @@ public class MachineRunService {
         JsonNode b = e.getBody();
         UUID authorizationId = uuid(b.path("authorizationId").asString(null));
         // Quyền chạy không gắn chặng đơn tự phục vụ (giặt hộ do nhân viên chạy máy): LaundryMachineService xử lý.
-        if (commands.find(authorizationId).filter(c -> "AUTHORIZE_START".equals(c.getCommandType())
+        if (Optional.ofNullable(commands.find(authorizationId)).filter(c -> "AUTHORIZE_START".equals(c.getCommandType())
                 && c.getOrderLegId() == null).isPresent()) return;
         switch (e.getType()) {
             case "START_REQUEST" -> startRequest(e, authorizationId, b);
@@ -90,7 +90,7 @@ public class MachineRunService {
 
     /** Khách bấm START: duyệt nếu kích hoạt còn hiệu lực và đơn đã trả đủ. Bo chờ tối đa 5 s. */
     private void startRequest(DeviceEvents.Auth e, UUID authorizationId, JsonNode b) {
-        Optional<OrderLeg> found = legOf(e, authorizationId);
+        Optional<OrderLeg> found = Optional.ofNullable(legOf(e, authorizationId));
         Instant now = clock.instant();
         String denied = null;
         OrderLeg leg = found.orElse(null);
@@ -117,7 +117,7 @@ public class MachineRunService {
 
     @Transactional
     public void started(DeviceEvents.Auth e, UUID authorizationId) {
-        OrderLeg leg = legOf(e, authorizationId).flatMap(l -> legs.lock(l.getId())).orElse(null);
+        OrderLeg leg = Optional.ofNullable(legOf(e, authorizationId)).flatMap(l -> legs.lock(l.getId())).orElse(null);
         if (leg == null || (leg.getStatus() != OrderLeg.Status.ACTIVATED && leg.getStatus() != OrderLeg.Status.SCHEDULED)) return;
         Order o = orders.lock(leg.getOrderId()).orElseThrow();
         OrderPolicy p = support.policy(o);
@@ -142,7 +142,7 @@ public class MachineRunService {
     /** Kích hoạt hết hiệu lực trên máy (hết 3 phút, máy từ chối...): khách quét lại QR để kích hoạt lại. */
     @Transactional
     public void activationEnded(DeviceEvents.Auth e, UUID authorizationId, String why) {
-        legOf(e, authorizationId).flatMap(l -> legs.lock(l.getId()))
+        Optional.ofNullable(legOf(e, authorizationId)).flatMap(l -> legs.lock(l.getId()))
                 .filter(l -> l.getStatus() == OrderLeg.Status.ACTIVATED)
                 .filter(l -> isLatestAuthorization(l, authorizationId))
                 .ifPresent(l -> {
@@ -154,7 +154,7 @@ public class MachineRunService {
 
     /** Máy giặt có cân: tự phục vụ không cân đồ (§4.1), luôn cho chạy. */
     private void loadWeighed(DeviceEvents.Auth e, UUID authorizationId) {
-        OrderLeg leg = legOf(e, authorizationId).orElse(null);
+        OrderLeg leg = legOf(e, authorizationId);
         long seconds = leg == null || leg.getActivationExpiresAt() == null ? 60
                 : Math.max(10, Duration.between(clock.instant(), leg.getActivationExpiresAt()).toSeconds());
         commands.trySend(new DeviceCommandService.Target(e.getDeviceId(), e.getBody().path("machineId").asString("")),
@@ -428,15 +428,34 @@ public class MachineRunService {
 
     // ==================================================================================
 
-    private Optional<OrderLeg> legOf(DeviceEvents.Auth e, UUID authorizationId) {
-        return commands.find(authorizationId)
-                .filter(c -> c.getDeviceId().equals(e.getDeviceId()) && "AUTHORIZE_START".equals(c.getCommandType()))
-                .map(DeviceCommand::getOrderLegId).flatMap(legs::findById)
-                .filter(l -> l.getMachineId().equals(e.getMachineId()));
+    /** Chặng mà lệnh AUTHORIZE_START này đã mở trên đúng bo / đúng máy; null nếu không khớp. */
+    private OrderLeg legOf(DeviceEvents.Auth e, UUID authorizationId) {
+        DeviceCommand command = commands.find(authorizationId);
+        if (command == null) {
+            return null;
+        }
+        boolean sameDevice = command.getDeviceId().equals(e.getDeviceId());
+        boolean authorize = "AUTHORIZE_START".equals(command.getCommandType());
+        if (!sameDevice || !authorize) {
+            return null;
+        }
+        UUID legId = command.getOrderLegId();
+        if (legId == null) {
+            return null;
+        }
+        Optional<OrderLeg> found = legs.findById(legId);
+        if (!found.isPresent()) {
+            return null;
+        }
+        OrderLeg leg = found.get();
+        if (!leg.getMachineId().equals(e.getMachineId())) {
+            return null;
+        }
+        return leg;
     }
 
     private boolean isLatestAuthorization(OrderLeg leg, UUID authorizationId) {
-        return commands.find(authorizationId).map(c -> c.getCreatedAt() == null || leg.getActivatedAt() == null
+        return Optional.ofNullable(commands.find(authorizationId)).map(c -> c.getCreatedAt() == null || leg.getActivatedAt() == null
                 || !c.getCreatedAt().isBefore(leg.getActivatedAt().minusSeconds(2))).orElse(false);
     }
 

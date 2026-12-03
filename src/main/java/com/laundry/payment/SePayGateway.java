@@ -177,8 +177,11 @@ public class SePayGateway {
      * cấu trúc trả về, nên đọc mềm: tìm order_status / order_amount / transaction_id ở bất kỳ đâu trong JSON.
      * Chưa có đơn (khách chưa mở trang SePay) hoặc lỗi: empty.
      */
-    public Optional<OrderStatus> status(long code) {
-        if (!props.configured()) return Optional.empty();
+    /** Trạng thái đơn ở SePay; null nếu chưa cấu hình hoặc không đọc được. */
+    public OrderStatus status(long code) {
+        if (!props.configured()) {
+            return null;
+        }
         try {
             String body = http.get().uri("/v1/order/detail/{invoice}", invoice(code))
                     .header("Authorization", basicAuth()).accept(MediaType.APPLICATION_JSON)
@@ -186,11 +189,15 @@ public class SePayGateway {
             JsonNode json = mapper.readTree(body);
             String status = text(json.findValue("order_status"));
             String amount = text(json.findValue("order_amount"));
-            return Optional.of(new OrderStatus("CAPTURED".equalsIgnoreCase(status),
-                    amount == null ? 0 : (long) Double.parseDouble(amount), text(json.findValue("transaction_id"))));
+            boolean captured = "CAPTURED".equalsIgnoreCase(status);
+            long paidAmount = 0;
+            if (amount != null) {
+                paidAmount = (long) Double.parseDouble(amount);
+            }
+            return new OrderStatus(captured, paidAmount, text(json.findValue("transaction_id")));
         } catch (RuntimeException e) {
             log.debug("SePay order {} not available: {}", invoice(code), e.getMessage());
-            return Optional.empty();
+            return null;
         }
     }
 

@@ -358,7 +358,7 @@ public class LaundryMachineService {
         run.setStartedAt(now);
         run.setExpectedEndAt(now.plus(Duration.ofMinutes(run.getCycleMinutes())));
         // Bấm START sớm: trả phần thời gian chờ cho khách tự phục vụ.
-        reservation(run).ifPresent(r -> {
+        java.util.Optional.ofNullable(reservation(run)).ifPresent(r -> {
             Instant end = run.getExpectedEndAt().plus(Duration.ofMinutes(UNLOAD_MINUTES));
             if (end.isBefore(r.getEndsAt())) {
                 r.setStartsAt(now.isBefore(r.getStartsAt()) ? now : r.getStartsAt());
@@ -440,7 +440,7 @@ public class LaundryMachineService {
         run.setStatus(status);
         run.setFinishedAt(now);
         run.setFailureReason(reason);
-        reservation(run).ifPresent(r -> {
+        java.util.Optional.ofNullable(reservation(run)).ifPresent(r -> {
             Instant end = now.plus(Duration.ofMinutes(UNLOAD_MINUTES));
             if (keepForUnload && end.isAfter(r.getStartsAt())) {
                 if (end.isBefore(r.getEndsAt())) r.setEndsAt(end);
@@ -452,9 +452,19 @@ public class LaundryMachineService {
         realtime.machineChanged(run.getMachineId(), "LAUNDRY_" + status.name());
     }
 
-    private java.util.Optional<MachineReservation> reservation(LaundryMachineRun run) {
-        return run.getReservationId() == null ? java.util.Optional.empty()
-                : reservations.findById(run.getReservationId()).filter(MachineReservation::isActive);
+    private MachineReservation reservation(LaundryMachineRun run) {
+        if (run.getReservationId() == null) {
+            return null;
+        }
+        java.util.Optional<MachineReservation> found = reservations.findById(run.getReservationId());
+        if (!found.isPresent()) {
+            return null;
+        }
+        MachineReservation reservation = found.get();
+        if (!reservation.isActive()) {
+            return null;
+        }
+        return reservation;
     }
 
     /** Khoảng giữ máy để lấy đồ ra của các mẻ đã xong của đơn (đơn được chạy mẻ tiếp trên máy đó ngay). */

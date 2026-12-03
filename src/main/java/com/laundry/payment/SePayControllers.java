@@ -156,7 +156,7 @@ public final class SePayControllers {
             for (Map<String, Object> row : pending) {
                 long code = ((Number) row.get("payos_order_code")).longValue();
                 long expected = ((Number) row.get("gateway_amount")).longValue();
-                sepay.status(code).filter(SePayGateway.OrderStatus::isPaid).ifPresent(s -> {
+                java.util.Optional.ofNullable(sepay.status(code)).filter(SePayGateway.OrderStatus::isPaid).ifPresent(s -> {
                     try {
                         payments.onGatewayPaid(Payment.Method.SEPAY, code, s.getAmount() > 0 ? s.getAmount() : expected,
                                 SePayGateway.invoice(code), null, null, null, null);

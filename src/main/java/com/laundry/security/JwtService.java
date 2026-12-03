@@ -57,7 +57,8 @@ public class JwtService {
                 .compact();
     }
 
-    public Optional<Actor.User> parse(String token) {
+    /** Người dùng trong token; null nếu token sai / hết hạn. */
+    public Actor.User parse(String token) {
         try {
             Claims claims = Jwts.parser().verifyWith(key).requireIssuer(issuer)
                     .clock(() -> Date.from(clock.instant())).build()
@@ -73,10 +74,11 @@ public class JwtService {
                     }
                 }
             }
-            return Optional.of(new Actor.User(UUID.fromString(claims.getSubject()),
-                    claims.get("email", String.class), Set.copyOf(roles)));
+            UUID userId = UUID.fromString(claims.getSubject());
+            String email = claims.get("email", String.class);
+            return new Actor.User(userId, email, Set.copyOf(roles));
         } catch (JwtException | IllegalArgumentException e) {
-            return Optional.empty();
+            return null;
         }
     }
 }

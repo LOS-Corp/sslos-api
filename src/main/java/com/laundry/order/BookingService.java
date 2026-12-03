@@ -523,7 +523,10 @@ public class BookingService {
         o.setCancellationKind(outcome.getKind());
         o.setCancelledAt(now);
         o.setCancelReason(why);
-        com.laundry.security.Actor.optionalUserId().ifPresent(o::setCancelledBy);
+        UUID cancelledBy = com.laundry.security.Actor.userIdOrNull();
+        if (cancelledBy != null) {
+            o.setCancelledBy(cancelledBy);
+        }
         orders.saveAndFlush(o);
         refunds.auto(o, outcome.getRefund(), outcome.getReason(), why);
         // Hủy miễn phí / chưa trả / lỗi cửa hàng mà máy chưa chạy: mã giảm giá đã dùng được trả lại cho khách.
