@@ -16,6 +16,7 @@ import com.laundry.order.BookingSupport;
 import com.laundry.order.Order;
 import com.laundry.order.OrderEventLog;
 import com.laundry.order.OrderRepository;
+import com.laundry.order.ScheduleSnapshot;
 import com.laundry.realtime.RealtimePublisher;
 import com.laundry.security.Actor;
 import lombok.EqualsAndHashCode;
@@ -35,10 +36,14 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -109,16 +114,29 @@ public class LaundryMachineService {
     @Transactional(readOnly = true)
     public List<MachineOption> options(UUID orderId, LaundryJob.Step step) {
         Machine.Type type = machineType(step);
-        List<Machine> list = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(type).stream()
-                .filter(m -> m.getAdminStatus() != Machine.AdminStatus.RETIRED).toList();
+        List<Machine> allOfType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(type);
+        List<Machine> list = new ArrayList<>();
+        for (Machine m : allOfType) {
+            if (m.getAdminStatus() != Machine.AdminStatus.RETIRED) {
+                list.add(m);
+            }
+        }
         Instant now = clock.instant();
-        var snapshot = support.snapshot(list.stream().map(Machine::getId).toList(), now,
-                now.plus(Duration.ofHours(24)));
-        Map<UUID, UUID> runningLaundry = runs.findByMachineIdInAndStatusIn(list.stream().map(Machine::getId).toList(), OPEN)
-                .stream().collect(java.util.stream.Collectors.toMap(LaundryMachineRun::getMachineId,
-                        LaundryMachineRun::getOrderId, (a, b) -> a));
+        List<UUID> machineIds = machineIds(list);
+        ScheduleSnapshot snapshot = support.snapshot(machineIds, now, now.plus(Duration.ofHours(24)));
+        // Máy → đơn giặt hộ đang chạy trên máy (trùng máy thì giữ lượt đầu tiên).
+        List<LaundryMachineRun> openRuns = runs.findByMachineIdInAndStatusIn(machineIds(list), OPEN);
+        Map<UUID, UUID> runningLaundry = new HashMap<>();
+        for (LaundryMachineRun run : openRuns) {
+            UUID machineId = run.getMachineId();
+            UUID runOrderId = run.getOrderId();
+            if (!runningLaundry.containsKey(machineId)) {
+                runningLaundry.put(machineId, runOrderId);
+            }
+        }
         Set<UUID> own = ownUnloadReservations(orderId);
-        return list.stream().map(m -> {
+        List<MachineOption> result = new ArrayList<>();
+        for (Machine m : list) {
             int cycle = cycleMinutes(m);
             Instant end = windowEnd(now, cycle);
             String why = null;
@@ -127,13 +145,32 @@ public class LaundryMachineService {
             else if (runningLaundry.containsKey(m.getId())) {
                 why = orderId.equals(runningLaundry.get(m.getId())) ? "Đang chạy mẻ khác của đơn này" : "Đang chạy đơn giặt hộ khác";
             }
-            else if (!snapshot.free(m.getId(), now, end, null) && reservations.overlapping(m.getId(), now, end).stream()
-                    .anyMatch(x -> !own.contains(x.getId()))) {
+            else if (!snapshot.free(m.getId(), now, end, null) && hasOtherReservation(m.getId(), now, end, own)) {
                 why = "Có khách dùng / đặt trong " + (AUTHORIZE_MINUTES + cycle + UNLOAD_MINUTES) + " phút tới";
             }
-            return new MachineOption(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                    cycle, why == null, why);
-        }).toList();
+            result.add(new MachineOption(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
+                    cycle, why == null, why));
+        }
+        return result;
+    }
+
+    private static List<UUID> machineIds(List<Machine> list) {
+        List<UUID> ids = new ArrayList<>();
+        for (Machine m : list) {
+            ids.add(m.getId());
+        }
+        return ids;
+    }
+
+    /** Có phiếu giữ máy trong [from, to) không phải khoảng lấy đồ ra của chính đơn này. */
+    private boolean hasOtherReservation(UUID machineId, Instant from, Instant to, Set<UUID> own) {
+        List<MachineReservation> overlapping = reservations.overlapping(machineId, from, to);
+        for (MachineReservation x : overlapping) {
+            if (!own.contains(x.getId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Chọn máy cho bước giặt / sấy: giữ máy, gửi quyền chạy; nhân viên bấm START trên máy trong 10 phút. */
@@ -151,11 +188,18 @@ public class LaundryMachineService {
         }
         Instant now = clock.instant();
         // Một đơn được chạy nhiều máy (đồ nhiều hơn sức chứa một máy), nhưng không chạy bước sau khi bước trước còn máy chạy.
-        runs.findByOrderIdAndStatusIn(orderId, OPEN).stream().filter(r -> r.getStep() != step).findFirst().ifPresent(open -> {
-            throw new BusinessException(ErrorCode.ORDER_STATE, "Máy " + code(open.getMachineId())
-                    + " của bước trước vẫn đang mở: chờ xong hoặc hủy lượt đó trước");
-        });
-        Machine m = machines.lock(machineId).orElseThrow(() -> BusinessException.notFound("máy"));
+        List<LaundryMachineRun> openRuns = runs.findByOrderIdAndStatusIn(orderId, OPEN);
+        for (LaundryMachineRun open : openRuns) {
+            if (open.getStep() != step) {
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Máy " + code(open.getMachineId())
+                        + " của bước trước vẫn đang mở: chờ xong hoặc hủy lượt đó trước");
+            }
+        }
+        Optional<Machine> foundMachine = machines.lock(machineId);
+        if (!foundMachine.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        Machine m = foundMachine.get();
         if (m.getMachineType() != type) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, step == LaundryJob.Step.WASHING
                     ? "Bước giặt cần chọn máy giặt" : "Bước sấy cần chọn máy sấy");
@@ -171,10 +215,14 @@ public class LaundryMachineService {
         Instant end = windowEnd(now, cycle);
         // Mẻ trước của chính đơn này trên máy đã xong (đang giữ thêm để lấy đồ ra): nhả để chạy mẻ tiếp ngay.
         for (UUID rid : ownUnloadReservations(orderId)) {
-            reservations.findById(rid).filter(x -> x.getMachineId().equals(m.getId())).ifPresent(x -> {
-                x.setActive(false);
-                reservations.saveAndFlush(x);
-            });
+            Optional<MachineReservation> found = reservations.findById(rid);
+            if (found.isPresent()) {
+                MachineReservation x = found.get();
+                if (x.getMachineId().equals(m.getId())) {
+                    x.setActive(false);
+                    reservations.saveAndFlush(x);
+                }
+            }
         }
         support.releaseExpiredHolds(m.getId(), now, end);
         if (!reservations.overlapping(m.getId(), now, end).isEmpty()) {
@@ -262,9 +310,18 @@ public class LaundryMachineService {
         // Nhân viên kết thúc mẻ: máy còn kết nối và đang chạy thì gửi STOP để tắt máy; máy mất kết nối thì chỉ ghi nhận.
         boolean stopped = false;
         if (commands.isOnline(run.getMachineId())) {
-            JsonNode s = devices.findByMachineId(run.getMachineId()).map(Device::getLastStatus)
-                    .map(json -> { try { return mapper.readTree(json); } catch (RuntimeException e) { return null; } })
-                    .orElse(null);
+            JsonNode s = null;
+            Optional<Device> device = devices.findByMachineId(run.getMachineId());
+            if (device.isPresent()) {
+                String json = device.get().getLastStatus();
+                if (json != null) {
+                    try {
+                        s = mapper.readTree(json);
+                    } catch (RuntimeException e) {
+                        s = null;
+                    }
+                }
+            }
             if (s == null || s.path("running").asBoolean(true)) {
                 try {
                     stopped = commands.trySend(commands.machineTarget(run.getMachineId()), new DeviceCommandService.Spec(
@@ -282,7 +339,11 @@ public class LaundryMachineService {
     /** Job: quá thời gian bấm START. */
     @Transactional
     public void expireAuthorization(UUID runId) {
-        LaundryMachineRun run = runs.lock(runId).orElse(null);
+        Optional<LaundryMachineRun> locked = runs.lock(runId);
+        LaundryMachineRun run = null;
+        if (locked.isPresent()) {
+            run = locked.get();
+        }
         if (run == null || run.getStatus() != LaundryMachineRun.Status.AUTHORIZED
                 || run.getAuthorizedUntil().isAfter(clock.instant())) return;
         try {
@@ -307,26 +368,39 @@ public class LaundryMachineService {
         JsonNode b = e.getBody();
         UUID authorizationId = uuid(b.path("authorizationId").asString(null));
         if (authorizationId == null) return;
-        LaundryMachineRun found = runs.findByAuthorizationId(authorizationId)
-                .filter(r -> r.getMachineId().equals(e.getMachineId())).orElse(null);
-        if (found == null) return;
-        LaundryMachineRun run = runs.lock(found.getId()).orElseThrow();
+        Optional<LaundryMachineRun> byAuthorization = runs.findByAuthorizationId(authorizationId);
+        if (!byAuthorization.isPresent()) return;
+        LaundryMachineRun found = byAuthorization.get();
+        if (!found.getMachineId().equals(e.getMachineId())) return;
+        LaundryMachineRun run = runs.lock(found.getId()).get();
         switch (e.getType()) {
-            case "START_REQUEST" -> startRequest(e, run, b);
-            case "STARTED" -> started(e, run);
-            case "AUTH_ACK" -> {
+            case "START_REQUEST":
+                startRequest(e, run, b);
+                break;
+            case "STARTED":
+                started(e, run);
+                break;
+            case "AUTH_ACK":
                 if (!b.path("success").asBoolean(false)) {
                     deviceFailed(e, run, "Máy từ chối nhận lệnh: " + b.path("reason").asString(""));
                 }
+                break;
+            case "START_REJECTED":
+            case "START_FAILED":
+            case "AUTH_EXPIRED":
+                deviceFailed(e, run, "Máy không chạy (" + e.getType() + " " + b.path("reason").asString("") + ")");
+                break;
+            case "LOAD_WEIGHED": {
+                long secondsLeft = Duration.between(clock.instant(), run.getAuthorizedUntil()).toSeconds();
+                commands.trySend(new DeviceCommandService.Target(e.getDeviceId(),
+                                b.path("machineId").asString("")), DeviceCommandService.Spec.system("LOAD_VERDICT",
+                        Map.of("authorizationId", authorizationId.toString(), "accepted", true, "reason", "",
+                                "expiresInSeconds", Math.max(10, secondsLeft))));
+                break;
             }
-            case "START_REJECTED", "START_FAILED", "AUTH_EXPIRED" ->
-                    deviceFailed(e, run, "Máy không chạy (" + e.getType() + " " + b.path("reason").asString("") + ")");
-            case "LOAD_WEIGHED" -> commands.trySend(new DeviceCommandService.Target(e.getDeviceId(),
-                            b.path("machineId").asString("")), DeviceCommandService.Spec.system("LOAD_VERDICT",
-                    Map.of("authorizationId", authorizationId.toString(), "accepted", true, "reason", "",
-                            "expiresInSeconds", Math.max(10, Duration.between(clock.instant(), run.getAuthorizedUntil())
-                                    .toSeconds()))));
-            default -> log.debug("[LAUNDRY RUN] {} auth {} ignored", e.getDeviceId(), e.getType());
+            default:
+                log.debug("[LAUNDRY RUN] {} auth {} ignored", e.getDeviceId(), e.getType());
+                break;
         }
     }
 
@@ -336,7 +410,7 @@ public class LaundryMachineService {
         String denied = null;
         if (run.getStatus() != LaundryMachineRun.Status.AUTHORIZED) denied = "NOT_ACTIVATED";
         else if (now.isAfter(run.getAuthorizedUntil().plusSeconds(5))) denied = "EXPIRED";
-        else if (orders.findById(run.getOrderId()).map(o -> !o.isOpen()).orElse(true)) denied = "ORDER_CLOSED";
+        else if (orderClosedOrMissing(run.getOrderId())) denied = "ORDER_CLOSED";
         Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("authorizationId", run.getAuthorizationId().toString());
         fields.put("startRequestId", b.path("startRequestId").asString(""));
@@ -351,6 +425,15 @@ public class LaundryMachineService {
                 denied == null ? Map.of("machine", code(run.getMachineId())) : Map.of("reason", denied));
     }
 
+    /** Đơn không còn hoặc đã kết thúc. */
+    private boolean orderClosedOrMissing(UUID orderId) {
+        Optional<Order> found = orders.findById(orderId);
+        if (!found.isPresent()) {
+            return true;
+        }
+        return !found.get().isOpen();
+    }
+
     private void started(DeviceEvents.Auth e, LaundryMachineRun run) {
         if (run.getStatus() != LaundryMachineRun.Status.AUTHORIZED) return;
         Instant now = clock.instant();
@@ -358,14 +441,15 @@ public class LaundryMachineService {
         run.setStartedAt(now);
         run.setExpectedEndAt(now.plus(Duration.ofMinutes(run.getCycleMinutes())));
         // Bấm START sớm: trả phần thời gian chờ cho khách tự phục vụ.
-        java.util.Optional.ofNullable(reservation(run)).ifPresent(r -> {
+        MachineReservation r = reservation(run);
+        if (r != null) {
             Instant end = run.getExpectedEndAt().plus(Duration.ofMinutes(UNLOAD_MINUTES));
             if (end.isBefore(r.getEndsAt())) {
                 r.setStartsAt(now.isBefore(r.getStartsAt()) ? now : r.getStartsAt());
                 r.setEndsAt(end);
                 reservations.saveAndFlush(r);
             }
-        });
+        }
         events.device(run.getOrderId(), "LAUNDRY_MACHINE_STARTED", e.getDeviceId(), Map.of("step", run.getStep().name(),
                 "machine", code(run.getMachineId()), "expectedEnd", run.getExpectedEndAt().toString()));
         realtime.machineChanged(run.getMachineId(), "LAUNDRY_RUNNING");
@@ -390,7 +474,7 @@ public class LaundryMachineService {
         Instant now = clock.instant();
         for (LaundryMachineRun r : runs.findByMachineIdAndStatusIn(e.getMachineId(), EnumSet.of(LaundryMachineRun.Status.RUNNING))) {
             if (!runId.isEmpty() && !runId.equals(r.getId().toString())) continue;
-            LaundryMachineRun run = runs.lock(r.getId()).orElseThrow();
+            LaundryMachineRun run = runs.lock(r.getId()).get();
             if ("COMPLETED".equals(phase) || "COMPLETED".equals(status)) {
                 finished(e.getDeviceId(), run, null);
             } else if ("ERROR".equals(status)) {
@@ -418,7 +502,7 @@ public class LaundryMachineService {
         if (!completed && !stopped) return;
         for (LaundryMachineRun r : runs.findByMachineIdAndStatusIn(e.getMachineId(), EnumSet.of(LaundryMachineRun.Status.RUNNING))) {
             if (!runId.isEmpty() && !runId.equals(r.getId().toString())) continue;
-            finished(e.getDeviceId(), runs.lock(r.getId()).orElseThrow(), completed ? null
+            finished(e.getDeviceId(), runs.lock(r.getId()).get(), completed ? null
                     : "Máy bị dừng (" + e.getBody().path("reason").asString("") + ")");
         }
     }
@@ -440,7 +524,8 @@ public class LaundryMachineService {
         run.setStatus(status);
         run.setFinishedAt(now);
         run.setFailureReason(reason);
-        java.util.Optional.ofNullable(reservation(run)).ifPresent(r -> {
+        MachineReservation r = reservation(run);
+        if (r != null) {
             Instant end = now.plus(Duration.ofMinutes(UNLOAD_MINUTES));
             if (keepForUnload && end.isAfter(r.getStartsAt())) {
                 if (end.isBefore(r.getEndsAt())) r.setEndsAt(end);
@@ -448,7 +533,7 @@ public class LaundryMachineService {
                 r.setActive(false);
             }
             reservations.saveAndFlush(r);
-        });
+        }
         realtime.machineChanged(run.getMachineId(), "LAUNDRY_" + status.name());
     }
 
@@ -456,7 +541,7 @@ public class LaundryMachineService {
         if (run.getReservationId() == null) {
             return null;
         }
-        java.util.Optional<MachineReservation> found = reservations.findById(run.getReservationId());
+        Optional<MachineReservation> found = reservations.findById(run.getReservationId());
         if (!found.isPresent()) {
             return null;
         }
@@ -469,31 +554,49 @@ public class LaundryMachineService {
 
     /** Khoảng giữ máy để lấy đồ ra của các mẻ đã xong của đơn (đơn được chạy mẻ tiếp trên máy đó ngay). */
     private Set<UUID> ownUnloadReservations(UUID orderId) {
-        return runs.findByOrderIdAndStatusIn(orderId, EnumSet.of(LaundryMachineRun.Status.DONE)).stream()
-                .map(LaundryMachineRun::getReservationId).filter(java.util.Objects::nonNull)
-                .collect(java.util.stream.Collectors.toSet());
+        List<LaundryMachineRun> done = runs.findByOrderIdAndStatusIn(orderId, EnumSet.of(LaundryMachineRun.Status.DONE));
+        Set<UUID> result = new HashSet<>();
+        for (LaundryMachineRun run : done) {
+            UUID reservationId = run.getReservationId();
+            if (reservationId != null) {
+                result.add(reservationId);
+            }
+        }
+        return result;
     }
 
     /** Lượt {@code runId} của đơn, còn đang mở. */
     private LaundryMachineRun openRun(UUID orderId, UUID runId) {
-        return runs.lock(runId).filter(r -> r.getOrderId().equals(orderId))
-                .filter(r -> r.getStatus().open())
-                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_STATE, "Lượt chạy máy này đã kết thúc"));
+        Optional<LaundryMachineRun> found = runs.lock(runId);
+        if (!found.isPresent()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt chạy máy này đã kết thúc");
+        }
+        LaundryMachineRun r = found.get();
+        if (!r.getOrderId().equals(orderId) || !r.getStatus().open()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt chạy máy này đã kết thúc");
+        }
+        return r;
     }
 
     private Order lockOpen(UUID orderId) {
-        Order o = orders.lock(orderId).filter(x -> x.getService() == Order.Service.LAUNDRY)
-                .orElseThrow(() -> BusinessException.notFound("đơn giặt hộ"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent() || found.get().getService() != Order.Service.LAUNDRY) {
+            throw BusinessException.notFound("đơn giặt hộ");
+        }
+        Order o = found.get();
         if (!o.isOpen()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đã kết thúc");
         return o;
     }
 
     private static Machine.Type machineType(LaundryJob.Step step) {
-        return switch (step) {
-            case WASHING -> Machine.Type.WASHER;
-            case DRYING -> Machine.Type.DRYER;
-            default -> throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chỉ chạy máy ở bước giặt hoặc sấy");
-        };
+        switch (step) {
+            case WASHING:
+                return Machine.Type.WASHER;
+            case DRYING:
+                return Machine.Type.DRYER;
+            default:
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chỉ chạy máy ở bước giặt hoặc sấy");
+        }
     }
 
     private static int cycleMinutes(Machine m) {
@@ -506,7 +609,15 @@ public class LaundryMachineService {
     }
 
     private String code(UUID machineId) {
-        return machines.findById(machineId).map(Machine::getCode).orElse("?");
+        Optional<Machine> found = machines.findById(machineId);
+        if (!found.isPresent()) {
+            return "?";
+        }
+        String machineCode = found.get().getCode();
+        if (machineCode == null) {
+            return "?";
+        }
+        return machineCode;
     }
 
     private static UUID uuid(String s) {

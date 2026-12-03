@@ -28,9 +28,24 @@ public class LaundryJobs {
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
     public void tick() {
         Instant now = clock.instant();
-        each("drop-off", jobs.dropOffOverdue(now), laundry::dropOffExpired);
-        each("storage", jobs.storageCharged(now), laundry::chargeStorage);
-        each("machine-start", machineRuns.authorizationExpired(now), machines::expireAuthorization);
+        each("drop-off", jobs.dropOffOverdue(now), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID orderId) {
+                laundry.dropOffExpired(orderId);
+            }
+        });
+        each("storage", jobs.storageCharged(now), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID orderId) {
+                laundry.chargeStorage(orderId);
+            }
+        });
+        each("machine-start", machineRuns.authorizationExpired(now), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID runId) {
+                machines.expireAuthorization(runId);
+            }
+        });
     }
 
     private static void each(String job, List<UUID> ids, Consumer<UUID> action) {

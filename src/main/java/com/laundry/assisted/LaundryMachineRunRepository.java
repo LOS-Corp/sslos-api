@@ -31,16 +31,12 @@ public interface LaundryMachineRunRepository extends JpaRepository<LaundryMachin
                                                          Collection<LaundryMachineRun.Status> statuses);
 
     /** Hết thời gian bấm START mà máy chưa báo chạy. */
-    @Query("""
-            select r.id from LaundryMachineRun r
-            where r.status = com.laundry.assisted.LaundryMachineRun.Status.AUTHORIZED and r.authorizedUntil < :now
-            """)
+    @Query("select r.id from LaundryMachineRun r\n"
+            + "where r.status = com.laundry.assisted.LaundryMachineRun.Status.AUTHORIZED and r.authorizedUntil < :now\n")
     List<UUID> authorizationExpired(Instant now);
 
     /** Đang chạy nhưng quá giờ xong dự kiến khá lâu (bo không báo xong). */
-    @Query("""
-            select r.id from LaundryMachineRun r
-            where r.status = com.laundry.assisted.LaundryMachineRun.Status.RUNNING and r.expectedEndAt < :before
-            """)
+    @Query("select r.id from LaundryMachineRun r\n"
+            + "where r.status = com.laundry.assisted.LaundryMachineRun.Status.RUNNING and r.expectedEndAt < :before\n")
     List<UUID> overdue(Instant before);
 }

@@ -1,5 +1,6 @@
 package com.laundry.assisted;
 
+import com.laundry.attachment.Attachment;
 import com.laundry.audit.AuditService;
 import com.laundry.common.PageResponse;
 import com.laundry.common.Reasons;
@@ -26,6 +27,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
@@ -43,11 +45,14 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 /** API giặt hộ qua tủ locker cho khách, kiosk, nhân viên và chủ cửa hàng. */
 public final class LaundryControllers {
@@ -155,14 +160,24 @@ public final class LaundryControllers {
         public LaundryInfo info() {
             StoreSettings s = store.settings();
             List<LaundryPriceItem> active = priceItems.findByActiveTrueOrderByCategoryAscDisplayOrderAscNameAsc();
-            Long perKg = active.stream().filter(p -> p.getCategory() == LaundryPriceItem.Category.PER_KG)
-                    .map(LaundryPriceItem::getUnitPrice).findFirst().orElse(null);
+            // Giá theo kg: mục PER_KG đầu tiên đang dùng.
+            Long perKg = null;
+            for (LaundryPriceItem p : active) {
+                if (p.getCategory() == LaundryPriceItem.Category.PER_KG) {
+                    perKg = p.getUnitPrice();
+                    break;
+                }
+            }
+            List<PriceItemView> itemViews = new ArrayList<>();
+            for (LaundryPriceItem p : active) {
+                itemViews.add(PriceItemView.of(p));
+            }
             return new LaundryInfo(s.isLaundryServiceEnabled() && perKg != null, s.getLaundryMinWeightKg(),
                     s.getLaundryWeightStepKg(), perKg,
                     perKg == null ? null : LaundryPricing.minimumAmount(s.getLaundryMinWeightKg(), perKg, 0),
                     s.getLaundryStandardHours(), s.getLaundryExpressHours(), s.getLaundryExpressSurchargePercent(),
                     s.getLaundryDropOffWindowMinutes(), s.getLaundryFreeStorageHours(), s.getLaundryStorageFeePerDay(),
-                    allocator.freeCount(), active.stream().map(PriceItemView::of).toList());
+                    allocator.freeCount(), itemViews);
         }
 
         @PostMapping("/api/laundry/orders")
@@ -467,9 +482,14 @@ public final class LaundryControllers {
                                           @RequestParam(defaultValue = "0") int page,
                                           @RequestParam(defaultValue = "30") int size) {
             PageRequest req = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
-            var result = stage == null || stage.isEmpty() ? jobs.findAllByOrderByCreatedAtDesc(req)
+            Page<LaundryJob> result = stage == null || stage.isEmpty() ? jobs.findAllByOrderByCreatedAtDesc(req)
                     : jobs.findByStageInOrderByCreatedAtDesc(stage, req);
-            return PageResponse.of(result, j -> job(j.getOrderId()));
+            return PageResponse.of(result, new Function<LaundryJob, JobView>() {
+                @Override
+                public JobView apply(LaundryJob j) {
+                    return StaffLaundryController.this.job(j.getOrderId());
+                }
+            });
         }
 
         @GetMapping("/api/staff/laundry-jobs/attention")
@@ -480,17 +500,23 @@ public final class LaundryControllers {
             List<AttentionItem> out = new ArrayList<>();
             // Đã mở ngăn gửi đồ mà tủ chưa ghi nhận khách bỏ đồ (công tắc cửa lỗi, khách chưa xác nhận).
             for (LaundryJob j : jobs.findByStageIn(EnumSet.of(LaundryJob.Stage.AWAITING_DROP_OFF))) {
-                assignments.findFirstByOrderIdAndPurposeAndActiveTrue(j.getOrderId(), LockerAssignment.Purpose.DROP_OFF)
-                        .filter(a -> a.getOpenCount() > 0 && a.getLastOpenedAt() != null
-                                && a.getLastOpenedAt().plus(OPENED_ATTENTION).isBefore(now))
-                        .ifPresent(a -> out.add(new AttentionItem(j.getOrderId(),
-                                orders.findById(j.getOrderId()).map(Order::getCode).orElse("?"), j.getStage(),
-                                "Đã mở ngăn nhưng tủ chưa ghi nhận khách bỏ đồ: kiểm tra ngăn rồi xác nhận",
-                                a.getLastOpenedAt())));
+                Optional<LockerAssignment> found = assignments.findFirstByOrderIdAndPurposeAndActiveTrue(j.getOrderId(),
+                        LockerAssignment.Purpose.DROP_OFF);
+                if (!found.isPresent()) {
+                    continue;
+                }
+                LockerAssignment a = found.get();
+                boolean openedLongAgo = a.getOpenCount() > 0 && a.getLastOpenedAt() != null
+                        && a.getLastOpenedAt().plus(OPENED_ATTENTION).isBefore(now);
+                if (openedLongAgo) {
+                    out.add(new AttentionItem(j.getOrderId(), orderCode(j.getOrderId()), j.getStage(),
+                            "Đã mở ngăn nhưng tủ chưa ghi nhận khách bỏ đồ: kiểm tra ngăn rồi xác nhận",
+                            a.getLastOpenedAt()));
+                }
             }
             for (LaundryJob j : jobs.findByStageIn(EnumSet.of(LaundryJob.Stage.DROPPED_OFF, LaundryJob.Stage.RECEIVED,
                     LaundryJob.Stage.QUOTED, LaundryJob.Stage.PROCESSING, LaundryJob.Stage.READY))) {
-                String code = orders.findById(j.getOrderId()).map(Order::getCode).orElse("?");
+                String code = orderCode(j.getOrderId());
                 if (j.getStage() == LaundryJob.Stage.DROPPED_OFF && j.getDroppedOffAt() != null
                         && j.getDroppedOffAt().plus(COLLECT_ATTENTION).isBefore(now)) {
                     out.add(new AttentionItem(j.getOrderId(), code, j.getStage(), "Đồ đã gửi vào tủ, chưa lấy đi giặt",
@@ -503,8 +529,26 @@ public final class LaundryControllers {
                             "Đồ để trong tủ quá thời gian lưu miễn phí", j.getFreeStorageUntil()));
                 }
             }
-            out.sort(Comparator.comparing(AttentionItem::getSince));
+            Collections.sort(out, new Comparator<AttentionItem>() {
+                @Override
+                public int compare(AttentionItem x, AttentionItem y) {
+                    return x.getSince().compareTo(y.getSince());
+                }
+            });
             return out;
+        }
+
+        /** Mã đơn, không tìm thấy thì "?". */
+        private String orderCode(UUID orderId) {
+            Optional<Order> found = orders.findById(orderId);
+            if (!found.isPresent()) {
+                return "?";
+            }
+            String code = found.get().getCode();
+            if (code == null) {
+                return "?";
+            }
+            return code;
         }
 
         @GetMapping("/api/staff/laundry-jobs/{orderId}")
@@ -551,8 +595,15 @@ public final class LaundryControllers {
         @PostMapping("/api/staff/laundry-jobs/{orderId}/quote")
         @Operation(summary = "Cân đồ, thêm món đặc biệt / ủi / món không nhận giặt; báo giá cuối cho khách")
         public JobView quote(@PathVariable UUID orderId, @Valid @RequestBody QuoteBody body) {
-            List<LaundryService.QuoteItem> items = body.getItems() == null ? List.of()
-                    : body.getItems().stream().map(i -> new LaundryService.QuoteItem(i.getPriceItemId(), i.getQuantity())).toList();
+            List<LaundryService.QuoteItem> items;
+            if (body.getItems() == null) {
+                items = List.of();
+            } else {
+                items = new ArrayList<>();
+                for (QuoteItemBody i : body.getItems()) {
+                    items.add(new LaundryService.QuoteItem(i.getPriceItemId(), i.getQuantity()));
+                }
+            }
             laundry.quote(orderId, body.getMeasuredWeightKg(), items, body.getRejectedItems(), body.getNote());
             return job(orderId);
         }
@@ -643,8 +694,11 @@ public final class LaundryControllers {
         }
 
         private Order find(UUID orderId) {
-            return orders.findById(orderId).filter(o -> o.getService() == Order.Service.LAUNDRY)
-                    .orElseThrow(() -> BusinessException.notFound("đơn giặt hộ"));
+            Optional<Order> found = orders.findById(orderId);
+            if (!found.isPresent() || found.get().getService() != Order.Service.LAUNDRY) {
+                throw BusinessException.notFound("đơn giặt hộ");
+            }
+            return found.get();
         }
     }
 
@@ -762,8 +816,12 @@ public final class LaundryControllers {
 
         @GetMapping("/api/owner/laundry/price-items")
         public List<CustomerLaundryController.PriceItemView> list() {
-            return priceItems.findAllByOrderByCategoryAscDisplayOrderAscNameAsc().stream()
-                    .map(CustomerLaundryController.PriceItemView::of).toList();
+            List<LaundryPriceItem> all = priceItems.findAllByOrderByCategoryAscDisplayOrderAscNameAsc();
+            List<CustomerLaundryController.PriceItemView> result = new ArrayList<>();
+            for (LaundryPriceItem p : all) {
+                result.add(CustomerLaundryController.PriceItemView.of(p));
+            }
+            return result;
         }
 
         @PostMapping("/api/owner/laundry/price-items")
@@ -791,7 +849,11 @@ public final class LaundryControllers {
         @Transactional
         public CustomerLaundryController.PriceItemView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
             String reason = Reasons.require(body.getReason());
-            LaundryPriceItem p = priceItems.findById(id).orElseThrow(() -> BusinessException.notFound("mục bảng giá"));
+            Optional<LaundryPriceItem> found = priceItems.findById(id);
+            if (!found.isPresent()) {
+                throw BusinessException.notFound("mục bảng giá");
+            }
+            LaundryPriceItem p = found.get();
             Map<String, Object> before = Map.of("name", p.getName(), "unitPrice", p.getUnitPrice(), "active", p.isActive());
             if (Boolean.TRUE.equals(body.getActive()) && !p.isActive() && p.getCategory() == LaundryPriceItem.Category.PER_KG) {
                 deactivateOtherPerKg(p.getId());
@@ -807,13 +869,14 @@ public final class LaundryControllers {
         }
 
         private void deactivateOtherPerKg(UUID keep) {
-            priceItems.findAllByOrderByCategoryAscDisplayOrderAscNameAsc().stream()
-                    .filter(x -> x.getCategory() == LaundryPriceItem.Category.PER_KG && x.isActive()
-                            && !x.getId().equals(keep))
-                    .forEach(x -> {
-                        x.setActive(false);
-                        priceItems.saveAndFlush(x);
-                    });
+            List<LaundryPriceItem> all = priceItems.findAllByOrderByCategoryAscDisplayOrderAscNameAsc();
+            for (LaundryPriceItem x : all) {
+                if (x.getCategory() == LaundryPriceItem.Category.PER_KG && x.isActive()
+                        && !x.getId().equals(keep)) {
+                    x.setActive(false);
+                    priceItems.saveAndFlush(x);
+                }
+            }
         }
     }
 
@@ -849,7 +912,7 @@ public final class LaundryControllers {
         public LaundryViews.PhotoView upload(@PathVariable UUID orderId, @RequestParam String purpose,
                                              @RequestParam(required = false) String note,
                                              @RequestParam org.springframework.web.multipart.MultipartFile file) {
-            var a = photos.addPhoto(orderId, purpose, note, file);
+            Attachment a = photos.addPhoto(orderId, purpose, note, file);
             return new LaundryViews.PhotoView(a.getId(), a.getPurpose(), a.getNote(), a.getContentType(),
                     a.getCreatedAt(), attachments.directUrl(a));
         }

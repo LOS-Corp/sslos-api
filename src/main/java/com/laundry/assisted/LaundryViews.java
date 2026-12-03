@@ -1,17 +1,25 @@
 package com.laundry.assisted;
 
+import com.laundry.attachment.Attachment;
+import com.laundry.machine.Machine;
 import com.laundry.order.QrCodes;
+import com.laundry.user.User;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Dữ liệu giặt hộ của một đơn, gắn vào {@code OrderView.laundry}. */
@@ -211,43 +219,74 @@ public class LaundryViews {
      */
     @Transactional(readOnly = true)
     public LaundryView view(UUID orderId, boolean withTickets, boolean withStaffNote) {
-        LaundryJob j = jobs.findById(orderId).orElse(null);
-        if (j == null) return null;
-        List<ItemView> items = jdbc.query("""
-                select line_type, description, quantity, unit_price, amount from laundry_job_items
-                where order_id = ? order by created_at, id
-                """, (rs, i) -> new ItemView(rs.getString(1), rs.getString(2), rs.getBigDecimal(3), rs.getLong(4),
-                rs.getLong(5)), orderId);
-        List<TicketView> tickets = assignments.findByOrderIdOrderByCreatedAt(orderId).stream()
-                .map(a -> new TicketView(a.getId(), a.getPurpose(), allocator.place(a.getCompartmentId()).label(),
-                        a.getValidFrom(), a.getValidUntil(), a.isActive(), a.getUsedAt(),
-                        withTickets && a.isActive() ? qr.lockerTicketToken(a.getId()) : null, a.getOpenCount(),
-                        a.getLastOpenedAt()))
-                .toList();
+        Optional<LaundryJob> foundJob = jobs.findById(orderId);
+        if (!foundJob.isPresent()) return null;
+        LaundryJob j = foundJob.get();
+        String itemSql = "select line_type, description, quantity, unit_price, amount from laundry_job_items\n"
+                + "where order_id = ? order by created_at, id\n";
+        List<ItemView> items = jdbc.query(itemSql, new RowMapper<ItemView>() {
+            @Override
+            public ItemView mapRow(ResultSet rs, int rowNum) throws SQLException {
+                String type = rs.getString(1);
+                String description = rs.getString(2);
+                BigDecimal quantity = rs.getBigDecimal(3);
+                long unitPrice = rs.getLong(4);
+                long amount = rs.getLong(5);
+                return new ItemView(type, description, quantity, unitPrice, amount);
+            }
+        }, orderId);
+        List<LockerAssignment> assignmentList = assignments.findByOrderIdOrderByCreatedAt(orderId);
+        List<TicketView> tickets = new ArrayList<>();
+        for (LockerAssignment a : assignmentList) {
+            String compartment = allocator.place(a.getCompartmentId()).label();
+            String token = withTickets && a.isActive() ? qr.lockerTicketToken(a.getId()) : null;
+            tickets.add(new TicketView(a.getId(), a.getPurpose(), compartment,
+                    a.getValidFrom(), a.getValidUntil(), a.isActive(), a.getUsedAt(),
+                    token, a.getOpenCount(),
+                    a.getLastOpenedAt()));
+        }
+        String acceptedByName = null;
+        if (j.getAcceptedBy() != null) {
+            Optional<User> acceptedBy = users.findById(j.getAcceptedBy());
+            if (acceptedBy.isPresent()) {
+                acceptedByName = acceptedBy.get().getFullName();
+            }
+        }
         return new LaundryView(j.getStage(), j.getProcessingStep(), j.isExpress(), j.isIroningRequested(),
                 j.getCustomerNote(), j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(),
                 j.getMeasuredWeightKg(), j.getBillableWeightKg(), j.getPricePerKg(), j.getExpressSurchargePercent(),
                 j.getMinimumAmount(), j.getQuotedAmount(), j.getDueAt(), j.getReadyAt(), j.getFreeStorageUntil(),
                 j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
                 withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),
-                j.getAcceptedBy() == null ? null : users.findById(j.getAcceptedBy()).map(u -> u.getFullName()).orElse(null),
+                acceptedByName,
                 items, tickets, photos(orderId), machineRuns(orderId));
     }
 
     private List<MachineRunView> machineRuns(UUID orderId) {
-        return runs.findByOrderIdOrderByCreatedAt(orderId).stream().map(r -> {
-            var m = machines.findById(r.getMachineId()).orElse(null);
-            return new MachineRunView(r.getId(), r.getStep(), r.getMachineId(), m == null ? "?" : m.getCode(),
+        List<LaundryMachineRun> runList = runs.findByOrderIdOrderByCreatedAt(orderId);
+        List<MachineRunView> result = new ArrayList<>();
+        for (LaundryMachineRun r : runList) {
+            Optional<Machine> foundMachine = machines.findById(r.getMachineId());
+            Machine m = null;
+            if (foundMachine.isPresent()) {
+                m = foundMachine.get();
+            }
+            result.add(new MachineRunView(r.getId(), r.getStep(), r.getMachineId(), m == null ? "?" : m.getCode(),
                     m == null ? null : m.getDisplayName(), m == null ? null : m.getCapacityKg(), r.getStatus(), r.getCycleMinutes(), r.getAuthorizedUntil(),
-                    r.getStartedAt(), r.getExpectedEndAt(), r.getFinishedAt(), r.getFailureReason());
-        }).toList();
+                    r.getStartedAt(), r.getExpectedEndAt(), r.getFinishedAt(), r.getFailureReason()));
+        }
+        return result;
     }
 
     private List<PhotoView> photos(UUID orderId) {
-        return attachments.of(LaundryPhotoService.OWNER_TYPE, orderId).stream()
-                .filter(a -> LaundryPhotoService.PURPOSES.contains(a.getPurpose()))
-                .map(a -> new PhotoView(a.getId(), a.getPurpose(), a.getNote(), a.getContentType(), a.getCreatedAt(),
-                        attachments.directUrl(a)))
-                .toList();
+        List<Attachment> all = attachments.of(LaundryPhotoService.OWNER_TYPE, orderId);
+        List<PhotoView> result = new ArrayList<>();
+        for (Attachment a : all) {
+            if (LaundryPhotoService.PURPOSES.contains(a.getPurpose())) {
+                result.add(new PhotoView(a.getId(), a.getPurpose(), a.getNote(), a.getContentType(), a.getCreatedAt(),
+                        attachments.directUrl(a)));
+            }
+        }
+        return result;
     }
 }

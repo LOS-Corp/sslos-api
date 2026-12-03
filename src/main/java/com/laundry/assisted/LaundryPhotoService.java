@@ -20,10 +20,12 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -126,14 +128,24 @@ public class LaundryPhotoService {
 
     @Transactional(readOnly = true)
     public List<Attachment> photos(UUID orderId) {
-        return attachments.of(OWNER_TYPE, orderId).stream().filter(a -> PURPOSES.contains(a.getPurpose())).toList();
+        List<Attachment> all = attachments.of(OWNER_TYPE, orderId);
+        List<Attachment> result = new ArrayList<>();
+        for (Attachment a : all) {
+            if (PURPOSES.contains(a.getPurpose())) {
+                result.add(a);
+            }
+        }
+        return result;
     }
 
     /** Ảnh của đơn; khách chỉ xem đơn của mình ({@code customerId} khác null). */
     @Transactional(readOnly = true)
     public Attachment photoFor(UUID orderId, UUID photoId, UUID customerId) {
-        Order o = orders.findById(orderId).filter(x -> x.getService() == Order.Service.LAUNDRY)
-                .orElseThrow(() -> BusinessException.notFound("đơn giặt hộ"));
+        Optional<Order> found = orders.findById(orderId);
+        if (!found.isPresent() || found.get().getService() != Order.Service.LAUNDRY) {
+            throw BusinessException.notFound("đơn giặt hộ");
+        }
+        Order o = found.get();
         if (customerId != null && !customerId.equals(o.getCustomerId())) throw BusinessException.notFound("đơn giặt hộ");
         return photo(orderId, photoId);
     }
@@ -147,7 +159,10 @@ public class LaundryPhotoService {
     }
 
     private Order laundryOrder(UUID orderId) {
-        return orders.lock(orderId).filter(x -> x.getService() == Order.Service.LAUNDRY)
-                .orElseThrow(() -> BusinessException.notFound("đơn giặt hộ"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent() || found.get().getService() != Order.Service.LAUNDRY) {
+            throw BusinessException.notFound("đơn giặt hộ");
+        }
+        return found.get();
     }
 }

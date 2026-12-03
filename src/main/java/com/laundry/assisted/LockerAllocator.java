@@ -8,10 +8,13 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -41,27 +44,43 @@ public class LockerAllocator {
      */
     public UUID freeCompartment() {
         // Ngăn trống đầu tiên của từng tủ.
-        List<UUID[]> perLocker = jdbc.query("""
-                select distinct on (l.code) l.id, c.id from locker_compartments c
-                join lockers l on l.id = c.locker_id
-                join devices d on d.locker_id = l.id and d.link_state = 'BOUND'
-                where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE'
-                  and not exists (select 1 from locker_assignments a where a.compartment_id = c.id and a.active)
-                order by l.code, c.compartment_no
-                """, (rs, i) -> new UUID[]{rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)});
+        String sql = "select distinct on (l.code) l.id, c.id from locker_compartments c\n"
+                + "join lockers l on l.id = c.locker_id\n"
+                + "join devices d on d.locker_id = l.id and d.link_state = 'BOUND'\n"
+                + "where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE'\n"
+                + "  and not exists (select 1 from locker_assignments a where a.compartment_id = c.id and a.active)\n"
+                + "order by l.code, c.compartment_no\n";
+        List<UUID[]> perLocker = jdbc.query(sql, new RowMapper<UUID[]>() {
+            @Override
+            public UUID[] mapRow(ResultSet rs, int rowNum) throws SQLException {
+                UUID lockerId = rs.getObject(1, UUID.class);
+                UUID compartmentId = rs.getObject(2, UUID.class);
+                return new UUID[]{lockerId, compartmentId};
+            }
+        });
         if (perLocker.isEmpty()) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Tủ locker đã hết ngăn trống");
-        return perLocker.stream().filter(p -> devices.isLockerOnline(p[0])).findFirst().orElse(perLocker.get(0))[1];
+        // Tủ đầu tiên có bo online; không có tủ nào online thì lấy tủ đầu tiên.
+        UUID[] chosen = null;
+        for (UUID[] p : perLocker) {
+            if (devices.isLockerOnline(p[0])) {
+                chosen = p;
+                break;
+            }
+        }
+        if (chosen == null) {
+            chosen = perLocker.get(0);
+        }
+        return chosen[1];
     }
 
     /** Số ngăn còn trống (để hiện cho khách trước khi đặt). */
     public int freeCount() {
-        Integer n = jdbc.queryForObject("""
-                select count(*) from locker_compartments c
-                join lockers l on l.id = c.locker_id
-                join devices d on d.locker_id = l.id and d.link_state = 'BOUND'
-                where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE'
-                  and not exists (select 1 from locker_assignments a where a.compartment_id = c.id and a.active)
-                """, Integer.class);
+        String sql = "select count(*) from locker_compartments c\n"
+                + "join lockers l on l.id = c.locker_id\n"
+                + "join devices d on d.locker_id = l.id and d.link_state = 'BOUND'\n"
+                + "where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE'\n"
+                + "  and not exists (select 1 from locker_assignments a where a.compartment_id = c.id and a.active)\n";
+        Integer n = jdbc.queryForObject(sql, Integer.class);
         return n == null ? 0 : n;
     }
 
@@ -96,17 +115,19 @@ public class LockerAllocator {
     /** Nhả mọi phiếu còn hiệu lực của đơn (đơn bị hủy / hết giữ chỗ / quá hạn gửi đồ). */
     @Transactional(propagation = Propagation.MANDATORY)
     public void releaseAll(UUID orderId) {
-        assignments.findByOrderIdAndActiveTrue(orderId).forEach(this::release);
+        List<LockerAssignment> active = assignments.findByOrderIdAndActiveTrue(orderId);
+        for (LockerAssignment a : active) {
+            release(a);
+        }
     }
 
     /** Đơn kết thúc trước khi hoàn tất (hủy, hết giữ chỗ, không gửi đồ): nhả ngăn và đánh dấu đơn giặt hộ đã hủy. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void onOrderClosed(UUID orderId) {
         releaseAll(orderId);
-        jdbc.update("""
-                update laundry_jobs set stage = 'CANCELLED', updated_at = ?, version = version + 1
-                where order_id = ? and stage not in ('PICKED_UP', 'CANCELLED', 'UNCLAIMED')
-                """, Timestamp.from(clock.instant()), orderId);
+        String sql = "update laundry_jobs set stage = 'CANCELLED', updated_at = ?, version = version + 1\n"
+                + "where order_id = ? and stage not in ('PICKED_UP', 'CANCELLED', 'UNCLAIMED')\n";
+        jdbc.update(sql, Timestamp.from(clock.instant()), orderId);
     }
 
     /** Ngăn đang giữ: mã tủ + số ngăn + id tủ. */
@@ -130,9 +151,16 @@ public class LockerAllocator {
     }
 
     public Place place(UUID compartmentId) {
-        return jdbc.queryForObject("""
-                select l.id, l.code, c.compartment_no from locker_compartments c join lockers l on l.id = c.locker_id
-                where c.id = ?
-                """, (rs, i) -> new Place(rs.getObject(1, UUID.class), rs.getString(2), rs.getInt(3)), compartmentId);
+        String sql = "select l.id, l.code, c.compartment_no from locker_compartments c join lockers l on l.id = c.locker_id\n"
+                + "where c.id = ?\n";
+        return jdbc.queryForObject(sql, new RowMapper<Place>() {
+            @Override
+            public Place mapRow(ResultSet rs, int rowNum) throws SQLException {
+                UUID lockerId = rs.getObject(1, UUID.class);
+                String lockerCode = rs.getString(2);
+                int compartmentNo = rs.getInt(3);
+                return new Place(lockerId, lockerCode, compartmentNo);
+            }
+        }, compartmentId);
     }
 }
