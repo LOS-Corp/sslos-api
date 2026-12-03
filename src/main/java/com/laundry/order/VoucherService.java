@@ -23,8 +23,10 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -41,15 +43,18 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * Mã giảm giá (quyết định 04/12/2026). Khách giặt / sấy xong ra kiosk quét lại QR đơn, xác nhận đã lấy hết đồ và lồng máy
@@ -236,7 +241,7 @@ public class VoucherService {
     public Reward rewardCheckout(Order o) {
         StoreSettings s = store.settings();
         if (o.getService() == Order.Service.LAUNDRY) return new Reward(null, null);
-        Voucher existing = vouchers.findBySourceOrderId(o.getId()).flatMap(v -> vouchers.lock(v.getId())).orElse(null);
+        Voucher existing = lockBySourceOrder(o.getId());
         boolean printed = existing != null && existing.getStatus() == Voucher.Status.PENDING;
         if (existing != null && !printed) return new Reward(existing, null);
         // Mã đã in trên hoá đơn vẫn được kích hoạt dù chủ cửa hàng vừa tắt chương trình (đã hứa với khách).
@@ -273,8 +278,11 @@ public class VoucherService {
     @Transactional(propagation = Propagation.MANDATORY)
     public Voucher pendingForReceipt(Order o) {
         if (o.getService() == Order.Service.LAUNDRY) return null;
-        Voucher existing = vouchers.findBySourceOrderId(o.getId()).orElse(null);
-        if (existing != null) return existing.getStatus() == Voucher.Status.REVOKED ? null : existing;
+        Optional<Voucher> bySource = vouchers.findBySourceOrderId(o.getId());
+        if (bySource.isPresent()) {
+            Voucher existing = bySource.get();
+            return existing.getStatus() == Voucher.Status.REVOKED ? null : existing;
+        }
         StoreSettings s = store.settings();
         if (!s.isCheckoutRewardEnabled() || !o.isOpen() || o.getStatus() == Order.Status.HOLD
                 || !foundItems.findByOrderIdOrderByFoundAt(o.getId()).isEmpty()) return null;
@@ -310,10 +318,29 @@ public class VoucherService {
     /** Nhân viên ghi nhận đồ bỏ quên của đơn: mã thưởng chưa dùng của đơn bị thu hồi (khách xác nhận lồng sạch sai). */
     @Transactional(propagation = Propagation.MANDATORY)
     public void revokeForFoundItem(Order o, String machineCode) {
-        vouchers.findBySourceOrderId(o.getId()).flatMap(v -> vouchers.lock(v.getId()))
-                .filter(v -> v.getStatus() == Voucher.Status.ISSUED || v.getStatus() == Voucher.Status.PENDING)
-                .ifPresent(v -> revoke(v, o, "Nhân viên lấy được đồ bỏ quên ở máy " + machineCode
-                        + (v.getStatus() == Voucher.Status.ISSUED ? " sau khi khách xác nhận lồng sạch" : "")));
+        Voucher v = lockBySourceOrder(o.getId());
+        if (v == null) {
+            return;
+        }
+        if (v.getStatus() != Voucher.Status.ISSUED && v.getStatus() != Voucher.Status.PENDING) {
+            return;
+        }
+        String reason = "Nhân viên lấy được đồ bỏ quên ở máy " + machineCode
+                + (v.getStatus() == Voucher.Status.ISSUED ? " sau khi khách xác nhận lồng sạch" : "");
+        revoke(v, o, reason);
+    }
+
+    /** Mã sinh ra từ đơn {@code orderId}, đã khóa; null nếu đơn chưa có mã. */
+    private Voucher lockBySourceOrder(UUID orderId) {
+        Optional<Voucher> bySource = vouchers.findBySourceOrderId(orderId);
+        if (!bySource.isPresent()) {
+            return null;
+        }
+        Optional<Voucher> locked = vouchers.lock(bySource.get().getId());
+        if (!locked.isPresent()) {
+            return null;
+        }
+        return locked.get();
     }
 
     /** Lý do thu hồi mã in trên hoá đơn khi đơn kết thúc mà khách không check-out ở kiosk. */
@@ -326,13 +353,12 @@ public class VoucherService {
     @Transactional
     public int voidUnclaimed() {
         Instant now = clock.instant();
-        return jdbc.update("""
-                update vouchers v set status = 'REVOKED', revoked_at = ?, revoke_reason = ?, updated_at = ?,
-                       version = version + 1
-                where v.status = 'PENDING'
-                  and exists (select 1 from orders o where o.id = v.source_order_id
-                              and o.status not in ('HOLD', 'CONFIRMED', 'IN_PROGRESS'))
-                """, java.sql.Timestamp.from(now), NOT_CHECKED_OUT, java.sql.Timestamp.from(now));
+        String sql = "update vouchers v set status = 'REVOKED', revoked_at = ?, revoke_reason = ?, updated_at = ?,\n"
+                + "       version = version + 1\n"
+                + "where v.status = 'PENDING'\n"
+                + "  and exists (select 1 from orders o where o.id = v.source_order_id\n"
+                + "              and o.status not in ('HOLD', 'CONFIRMED', 'IN_PROGRESS'))\n";
+        return jdbc.update(sql, java.sql.Timestamp.from(now), NOT_CHECKED_OUT, java.sql.Timestamp.from(now));
     }
 
     // ==================================================================================
@@ -379,21 +405,33 @@ public class VoucherService {
         if (code.isEmpty()) throw invalid("Nhập mã giảm giá");
         requireEditable(o);
         if (o.getVoucherId() != null) {
-            Voucher current = vouchers.findById(o.getVoucherId()).orElse(null);
+            Optional<Voucher> currentFound = vouchers.findById(o.getVoucherId());
+            Voucher current = currentFound.isPresent() ? currentFound.get() : null;
             if (current != null && current.getCode().equals(code)) return current;
             throw invalid("Đơn đã dùng một mã giảm giá; bỏ mã đó trước khi nhập mã khác");
         }
-        Voucher v = vouchers.lockByCode(code).orElseThrow(() -> invalid("Mã giảm giá không đúng"));
+        Optional<Voucher> byCode = vouchers.lockByCode(code);
+        if (!byCode.isPresent()) {
+            throw invalid("Mã giảm giá không đúng");
+        }
+        Voucher v = byCode.get();
         StoreSettings s = store.settings();
         Instant now = clock.instant();
         switch (v.getStatus()) {
-            case PENDING -> throw invalid("Mã " + display(code) + " chưa có hiệu lực: lấy hết đồ rồi quét QR đơn ở kiosk"
-                    + " và xác nhận check-out để kích hoạt");
-            case USED -> throw invalid("Mã " + display(code) + " đã được dùng");
-            case REVOKED -> throw invalid("Mã " + display(code) + " đã bị thu hồi");
-            case ISSUED -> {
-                if (v.expired(now)) throw invalid("Mã " + display(code) + " đã hết hạn từ " + day(v.getExpiresAt(), s));
-            }
+            case PENDING:
+                throw invalid("Mã " + display(code) + " chưa có hiệu lực: lấy hết đồ rồi quét QR đơn ở kiosk"
+                        + " và xác nhận check-out để kích hoạt");
+            case USED:
+                throw invalid("Mã " + display(code) + " đã được dùng");
+            case REVOKED:
+                throw invalid("Mã " + display(code) + " đã bị thu hồi");
+            case ISSUED:
+                if (v.expired(now)) {
+                    throw invalid("Mã " + display(code) + " đã hết hạn từ " + day(v.getExpiresAt(), s));
+                }
+                break;
+            default:
+                break;
         }
         if (o.getId().equals(v.getSourceOrderId())) {
             throw invalid("Mã này dùng cho lần giặt / sấy sau, không dùng cho chính đơn đã nhận mã");
@@ -424,7 +462,8 @@ public class VoucherService {
         requireEditable(o);
         payments.cancelPending(o.getId());
         long discount = o.getDiscountAmount();
-        Voucher v = vouchers.lock(o.getVoucherId()).orElse(null);
+        Optional<Voucher> locked = vouchers.lock(o.getVoucherId());
+        Voucher v = locked.isPresent() ? locked.get() : null;
         if (v != null) giveBack(v, o);
         o.setVoucherId(null);
         o.setDiscountAmount(0);
@@ -442,12 +481,22 @@ public class VoucherService {
     public void releaseOnClose(Order o) {
         if (o.getVoucherId() == null || o.getCancellationKind() == null
                 || !RETURNS_VOUCHER.contains(o.getCancellationKind())) return;
-        if (legs.findByOrderIdOrderByLegNo(o.getId()).stream().anyMatch(l -> l.getStartedAt() != null)) return;
-        vouchers.lock(o.getVoucherId()).ifPresent(v -> {
-            if (!giveBack(v, o)) return;
-            events.record(o.getId(), "VOUCHER_RETURNED", o.getStatus(), o.getStatus(),
-                    Map.of("voucher", display(v.getCode())));
-        });
+        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+            if (l.getStartedAt() != null) {
+                // Máy đã chạy: mã mất
+                return;
+            }
+        }
+        Optional<Voucher> locked = vouchers.lock(o.getVoucherId());
+        if (!locked.isPresent()) {
+            return;
+        }
+        Voucher v = locked.get();
+        if (!giveBack(v, o)) {
+            return;
+        }
+        events.record(o.getId(), "VOUCHER_RETURNED", o.getStatus(), o.getStatus(),
+                Map.of("voucher", display(v.getCode())));
     }
 
     // ==================================================================================
@@ -460,50 +509,84 @@ public class VoucherService {
         List<Voucher> list = vouchers.findByCustomerIdOrderByIssuedAtDesc(customerId);
         Map<UUID, String> codes = orderCodes(list);
         Instant now = clock.instant();
-        return list.stream().map(v -> view(v, codes, now)).toList();
+        List<VoucherView> out = new ArrayList<>();
+        for (Voucher v : list) {
+            out.add(view(v, codes, now));
+        }
+        return out;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<StaffVoucherView> list(State state, String rawQuery, int page, int size) {
         Instant now = clock.instant();
         String q = rawQuery == null || rawQuery.isBlank() ? null : normalize(rawQuery);
-        Voucher.Status status = state == null ? null : switch (state) {
-            case PENDING -> Voucher.Status.PENDING;
-            case ACTIVE, EXPIRED -> Voucher.Status.ISSUED;
-            case USED -> Voucher.Status.USED;
-            case REVOKED -> Voucher.Status.REVOKED;
-        };
-        var result = vouchers.search(status, state == State.ACTIVE, state == State.EXPIRED, now, q,
+        Voucher.Status status = null;
+        if (state != null) {
+            switch (state) {
+                case PENDING:
+                    status = Voucher.Status.PENDING;
+                    break;
+                case ACTIVE:
+                case EXPIRED:
+                    status = Voucher.Status.ISSUED;
+                    break;
+                case USED:
+                    status = Voucher.Status.USED;
+                    break;
+                case REVOKED:
+                    status = Voucher.Status.REVOKED;
+                    break;
+                default:
+                    throw new IllegalStateException("Unexpected value: " + state);
+            }
+        }
+        Page<Voucher> result = vouchers.search(status, state == State.ACTIVE, state == State.EXPIRED, now, q,
                 PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
-        Map<UUID, String> codes = orderCodes(result.getContent());
-        Map<UUID, User> people = users.findAllById(result.getContent().stream().map(Voucher::getCustomerId)
-                .filter(Objects::nonNull).distinct().toList()).stream()
-                .collect(Collectors.toMap(User::getId, Function.identity()));
-        return PageResponse.of(result, v -> {
-            VoucherView b = view(v, codes, now);
-            User u = v.getCustomerId() == null ? null : people.get(v.getCustomerId());
-            String phone = u != null ? u.getPhone() : v.getPhone();
-            return new StaffVoucherView(b.getId(), b.getCode(), b.getAmount(), b.getState(), b.getIssuedAt(), b.getExpiresAt(), b.getUsedAt(),
-                    b.getSourceOrderCode(), b.getUsedOrderCode(), b.getRevokeReason(),
-                    u != null ? u.getFullName() : "Khách vãng lai", phone == null ? null : Phones.lastFour(phone));
+        final Map<UUID, String> codes = orderCodes(result.getContent());
+        // Khách của các mã trong trang (không trùng, giữ thứ tự)
+        Set<UUID> customerIds = new LinkedHashSet<>();
+        for (Voucher v : result.getContent()) {
+            if (v.getCustomerId() != null) {
+                customerIds.add(v.getCustomerId());
+            }
+        }
+        final Map<UUID, User> people = new HashMap<>();
+        for (User u : users.findAllById(new ArrayList<>(customerIds))) {
+            people.put(u.getId(), u);
+        }
+        return PageResponse.of(result, new Function<Voucher, StaffVoucherView>() {
+            @Override
+            public StaffVoucherView apply(Voucher v) {
+                VoucherView b = view(v, codes, now);
+                User u = v.getCustomerId() == null ? null : people.get(v.getCustomerId());
+                String phone = u != null ? u.getPhone() : v.getPhone();
+                return new StaffVoucherView(b.getId(), b.getCode(), b.getAmount(), b.getState(), b.getIssuedAt(),
+                        b.getExpiresAt(), b.getUsedAt(), b.getSourceOrderCode(), b.getUsedOrderCode(),
+                        b.getRevokeReason(), u != null ? u.getFullName() : "Khách vãng lai",
+                        phone == null ? null : Phones.lastFour(phone));
+            }
         });
     }
 
     @Transactional(readOnly = true)
     public Summary summary() {
-        return jdbc.queryForObject("""
-                select count(*) filter (where activated_at is not null),
-                       count(*) filter (where status = 'PENDING'),
-                       count(*) filter (where status = 'ISSUED' and expires_at > now()),
-                       count(*) filter (where status = 'USED'),
-                       count(*) filter (where status = 'REVOKED' and activated_at is not null),
-                       count(*) filter (where status = 'ISSUED' and expires_at <= now()),
-                       count(*) filter (where status = 'REVOKED' and activated_at is null),
-                       coalesce((select sum(o.discount_amount) from orders o join vouchers v on v.id = o.voucher_id
-                                 where v.used_order_id = o.id), 0)
-                from vouchers
-                """, (rs, i) -> new Summary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5),
-                rs.getLong(6), rs.getLong(7), rs.getLong(8)));
+        String sql = "select count(*) filter (where activated_at is not null),\n"
+                + "       count(*) filter (where status = 'PENDING'),\n"
+                + "       count(*) filter (where status = 'ISSUED' and expires_at > now()),\n"
+                + "       count(*) filter (where status = 'USED'),\n"
+                + "       count(*) filter (where status = 'REVOKED' and activated_at is not null),\n"
+                + "       count(*) filter (where status = 'ISSUED' and expires_at <= now()),\n"
+                + "       count(*) filter (where status = 'REVOKED' and activated_at is null),\n"
+                + "       coalesce((select sum(o.discount_amount) from orders o join vouchers v on v.id = o.voucher_id\n"
+                + "                 where v.used_order_id = o.id), 0)\n"
+                + "from vouchers\n";
+        return jdbc.queryForObject(sql, new RowMapper<Summary>() {
+            @Override
+            public Summary mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return new Summary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5),
+                        rs.getLong(6), rs.getLong(7), rs.getLong(8));
+            }
+        });
     }
 
     @Transactional(readOnly = true)
@@ -514,7 +597,14 @@ public class VoucherService {
     /** Mã hiển thị của đơn (null nếu đơn không dùng mã). */
     @Transactional(readOnly = true)
     public String codeOf(UUID voucherId) {
-        return voucherId == null ? null : vouchers.findById(voucherId).map(v -> display(v.getCode())).orElse(null);
+        if (voucherId == null) {
+            return null;
+        }
+        Optional<Voucher> found = vouchers.findById(voucherId);
+        if (!found.isPresent()) {
+            return null;
+        }
+        return display(found.get().getCode());
     }
 
     /** "SACH7K3Q9X" → "SACH-7K3Q9X". */
@@ -531,21 +621,46 @@ public class VoucherService {
     // ==================================================================================
 
     private VoucherView view(Voucher v, Map<UUID, String> codes, Instant now) {
-        State state = switch (v.getStatus()) {
-            case PENDING -> State.PENDING;
-            case ISSUED -> v.expired(now) ? State.EXPIRED : State.ACTIVE;
-            case USED -> State.USED;
-            case REVOKED -> State.REVOKED;
-        };
+        State state;
+        switch (v.getStatus()) {
+            case PENDING:
+                state = State.PENDING;
+                break;
+            case ISSUED:
+                state = v.expired(now) ? State.EXPIRED : State.ACTIVE;
+                break;
+            case USED:
+                state = State.USED;
+                break;
+            case REVOKED:
+                state = State.REVOKED;
+                break;
+            default:
+                throw new IllegalStateException("Unexpected value: " + v.getStatus());
+        }
         return new VoucherView(v.getId(), display(v.getCode()), v.getAmount(), state, v.getIssuedAt(), v.getExpiresAt(),
                 v.getUsedAt(), codes.get(v.getSourceOrderId()), codes.get(v.getUsedOrderId()), v.getRevokeReason());
     }
 
     private Map<UUID, String> orderCodes(Collection<Voucher> list) {
-        List<UUID> ids = list.stream().flatMap(v -> Stream.of(v.getSourceOrderId(), v.getUsedOrderId()))
-                .filter(Objects::nonNull).distinct().toList();
-        return ids.isEmpty() ? Map.of() : orders.findAllById(ids).stream()
-                .collect(Collectors.toMap(Order::getId, Order::getCode));
+        // Đơn sinh ra mã và đơn dùng mã (không trùng, giữ thứ tự)
+        Set<UUID> ids = new LinkedHashSet<>();
+        for (Voucher v : list) {
+            if (v.getSourceOrderId() != null) {
+                ids.add(v.getSourceOrderId());
+            }
+            if (v.getUsedOrderId() != null) {
+                ids.add(v.getUsedOrderId());
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, String> codes = new HashMap<>();
+        for (Order o : orders.findAllById(new ArrayList<>(ids))) {
+            codes.put(o.getId(), o.getCode());
+        }
+        return codes;
     }
 
     /** Mã đang được đơn {@code o} dùng: về lại ISSUED. */
@@ -579,7 +694,11 @@ public class VoucherService {
     }
 
     private Order kioskOrder(UUID orderId) {
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         if (o.getChannel() != Order.Channel.KIOSK) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đặt trước nhập mã giảm giá trên app");
         }
@@ -593,7 +712,11 @@ public class VoucherService {
     }
 
     private Order owned(UUID customerId, UUID orderId) {
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         if (!customerId.equals(o.getCustomerId())) throw BusinessException.notFound("đơn");
         return o;
     }

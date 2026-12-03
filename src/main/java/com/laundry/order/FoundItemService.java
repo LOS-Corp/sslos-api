@@ -28,9 +28,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
@@ -48,14 +50,19 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * Đồ bỏ quên trong lồng giặt / sấy, làm như tiệm tự phục vụ có nhân viên trực: máy chạy xong là dùng được ngay, không khóa
@@ -238,49 +245,91 @@ public class FoundItemService {
 
     @Transactional(readOnly = true)
     public List<Candidate> candidates(UUID machineId) {
-        machines.findById(machineId).orElseThrow(() -> BusinessException.notFound("máy"));
-        List<Object[]> rows = jdbc.query("""
-                select o.id, l.status, l.finished_at from order_legs l join orders o on o.id = l.order_id
-                where l.machine_id = ? and l.finished_at is not null and l.finished_at > ? and o.service <> 'LAUNDRY'
-                  and not exists (select 1 from found_items f where f.order_id = l.order_id
-                                  and f.machine_id = l.machine_id and f.found_at >= l.finished_at)
-                order by l.finished_at desc limit 5
-                """, (rs, i) -> new Object[]{rs.getObject(1, UUID.class), rs.getString(2),
-                rs.getTimestamp(3).toInstant()}, machineId, Timestamp.from(clock.instant().minus(CANDIDATE_WINDOW)));
-        Map<UUID, Order> byId = orders.findAllById(rows.stream().map(r -> (UUID) r[0]).distinct().toList()).stream()
-                .collect(Collectors.toMap(Order::getId, Function.identity()));
+        Optional<Machine> machine = machines.findById(machineId);
+        if (!machine.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        String sql = "select o.id, l.status, l.finished_at from order_legs l join orders o on o.id = l.order_id\n"
+                + "where l.machine_id = ? and l.finished_at is not null and l.finished_at > ? and o.service <> 'LAUNDRY'\n"
+                + "  and not exists (select 1 from found_items f where f.order_id = l.order_id\n"
+                + "                  and f.machine_id = l.machine_id and f.found_at >= l.finished_at)\n"
+                + "order by l.finished_at desc limit 5\n";
+        RowMapper<Object[]> rowMapper = new RowMapper<Object[]>() {
+            @Override
+            public Object[] mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant()};
+            }
+        };
+        List<Object[]> rows = jdbc.query(sql, rowMapper, machineId,
+                Timestamp.from(clock.instant().minus(CANDIDATE_WINDOW)));
+        // Các đơn của những lượt vừa xong (không trùng, giữ thứ tự)
+        Set<UUID> orderIds = new LinkedHashSet<>();
+        for (Object[] r : rows) {
+            orderIds.add((UUID) r[0]);
+        }
+        Map<UUID, Order> byId = new HashMap<>();
+        for (Order o : orders.findAllById(new ArrayList<>(orderIds))) {
+            byId.put(o.getId(), o);
+        }
         Map<UUID, User> people = customers(byId.values());
-        return rows.stream().filter(r -> byId.containsKey((UUID) r[0])).map(r -> {
+        List<Candidate> out = new ArrayList<>();
+        for (Object[] r : rows) {
+            if (!byId.containsKey((UUID) r[0])) {
+                continue;
+            }
             Order o = byId.get((UUID) r[0]);
-            return new Candidate(o.getId(), o.getCode(), o.getService(), OrderLeg.Status.valueOf((String) r[1]),
-                    (Instant) r[2], name(o, people), last4(o, people));
-        }).toList();
+            out.add(new Candidate(o.getId(), o.getCode(), o.getService(), OrderLeg.Status.valueOf((String) r[1]),
+                    (Instant) r[2], name(o, people), last4(o, people)));
+        }
+        return out;
     }
 
     @Transactional(readOnly = true)
     public PageResponse<StaffView> list(Collection<FoundItem.Status> statuses, int page, int size) {
-        var result = items.findByStatusInOrderByFoundAtDesc(statuses,
+        Page<FoundItem> result = items.findByStatusInOrderByFoundAtDesc(statuses,
                 PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
         List<StaffView> views = staffViews(result.getContent());
-        Map<UUID, StaffView> byId = views.stream().collect(Collectors.toMap(StaffView::getId, Function.identity()));
-        return PageResponse.of(result, f -> byId.get(f.getId()));
+        final Map<UUID, StaffView> byId = new HashMap<>();
+        for (StaffView v : views) {
+            byId.put(v.getId(), v);
+        }
+        return PageResponse.of(result, new Function<FoundItem, StaffView>() {
+            @Override
+            public StaffView apply(FoundItem f) {
+                return byId.get(f.getId());
+            }
+        });
     }
 
     @Transactional(readOnly = true)
     public Summary summary() {
         Instant now = clock.instant();
         List<FoundItem> stored = items.findByStatus(FoundItem.Status.STORED);
-        return new Summary(stored.size(), stored.stream().filter(f -> !f.getDisposeAfter().isAfter(now)).count());
+        long disposeDue = 0;
+        for (FoundItem f : stored) {
+            if (!f.getDisposeAfter().isAfter(now)) {
+                disposeDue++;
+            }
+        }
+        return new Summary(stored.size(), disposeDue);
     }
 
     @Transactional(readOnly = true)
     public List<CustomerView> ofOrder(UUID orderId) {
-        List<FoundItem> list = items.findByOrderIdOrderByFoundAt(orderId).stream()
-                .filter(f -> f.getStatus() != FoundItem.Status.DISPOSED).toList();
+        List<FoundItem> list = new ArrayList<>();
+        for (FoundItem f : items.findByOrderIdOrderByFoundAt(orderId)) {
+            if (f.getStatus() != FoundItem.Status.DISPOSED) {
+                list.add(f);
+            }
+        }
         if (list.isEmpty()) return List.of();
         Map<UUID, String> codes = machineCodes(list);
-        return list.stream().map(f -> new CustomerView(f.getId(), f.getStatus(), f.getDescription(),
-                codes.get(f.getMachineId()), f.getFoundAt(), f.getDisposeAfter(), f.getReturnedAt())).toList();
+        List<CustomerView> out = new ArrayList<>();
+        for (FoundItem f : list) {
+            out.add(new CustomerView(f.getId(), f.getStatus(), f.getDescription(),
+                    codes.get(f.getMachineId()), f.getFoundAt(), f.getDisposeAfter(), f.getReturnedAt()));
+        }
+        return out;
     }
 
     /**
@@ -289,9 +338,22 @@ public class FoundItemService {
      */
     static String describe(List<ItemCount> items, String note) {
         Map<FoundItem.Category, Integer> counts = new java.util.EnumMap<>(FoundItem.Category.class);
-        if (items != null) for (ItemCount i : items) counts.merge(i.getCategory(), i.getQuantity(), Integer::sum);
-        String picked = counts.entrySet().stream().map(e -> e.getKey().label + " (" + e.getValue() + ")")
-                .collect(Collectors.joining(", "));
+        if (items != null) {
+            for (ItemCount i : items) {
+                // Gộp số lượng của loại trùng
+                Integer before = counts.get(i.getCategory());
+                int total = before == null ? i.getQuantity() : before + i.getQuantity();
+                counts.put(i.getCategory(), total);
+            }
+        }
+        StringBuilder joined = new StringBuilder();
+        for (Map.Entry<FoundItem.Category, Integer> e : counts.entrySet()) {
+            if (joined.length() > 0) {
+                joined.append(", ");
+            }
+            joined.append(e.getKey().label + " (" + e.getValue() + ")");
+        }
+        String picked = joined.toString();
         String extra = note == null ? "" : note.strip();
         if (picked.isEmpty() && extra.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn loại đồ hoặc ghi chú đồ để quên");
@@ -311,11 +373,26 @@ public class FoundItemService {
     public StaffView record(UUID machineId, UUID orderId, List<ItemCount> picked, String note, String rawLocation) {
         String description = describe(picked, note);
         support.lockSchedule();
-        Machine m = machines.findById(machineId).orElseThrow(() -> BusinessException.notFound("máy"));
+        Optional<Machine> machine = machines.findById(machineId);
+        if (!machine.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        Machine m = machine.get();
         Order o = null;
         if (orderId != null) {
-            o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
-            if (legs.findByOrderIdOrderByLegNo(o.getId()).stream().noneMatch(l -> machineId.equals(l.getMachineId()))) {
+            Optional<Order> locked = orders.lock(orderId);
+            if (!locked.isPresent()) {
+                throw BusinessException.notFound("đơn");
+            }
+            o = locked.get();
+            boolean usedMachine = false;
+            for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+                if (machineId.equals(l.getMachineId())) {
+                    usedMachine = true;
+                    break;
+                }
+            }
+            if (!usedMachine) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                         "Đơn " + o.getCode() + " không dùng máy " + m.getCode());
             }
@@ -326,7 +403,16 @@ public class FoundItemService {
         f.setMachineId(machineId);
         f.setOrderId(orderId);
         f.setDescription(description);
-        f.setValuables(picked != null && picked.stream().anyMatch(i -> i.getCategory() == FoundItem.Category.PERSONAL));
+        boolean valuables = false;
+        if (picked != null) {
+            for (ItemCount i : picked) {
+                if (i.getCategory() == FoundItem.Category.PERSONAL) {
+                    valuables = true;
+                    break;
+                }
+            }
+        }
+        f.setValuables(valuables);
         f.setStorageLocation(blankToNull(rawLocation));
         f.setFoundAt(now);
         f.setFoundBy(Actor.userId());
@@ -337,9 +423,12 @@ public class FoundItemService {
 
         if (o != null) {
             // Khách chưa bấm "Đã lấy hết đồ" mà đồ đã được cất: kết thúc phần lấy đồ, máy nhường ngay cho khách sau.
-            List<OrderLeg> unloading = legs.findByOrderIdOrderByLegNo(o.getId()).stream()
-                    .filter(l -> machineId.equals(l.getMachineId()) && l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD)
-                    .toList();
+            List<OrderLeg> unloading = new ArrayList<>();
+            for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+                if (machineId.equals(l.getMachineId()) && l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD) {
+                    unloading.add(l);
+                }
+            }
             if (!unloading.isEmpty()) notifications.cancelUnloadReminders(o.getId());
             for (OrderLeg leg : unloading) runs.completeUnload(leg.getId());
             events.record(o.getId(), "FOUND_ITEM_STORED", o.getStatus(), o.getStatus(),
@@ -369,8 +458,12 @@ public class FoundItemService {
         f.setNote(blankToNull(rawNote));
         items.saveAndFlush(f);
         if (f.getOrderId() != null) {
-            orders.findById(f.getOrderId()).ifPresent(o -> events.record(o.getId(), "FOUND_ITEM_RETURNED",
-                    o.getStatus(), o.getStatus(), Map.of("foundItemId", f.getId().toString())));
+            Optional<Order> owner = orders.findById(f.getOrderId());
+            if (owner.isPresent()) {
+                Order o = owner.get();
+                events.record(o.getId(), "FOUND_ITEM_RETURNED",
+                        o.getStatus(), o.getStatus(), Map.of("foundItemId", f.getId().toString()));
+            }
             realtime.orderChanged(f.getOrderId(), "FOUND_ITEM");
         }
         audit.user("FOUND_ITEM_RETURNED", "found_item", id.toString(),
@@ -412,24 +505,37 @@ public class FoundItemService {
     public List<UUID> remindersDue(Instant now) {
         int extra = store.settings().getLostItemNoticeCount();
         if (extra <= 0) return List.of();
-        return items.findByStatus(FoundItem.Status.STORED).stream()
-                .filter(f -> f.getOrderId() != null && f.getNoticeCount() >= 1 && f.getNoticeCount() <= extra)
-                .filter(f -> !now.isBefore(nextReminderAt(f, extra)))
-                .map(FoundItem::getId).toList();
+        List<UUID> due = new ArrayList<>();
+        for (FoundItem f : items.findByStatus(FoundItem.Status.STORED)) {
+            if (f.getOrderId() == null || f.getNoticeCount() < 1 || f.getNoticeCount() > extra) {
+                continue;
+            }
+            if (now.isBefore(nextReminderAt(f, extra))) {
+                continue;
+            }
+            due.add(f.getId());
+        }
+        return due;
     }
 
     @Transactional
     public void remind(UUID id) {
-        FoundItem f = items.lock(id).orElse(null);
+        Optional<FoundItem> locked = items.lock(id);
+        FoundItem f = locked.isPresent() ? locked.get() : null;
         if (f == null || f.getStatus() != FoundItem.Status.STORED || f.getOrderId() == null) return;
         StoreSettings s = store.settings();
         int extra = s.getLostItemNoticeCount();
         if (f.getNoticeCount() < 1 || f.getNoticeCount() > extra || clock.instant().isBefore(nextReminderAt(f, extra))) {
             return;
         }
-        Order o = orders.findById(f.getOrderId()).orElse(null);
+        Optional<Order> owner = orders.findById(f.getOrderId());
+        Order o = owner.isPresent() ? owner.get() : null;
         if (o == null) return;
-        String code = machines.findById(f.getMachineId()).map(Machine::getCode).orElse("?");
+        Optional<Machine> machine = machines.findById(f.getMachineId());
+        String code = "?";
+        if (machine.isPresent() && machine.get().getCode() != null) {
+            code = machine.get().getCode();
+        }
         notice(f, o, code, s, false);
         items.saveAndFlush(f);
     }
@@ -462,7 +568,11 @@ public class FoundItemService {
     // ==================================================================================
 
     private FoundItem stored(UUID id) {
-        FoundItem f = items.lock(id).orElseThrow(() -> BusinessException.notFound("đồ bỏ quên"));
+        Optional<FoundItem> locked = items.lock(id);
+        if (!locked.isPresent()) {
+            throw BusinessException.notFound("đồ bỏ quên");
+        }
+        FoundItem f = locked.get();
         if (f.getStatus() != FoundItem.Status.STORED) {
             throw new BusinessException(ErrorCode.ORDER_STATE, f.getStatus() == FoundItem.Status.RETURNED
                     ? "Đồ này đã được trả cho khách" : "Đồ này đã được thanh lý");
@@ -473,36 +583,76 @@ public class FoundItemService {
     private List<StaffView> staffViews(List<FoundItem> list) {
         if (list.isEmpty()) return List.of();
         Map<UUID, String> codes = machineCodes(list);
-        Map<UUID, Order> byId = orders.findAllById(list.stream().map(FoundItem::getOrderId).filter(Objects::nonNull)
-                .distinct().toList()).stream().collect(Collectors.toMap(Order::getId, Function.identity()));
+        // Đơn của các món đồ (không trùng, giữ thứ tự)
+        Set<UUID> orderIds = new LinkedHashSet<>();
+        for (FoundItem f : list) {
+            if (f.getOrderId() != null) {
+                orderIds.add(f.getOrderId());
+            }
+        }
+        Map<UUID, Order> byId = new HashMap<>();
+        for (Order o : orders.findAllById(new ArrayList<>(orderIds))) {
+            byId.put(o.getId(), o);
+        }
         Map<UUID, User> people = customers(byId.values());
-        Map<UUID, String> staff = users.findAllById(list.stream()
-                        .flatMap(f -> java.util.stream.Stream.of(f.getFoundBy(), f.getReturnedBy()))
-                        .filter(Objects::nonNull).distinct().toList()).stream()
-                .collect(Collectors.toMap(User::getId, u -> Objects.requireNonNullElse(u.getFullName(), "")));
+        // Nhân viên cất đồ / trả đồ (không trùng, giữ thứ tự)
+        Set<UUID> staffIds = new LinkedHashSet<>();
+        for (FoundItem f : list) {
+            if (f.getFoundBy() != null) {
+                staffIds.add(f.getFoundBy());
+            }
+            if (f.getReturnedBy() != null) {
+                staffIds.add(f.getReturnedBy());
+            }
+        }
+        Map<UUID, String> staff = new HashMap<>();
+        for (User u : users.findAllById(new ArrayList<>(staffIds))) {
+            staff.put(u.getId(), Objects.requireNonNullElse(u.getFullName(), ""));
+        }
         Instant now = clock.instant();
-        return list.stream().map(f -> {
+        List<StaffView> out = new ArrayList<>();
+        for (FoundItem f : list) {
             Order o = f.getOrderId() == null ? null : byId.get(f.getOrderId());
-            return new StaffView(f.getId(), f.getStatus(), f.getDescription(), f.isValuables(), f.getStorageLocation(),
+            out.add(new StaffView(f.getId(), f.getStatus(), f.getDescription(), f.isValuables(), f.getStorageLocation(),
                     f.getMachineId(), codes.get(f.getMachineId()), f.getOrderId(), o == null ? null : o.getCode(),
                     o == null ? null : name(o, people), o == null ? null : last4(o, people), f.getFoundAt(),
                     staff.get(f.getFoundBy()), f.getDisposeAfter(),
                     f.getStatus() == FoundItem.Status.STORED && !f.getDisposeAfter().isAfter(now), f.getNoticeCount(),
                     f.getLastNoticeAt(), f.getReturnedAt(), staff.get(f.getReturnedBy()),
-                    f.getDisposedAt(), f.getDisposalMethod(), f.getNote());
-        }).toList();
+                    f.getDisposedAt(), f.getDisposalMethod(), f.getNote()));
+        }
+        return out;
     }
 
     private Map<UUID, String> machineCodes(List<FoundItem> list) {
-        return machines.findAllById(list.stream().map(FoundItem::getMachineId).filter(Objects::nonNull).distinct()
-                .toList()).stream().collect(Collectors.toMap(Machine::getId, Machine::getCode));
+        // Máy của các món đồ (không trùng, giữ thứ tự)
+        Set<UUID> machineIds = new LinkedHashSet<>();
+        for (FoundItem f : list) {
+            if (f.getMachineId() != null) {
+                machineIds.add(f.getMachineId());
+            }
+        }
+        Map<UUID, String> codes = new HashMap<>();
+        for (Machine m : machines.findAllById(new ArrayList<>(machineIds))) {
+            codes.put(m.getId(), m.getCode());
+        }
+        return codes;
     }
 
     private Map<UUID, User> customers(Collection<Order> list) {
-        List<UUID> ids = list.stream().map(Order::getCustomerId).filter(Objects::nonNull).distinct().toList();
+        // Khách của các đơn (không trùng, giữ thứ tự)
+        Set<UUID> idSet = new LinkedHashSet<>();
+        for (Order o : list) {
+            if (o.getCustomerId() != null) {
+                idSet.add(o.getCustomerId());
+            }
+        }
+        List<UUID> ids = new ArrayList<>(idSet);
         if (ids.isEmpty()) return Map.of();
         Map<UUID, User> out = new HashMap<>();
-        users.findAllById(ids).forEach(u -> out.put(u.getId(), u));
+        for (User u : users.findAllById(ids)) {
+            out.put(u.getId(), u);
+        }
         return out;
     }
 

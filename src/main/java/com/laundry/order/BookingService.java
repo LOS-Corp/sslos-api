@@ -20,6 +20,7 @@ import com.laundry.refund.Refund;
 import com.laundry.refund.RefundService;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
+import com.laundry.user.User;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +38,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Vòng đời đơn tự phục vụ (§5, §7, §8.2, §11). */
@@ -81,10 +83,12 @@ public class BookingService {
         if (timeProblem != null) throw new BusinessException(ErrorCode.ADVANCE_LIMIT, timeProblem);
 
         Instant now = clock.instant();
-        users.findById(customerId).filter(u -> u.bookingBanned(now)).ifPresent(u -> {
+        Optional<User> customer = users.findById(customerId);
+        if (customer.isPresent() && customer.get().bookingBanned(now)) {
+            User banned = customer.get();
             throw new BusinessException(ErrorCode.BOOKING_BANNED, ErrorCode.BOOKING_BANNED.message(),
-                    Map.of("until", u.getBookingBannedUntil().toString()));
-        });
+                    Map.of("until", banned.getBookingBannedUntil().toString()));
+        }
         boolean penalty = ViolationPolicy.penaltyActive(
                 orders.violationTimes(customerId, now.minus(Duration.ofDays(s.getViolationWindowDays() + s.getViolationPenaltyDays()))),
                 now, s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
@@ -98,7 +102,7 @@ public class BookingService {
         o.setHoldExpiresAt(now.plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)));
         o.setCheckinOpensAt(start.minus(Duration.ofMinutes(p.getEarlyCheckinMinutes())));
         o.setCheckinDeadlineAt(start.plus(Duration.ofMinutes(p.getGraceMinutes())));
-        long total = chosen.stream().mapToLong(Machine::getPriceVnd).sum();
+        long total = totalPrice(chosen);
         o.setTotalAmount(total);
         o.setDepositAmount(Money.percentRoundedUp(total, p.getDepositPercent(), p.getDepositRoundingVnd()));
         orders.saveAndFlush(o);
@@ -169,10 +173,12 @@ public class BookingService {
             if (!AvailabilityService.needs(service, type)) continue;
             UUID wanted = type == Machine.Type.WASHER ? washerId : dryerId;
             if (wanted == null) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn " + label(type));
-            AvailabilityService.Option opt = options.stream().filter(x -> x.getMachineId().equals(wanted)).findFirst()
-                    .orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_UNAVAILABLE));
+            AvailabilityService.Option opt = findOption(options, wanted);
+            if (opt == null) {
+                throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE);
+            }
             availability.requireBookable(opt);
-            chosen.add(machines.findById(wanted).orElseThrow());
+            chosen.add(machines.findById(wanted).get());
             if (type == Machine.Type.WASHER || service == Order.Service.DRY) washerAt = opt.getAvailableAt();
         }
         Instant start = washerAt == null ? now : washerAt;
@@ -193,7 +199,7 @@ public class BookingService {
         Instant worstT = immediate ? o.getHoldExpiresAt() : start;
         o.setCheckinOpensAt(immediate ? now : start);
         o.setCheckinDeadlineAt(worstT.plus(Duration.ofMinutes(p.getGraceMinutes())));
-        long total = chosen.stream().mapToLong(Machine::getPriceVnd).sum();
+        long total = totalPrice(chosen);
         o.setTotalAmount(total);
         o.setDepositAmount(total);
         orders.saveAndFlush(o);
@@ -213,7 +219,7 @@ public class BookingService {
         PaymentIntent.Purpose purpose = e.getPurpose();
         if (purpose == PaymentIntent.Purpose.DRYER_EXTENSION || purpose == PaymentIntent.Purpose.LAUNDRY_MINIMUM
                 || purpose == PaymentIntent.Purpose.LAUNDRY_BALANCE || purpose == PaymentIntent.Purpose.STORAGE_FEE) return;
-        Order o = orders.lock(e.getOrderId()).orElseThrow();
+        Order o = orders.lock(e.getOrderId()).get();
         if (o.getService() == Order.Service.LAUNDRY) return;
         Instant now = clock.instant();
         if (o.getStatus() == Order.Status.HOLD && o.getPaidAmount() >= o.getDepositAmount()) {
@@ -278,8 +284,16 @@ public class BookingService {
     @Transactional(propagation = Propagation.MANDATORY)
     public ActivationService.Result activateCurrentLeg(Order o, DeviceCommand.Source source, UUID kioskId, String reason) {
         OrderPolicy p = support.policy(o);
-        OrderLeg leg = support.legs(o.getId()).stream().filter(OrderLeg::notStarted).findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_STATE, "Không còn chặng nào chờ kích hoạt"));
+        OrderLeg leg = null;
+        for (OrderLeg l : support.legs(o.getId())) {
+            if (l.notStarted()) {
+                leg = l;
+                break;
+            }
+        }
+        if (leg == null) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Không còn chặng nào chờ kích hoạt");
+        }
         return activation.activate(o, leg, source, kioskId, reason, p.getStartWindowMinutes());
     }
 
@@ -290,7 +304,8 @@ public class BookingService {
     /** Hết 5 phút giữ chỗ mà chưa trả đủ tiền giữ chỗ: nhả máy, hoàn phần đã trừ ví (§7.3). */
     @Transactional
     public void expireHold(UUID orderId) {
-        Order o = orders.lock(orderId).orElse(null);
+        Optional<Order> found = orders.lock(orderId);
+        Order o = found.isPresent() ? found.get() : null;
         if (o == null || o.getStatus() != Order.Status.HOLD || o.getHoldExpiresAt().isAfter(clock.instant())) return;
         close(o, new CancellationRules.Outcome(Order.CancellationKind.UNPAID, refundable(o), 0,
                 Refund.Reason.PAYMENT_ABANDONED), Order.Status.EXPIRED, "Hết thời gian giữ chỗ", null);
@@ -306,7 +321,11 @@ public class BookingService {
     @Transactional
     public Order cancelAtKiosk(UUID orderId) {
         if (isLaundry(orderId)) return laundry.cancelAtKiosk(orderId);
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         if (o.getChannel() != Order.Channel.KIOSK) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đặt trước hủy trên app");
         return cancel(o, "Hủy tại kiosk");
     }
@@ -314,7 +333,7 @@ public class BookingService {
     private Order cancel(Order o, String why) {
         if (!o.isOpen()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đã kết thúc");
         List<OrderLeg> legs = support.legs(o.getId());
-        if (legs.stream().anyMatch(l -> !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED)) {
+        if (anyLegRan(legs)) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Máy đã chạy, không hủy được");
         }
         Instant now = clock.instant();
@@ -331,7 +350,11 @@ public class BookingService {
     public Order cancelByStaff(UUID orderId, boolean storeFault, String rawReason) {
         if (isLaundry(orderId)) return laundry.cancelByStaff(orderId, storeFault, rawReason);
         String reason = Reasons.require(rawReason);
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         if (!o.isOpen()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đã kết thúc");
         CancellationRules.Outcome outcome = storeFault
                 ? new CancellationRules.Outcome(Order.CancellationKind.STORE_FAULT, refundable(o), 0, Refund.Reason.STORE_FAULT)
@@ -362,7 +385,11 @@ public class BookingService {
     @Transactional
     public Waived waiveViolation(UUID orderId, String rawReason) {
         String reason = Reasons.require(rawReason);
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         if (o.getChannel() != Order.Channel.APP || o.getCancellationKind() == null
                 || (o.getCancellationKind() != Order.CancellationKind.NO_SHOW
                 && o.getCancellationKind() != Order.CancellationKind.LATE)) {
@@ -417,9 +444,22 @@ public class BookingService {
     public void completeIfDone(Order o) {
         if (!o.isOpen()) return;
         List<OrderLeg> legs = support.legs(o.getId());
-        boolean closed = legs.stream().allMatch(l -> l.getStatus() == OrderLeg.Status.DONE
-                || l.getStatus() == OrderLeg.Status.CANCELLED || l.getStatus() == OrderLeg.Status.INTERRUPTED);
-        boolean used = legs.stream().anyMatch(l -> l.getStatus() == OrderLeg.Status.DONE);
+        boolean closed = true;
+        for (OrderLeg l : legs) {
+            boolean finished = l.getStatus() == OrderLeg.Status.DONE
+                    || l.getStatus() == OrderLeg.Status.CANCELLED || l.getStatus() == OrderLeg.Status.INTERRUPTED;
+            if (!finished) {
+                closed = false;
+                break;
+            }
+        }
+        boolean used = false;
+        for (OrderLeg l : legs) {
+            if (l.getStatus() == OrderLeg.Status.DONE) {
+                used = true;
+                break;
+            }
+        }
         if (closed && used) {
             Order.Status before = o.getStatus();
             o.setStatus(Order.Status.COMPLETED);
@@ -431,18 +471,28 @@ public class BookingService {
     /** Hết ân hạn mà máy chưa chạy (§11): giữ tiền giữ chỗ, hoàn phần còn lại, trả máy ngay cho khách khác. */
     @Transactional
     public void noShow(UUID orderId) {
-        Order o = orders.lock(orderId).orElse(null);
+        Optional<Order> found = orders.lock(orderId);
+        Order o = found.isPresent() ? found.get() : null;
         if (o == null || (o.getStatus() != Order.Status.CONFIRMED && o.getStatus() != Order.Status.IN_PROGRESS)) return;
         Instant now = clock.instant();
         if (!now.isAfter(o.getCheckinDeadlineAt())) return;
         List<OrderLeg> legs = support.legs(o.getId());
-        if (legs.stream().anyMatch(l -> !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED)) return;
+        if (anyLegRan(legs)) {
+            return;
+        }
         // Vừa kích hoạt lần cuối trong ân hạn: khách còn thời hạn bấm START.
-        if (legs.stream().anyMatch(l -> l.getStatus() == OrderLeg.Status.ACTIVATED
-                && l.getActivationExpiresAt() != null && l.getActivationExpiresAt().isAfter(now))) return;
+        for (OrderLeg l : legs) {
+            if (l.getStatus() == OrderLeg.Status.ACTIVATED
+                    && l.getActivationExpiresAt() != null && l.getActivationExpiresAt().isAfter(now)) {
+                return;
+            }
+        }
         // Lượt có hạn riêng còn hiệu lực (nhân viên cho chạy lại sau sự cố).
-        if (legs.stream().anyMatch(l -> l.notStarted() && l.getStartDeadlineAt() != null
-                && l.getStartDeadlineAt().isAfter(now))) return;
+        for (OrderLeg l : legs) {
+            if (l.notStarted() && l.getStartDeadlineAt() != null && l.getStartDeadlineAt().isAfter(now)) {
+                return;
+            }
+        }
         close(o, CancellationRules.noShow(o, support.policy(o)), Order.Status.NO_SHOW, "Không đến", null);
     }
 
@@ -466,10 +516,8 @@ public class BookingService {
         String timeProblem = availability.timeProblem(s, start);
         if (timeProblem != null) throw new BusinessException(ErrorCode.ADVANCE_LIMIT, timeProblem);
         List<OrderLeg> legs = support.legs(o.getId());
-        UUID currentWasher = legs.stream().filter(l -> l.getMachineType() == Machine.Type.WASHER)
-                .map(OrderLeg::getMachineId).findFirst().orElse(null);
-        UUID currentDryer = legs.stream().filter(l -> l.getMachineType() == Machine.Type.DRYER)
-                .map(OrderLeg::getMachineId).findFirst().orElse(null);
+        UUID currentWasher = firstMachineOf(legs, Machine.Type.WASHER);
+        UUID currentDryer = firstMachineOf(legs, Machine.Type.DRYER);
         UUID w = washerId != null ? washerId : currentWasher;
         UUID d = dryerId != null ? dryerId : currentDryer;
         AvailabilityService.AdvanceResult avail = availability.advance(o.getService(), start, w, o.getId());
@@ -618,14 +666,58 @@ public class BookingService {
 
     private Machine pick(UUID id, List<AvailabilityService.Option> options, Machine.Type type) {
         if (id == null) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn " + label(type));
-        AvailabilityService.Option o = options.stream().filter(x -> x.getMachineId().equals(id)).findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Máy không phải " + label(type)));
+        AvailabilityService.Option o = findOption(options, id);
+        if (o == null) {
+            throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Máy không phải " + label(type));
+        }
         availability.requireBookable(o);
-        return machines.findById(id).orElseThrow();
+        return machines.findById(id).get();
+    }
+
+    /** Lựa chọn đầu tiên đúng máy {@code machineId}; null = không có. */
+    private static AvailabilityService.Option findOption(List<AvailabilityService.Option> options, UUID machineId) {
+        for (AvailabilityService.Option x : options) {
+            if (x.getMachineId().equals(machineId)) {
+                return x;
+            }
+        }
+        return null;
+    }
+
+    private static long totalPrice(List<Machine> chosen) {
+        long total = 0;
+        for (Machine m : chosen) {
+            total += m.getPriceVnd();
+        }
+        return total;
+    }
+
+    /** Có chặng đã chạy (không còn chờ kích hoạt và không bị hủy). */
+    private static boolean anyLegRan(List<OrderLeg> legs) {
+        for (OrderLeg l : legs) {
+            if (!l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Máy của chặng đầu tiên thuộc loại {@code type}; null = không có. */
+    private static UUID firstMachineOf(List<OrderLeg> legs, Machine.Type type) {
+        for (OrderLeg l : legs) {
+            if (l.getMachineType() == type) {
+                return l.getMachineId();
+            }
+        }
+        return null;
     }
 
     private Order lockOwned(UUID customerId, UUID orderId) {
-        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         if (!customerId.equals(o.getCustomerId())) throw BusinessException.notFound("đơn");
         return o;
     }
@@ -637,17 +729,29 @@ public class BookingService {
     }
 
     private static void requireServiceEnabled(StoreSettings s, Order.Service service) {
-        boolean on = switch (service) {
-            case WASH -> s.isWashEnabled();
-            case DRY -> s.isDryEnabled();
-            case WASH_DRY -> s.isWashDryEnabled();
-            case LAUNDRY -> s.isLaundryServiceEnabled();
-        };
+        boolean on;
+        switch (service) {
+            case WASH:
+                on = s.isWashEnabled();
+                break;
+            case DRY:
+                on = s.isDryEnabled();
+                break;
+            case WASH_DRY:
+                on = s.isWashDryEnabled();
+                break;
+            case LAUNDRY:
+                on = s.isLaundryServiceEnabled();
+                break;
+            default:
+                throw new IllegalStateException("Unexpected value: " + service);
+        }
         if (!on || service == Order.Service.LAUNDRY) throw new BusinessException(ErrorCode.SERVICE_DISABLED);
     }
 
     private boolean isLaundry(UUID orderId) {
-        return orders.findById(orderId).map(o -> o.getService() == Order.Service.LAUNDRY).orElse(false);
+        Optional<Order> found = orders.findById(orderId);
+        return found.isPresent() && found.get().getService() == Order.Service.LAUNDRY;
     }
 
     private static String label(Machine.Type t) {
