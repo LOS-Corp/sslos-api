@@ -276,7 +276,7 @@ public final class IssueControllers {
         private final IssueWorkflow workflow;
 
         @GetMapping("/api/staff/issues")
-        @Operation(summary = "Ticket gửi chủ cửa hàng (hoàn tiền, giặt hộ, dịch vụ), lọc theo trạng thái (bỏ trống = đang mở và đang xử lý)")
+        @Operation(summary = "Ticket gửi chủ cửa hàng (yêu cầu hoàn tiền xử lý tay, giặt hộ, dịch vụ), lọc theo trạng thái (bỏ trống = đang mở và đang xử lý)")
         public PageResponse<IssueView> list(@RequestParam(required = false) List<IssueReport.Status> status,
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "30") int size) {

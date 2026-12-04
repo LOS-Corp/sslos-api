@@ -312,7 +312,7 @@ public class KioskController {
     }
 
     @PostMapping("/orders/{id}/cancel")
-    @Operation(summary = "Hủy đơn đặt ngay: chưa trả miễn phí; đã trả mà máy chưa chạy hoàn 100%")
+    @Operation(summary = "Hủy đơn đặt ngay khi máy chưa chạy; tiền đã trả không hoàn tự động")
     public OrderViews.OrderView cancel(@PathVariable UUID id) {
         return views.kiosk(booking.cancelAtKiosk(id));
     }

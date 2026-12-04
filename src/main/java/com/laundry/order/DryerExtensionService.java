@@ -36,7 +36,7 @@ import java.util.UUID;
 
 /**
  * Mua thêm phút sấy khi máy sấy đang chạy (§8.4): chỉ bán khi phần thêm không chồng lên lượt kế tiếp, tối đa
- * {@code dryerExtensionMaxMinutes} mỗi lượt; trả xong mà máy không nhận lệnh thì hoàn 100% gói.
+ * {@code dryerExtensionMaxMinutes} mỗi lượt; trả xong mà máy không nhận lệnh thì báo khách (không hoàn tiền tự động).
  */
 @Service
 @RequiredArgsConstructor

@@ -257,7 +257,7 @@ public final class OrderControllers {
         }
 
         @PostMapping("/api/orders/{id}/cancel")
-        @Operation(summary = "Hủy: trước T−60' hoặc 10' sau khi đặt hoàn 100%; muộn hơn mất tiền giữ chỗ")
+        @Operation(summary = "Hủy đơn khi máy chưa chạy; tiền đã trả không hoàn tự động")
         public OrderViews.OrderView cancel(@PathVariable UUID id) {
             return views.view(booking.cancelByCustomer(Actor.userId(), id), true);
         }

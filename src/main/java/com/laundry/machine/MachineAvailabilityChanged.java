@@ -7,7 +7,7 @@ import lombok.ToString;
 
 /**
  * Máy chuyển sang Lỗi / Bảo trì / Ngừng dùng / Mất kết nối (hoặc trở lại dùng được).
- * Module đặt lượt nghe sự kiện này để chuyển đơn sang máy khác hoặc hoàn tiền (§12, §16).
+ * Module đặt lượt nghe sự kiện này để chuyển đơn sang máy khác, hoặc hủy lượt khi không có máy thay thế (§12, §16).
  */
 @Getter
 @EqualsAndHashCode

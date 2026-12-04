@@ -31,10 +31,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 
-/** Nhân viên / chủ cửa hàng: theo dõi đơn, xử lý sự cố, hoàn tiền. */
+/** Nhân viên / chủ cửa hàng: theo dõi đơn, xử lý sự cố. */
 @RestController
 @RequiredArgsConstructor
-@Tag(name = "Nhân viên · Đơn và hoàn tiền")
+@Tag(name = "Nhân viên · Đơn hàng")
 public class StaffOrderController {
 
     private final OrderRepository orders;
@@ -179,13 +179,13 @@ public class StaffOrderController {
     }
 
     @PostMapping("/api/staff/orders/{id}/cancel")
-    @Operation(summary = "Hủy đơn; storeFault = lỗi cửa hàng: hoàn 100%, không tính vi phạm")
+    @Operation(summary = "Hủy đơn; storeFault = lỗi cửa hàng: không tính vi phạm (không hoàn tiền)")
     public OrderViews.OrderView cancel(@PathVariable UUID id, @Valid @RequestBody CancelBody body) {
         return views.staff(booking.cancelByStaff(id, body.isStoreFault(), body.getReason()));
     }
 
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/stop")
-    @Operation(summary = "Dừng máy của khách; storeFault: lượt bị gián đoạn, cho chạy lại hoặc hoàn 100%")
+    @Operation(summary = "Dừng máy của khách; storeFault: lượt bị gián đoạn, cho chạy lại hoặc bỏ lượt")
     public OrderViews.OrderView stop(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody StopBody body) {
         return views.staff(staff.stop(id, legNo, body.isStoreFault(), body.getReason()));
     }

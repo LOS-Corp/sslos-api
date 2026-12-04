@@ -38,15 +38,15 @@ import java.util.UUID;
 /**
  * Khách tự đổi máy cho một lượt chưa chạy (app, web hoặc kiosk):
  * <ul>
- *   <li>{@code BROKEN} (máy bị hư): miễn phí, chỉ sang máy cùng loại <b>cùng giá hoặc rẻ hơn</b> (rẻ hơn thì hoàn chênh
- *       vào ví) để không ai khai hư mà lên máy lớn miễn phí; tự tạo ticket "Máy lỗi" để cửa hàng kiểm tra máy cũ.</li>
+ *   <li>{@code BROKEN} (máy bị hư): miễn phí, chỉ sang máy cùng loại <b>cùng giá hoặc rẻ hơn</b> (rẻ hơn không hoàn chênh
+ *       lệch) để không ai khai hư mà lên máy lớn miễn phí; tự tạo ticket "Máy lỗi" để cửa hàng kiểm tra máy cũ.</li>
  *   <li>{@code UPSIZE} (muốn máy lớn hơn): chỉ sang máy cùng loại <b>tải trọng lớn hơn</b>; giá cao hơn thì trả phần chênh
- *       (phiếu thu MACHINE_UPGRADE), tiền về mới chuyển máy. Lúc đó máy không còn trống thì hoàn phần chênh.</li>
+ *       (phiếu thu MACHINE_UPGRADE), tiền về mới chuyển máy. Lúc đó máy không còn trống thì không đổi được, khách gửi báo lỗi Hoàn tiền.</li>
  * </ul>
  * Máy mới phải đang online và trống trong khoảng giữ máy của lượt. Lượt đã kích hoạt trở về chờ kích hoạt: khách quét
  * lại vé ở kiosk để bắt đầu trên máy mới.
  * <p>Lượt <b>bị gián đoạn</b> (máy hỏng khi đang chạy, §12): khách tự chọn <b>chạy lại miễn phí</b> trên máy khác cùng
- * loại đang trống (giá nào cũng được, lỗi của cửa hàng; máy mới được kích hoạt ngay) hoặc <b>hoàn 100%</b> lượt đó.
+ * loại đang trống (giá nào cũng được, lỗi của cửa hàng; máy mới được kích hoạt ngay) hoặc <b>bỏ lượt</b> đó (không hoàn tiền).
  */
 @Service
 @RequiredArgsConstructor
@@ -218,7 +218,7 @@ public class MachineSwitchService {
         }
     }
 
-    /** Tiền chênh đã về: chuyển máy nếu lượt và máy mới vẫn hợp lệ, không thì hoàn phần chênh. */
+    /** Tiền chênh đã về: chuyển máy nếu lượt và máy mới vẫn hợp lệ, không thì báo khách (không hoàn tiền). */
     private void paid(MachineSwitch change, Order o) {
         if (change.getStatus() != MachineSwitch.Status.PENDING_PAYMENT) {
             return;

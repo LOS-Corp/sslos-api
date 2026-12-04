@@ -41,7 +41,7 @@ public class WalletService {
         return wallets.existsById(userId);
     }
 
-    /** Bồi thường giặt hộ (§13.7): không phải hoàn tiền nên có thể vượt số đã trả. */
+    /** Bồi thường giặt hộ (§13.7): có thể vượt số đã trả. */
     @Transactional(propagation = Propagation.MANDATORY)
     public WalletTransaction creditCompensation(UUID userId, long amount, UUID claimId, String note) {
         return apply(userId, Type.COMPENSATION, amount, 0, "claim:" + claimId, note, new LedgerLink() {

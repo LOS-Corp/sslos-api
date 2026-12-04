@@ -39,7 +39,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Quyền theo tiền tố đường dẫn; quyền chi tiết (đơn của ai, hạn mức hoàn tiền...) kiểm trong service.
+ * Quyền theo tiền tố đường dẫn; quyền chi tiết (đơn của ai, vai trò chủ cửa hàng...) kiểm trong service.
  * <pre>
  * /api/public/**, /api/auth/(register|login|refresh|forgot-password|reset-password)   ai cũng gọi được
  * /api/devices/register/**   bo mạch tự đăng ký      /api/payments/payos/webhook, /api/payments/sepay/(ipn|checkout/*)

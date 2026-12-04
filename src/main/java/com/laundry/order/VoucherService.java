@@ -64,8 +64,8 @@ import java.util.function.Function;
  *   <li>Nhập mã khi đơn tự giặt / sấy đang giữ chỗ và chưa trả đồng nào ({@link #apply}); đơn từ
  *       {@code voucher_min_order_vnd} trở lên; không dùng cho chính đơn đã sinh ra mã.</li>
  *   <li>Giảm ở cấp đơn: giá từng lượt giữ nguyên giá niêm yết (đổi máy, điều phối lại tính chênh như cũ),
- *       {@code totalAmount} trừ đi {@code discountAmount}. Hoàn tiền vốn đã giới hạn ở số khách thực trả.</li>
- *   <li>Đơn hủy / hết giữ chỗ mà máy chưa chạy và không bị giữ tiền: trả mã lại ({@link #releaseOnClose}).</li>
+ *       {@code totalAmount} trừ đi {@code discountAmount}.</li>
+ *   <li>Đơn khách hủy / hết giữ chỗ / lỗi cửa hàng mà máy chưa chạy: trả mã lại ({@link #releaseOnClose}).</li>
  *   <li>Nhân viên ghi nhận đồ bỏ quên của đơn đã nhận mã: mã chưa dùng bị thu hồi ({@link #revokeForFoundItem}).</li>
  *   <li>Mã in sẵn trên hoá đơn kiosk ({@link #pendingForReceipt}): PENDING tới khi khách check-out thì có hiệu lực;
  *       đơn kết thúc mà không check-out thì mã bị thu hồi ({@link Jobs}).</li>
@@ -509,8 +509,8 @@ public class VoucherService {
     }
 
     /**
-     * Đơn vừa đóng (hủy, hết giữ chỗ, không đến): máy chưa chạy lượt nào và đơn không bị giữ tiền (hủy miễn phí, chưa trả,
-     * lỗi cửa hàng) thì trả mã lại cho khách. Không đến / hủy muộn thì mã mất.
+     * Đơn vừa đóng (hủy, hết giữ chỗ, không đến): máy chưa chạy lượt nào và đơn do khách hủy, chưa trả hoặc lỗi
+     * cửa hàng thì trả mã lại cho khách. Không đến thì mã mất.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void releaseOnClose(Order o) {

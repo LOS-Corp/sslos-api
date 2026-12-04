@@ -96,7 +96,7 @@ public class DeviceAssetService {
 
     /**
      * Hoàn vốn tính từ lúc bo được gắn vào máy hiện tại (since). Doanh thu = giá các lượt máy đã chạy + gói sấy thêm
-     * khách đã trả; chưa trừ hoàn tiền vì hoàn tiền ghi theo đơn, không theo máy.
+     * khách đã trả.
      */
     @Getter
     @EqualsAndHashCode

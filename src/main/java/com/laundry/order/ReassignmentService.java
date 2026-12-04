@@ -23,9 +23,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Sự cố từ phía cửa hàng (§12): khách không mất tiền, không tính vi phạm.
+ * Sự cố từ phía cửa hàng (§12): không tính vi phạm.
  * Máy được gán bị lỗi / mất kết nối / bảo trì trước giờ khách dùng: tự chuyển sang máy cùng loại, sức chứa không
- * nhỏ hơn, đang rảnh trong khoảng giữ máy; máy mới rẻ hơn thì hoàn phần chênh; không có máy thì hoàn 100%.
+ * nhỏ hơn, đang rảnh trong khoảng giữ máy; giá lượt giữ nguyên; không có máy thì hủy (không hoàn tiền).
  */
 @Service
 @RequiredArgsConstructor
@@ -61,7 +61,7 @@ public class ReassignmentService {
     }
 
     /**
-     * Chuyển một chặng chưa chạy sang máy khác. Trả false khi không có máy thay thế (đơn đã được hủy, hoàn 100%).
+     * Chuyển một chặng chưa chạy sang máy khác. Trả false khi không có máy thay thế (đơn / lượt đã được hủy).
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean reassign(Order o, OrderLeg leg, String reason) {
@@ -91,7 +91,7 @@ public class ReassignmentService {
             candidateIds.add(m.getId());
         }
         ScheduleSnapshot snap = support.snapshot(candidateIds, start, end);
-        // Ưu tiên máy cùng giá, rồi máy đắt hơn (khách không trả thêm), cuối cùng máy rẻ hơn (hoàn chênh).
+        // Ưu tiên máy cùng giá, rồi máy đắt hơn (khách không trả thêm), cuối cùng máy rẻ hơn (không hoàn chênh).
         // Hai máy ngang nhau thì giữ máy đứng trước trong danh sách.
         long legPrice = leg.getPriceAmount();
         Machine target = null;

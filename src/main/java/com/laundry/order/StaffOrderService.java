@@ -43,7 +43,7 @@ public class StaffOrderService {
 
     /**
      * Nhân viên dừng máy của khách. {@code storeFault} (máy kêu lạ, rò nước...): lượt chuyển sang INTERRUPTED để chạy
-     * lại miễn phí hoặc hoàn 100%. Không phải lỗi cửa hàng: lượt coi như đã dùng.
+     * lại miễn phí hoặc bỏ lượt. Không phải lỗi cửa hàng: lượt coi như đã dùng.
      */
     @Transactional
     public Order stop(UUID orderId, int legNo, boolean storeFault, String rawReason) {

@@ -182,7 +182,7 @@ public class PaymentService {
     /**
      * Khách đổi cổng thanh toán của phiếu đang chờ (payOS ↔ SePay): phiếu giữ nguyên số tiền, phần ví đã trừ và hạn;
      * phần chuyển khoản được tạo lại ở cổng mới với mã mới, link ở cổng cũ bị hủy. Tiền về theo mã cũ sau đó không khớp
-     * phiếu nào nên tự bị từ chối và hoàn.
+     * phiếu nào nên tự bị từ chối (không hoàn tự động).
      */
     @Transactional
     public PaymentIntent switchGateway(UUID intentId, PaymentIntent.Gateway gateway) {

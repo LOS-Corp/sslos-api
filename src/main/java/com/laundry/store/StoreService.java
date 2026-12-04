@@ -120,11 +120,11 @@ public class StoreService {
                 boolean policy = StoreDtos.POLICY_FIELDS.contains(c.getName());
                 if (!same && policy && scope == SettingsScope.OWNER) {
                     throw new BusinessException(ErrorCode.FORBIDDEN,
-                            "Quy định đặt lịch, hủy đơn, hoàn tiền là chính sách hệ thống: Quản trị viên chỉnh");
+                            "Quy định đặt lịch, hủy đơn, vi phạm là chính sách hệ thống: Quản trị viên chỉnh");
                 }
                 if (!same && !policy && scope == SettingsScope.ADMIN) {
                     throw new BusinessException(ErrorCode.BAD_REQUEST,
-                            "Trang Chính sách hệ thống chỉ đổi quy định đặt lịch, hủy đơn, hoàn tiền");
+                            "Trang Chính sách hệ thống chỉ đổi quy định đặt lịch, hủy đơn, vi phạm");
                 }
                 // Tắt một dịch vụ: còn khách đang dùng thì từ chối; chỉ còn đơn đặt sắp tới thì cho tắt (đơn đó vẫn phục vụ).
                 String service = SERVICE_FLAGS.get(c.getName());

@@ -153,7 +153,7 @@ public class BookingService {
 
     @Transactional
     public WalkIn createWalkIn(UUID kioskId, Order.Service service, UUID washerId, UUID dryerId, String rawPhone) {
-        // Bắt buộc: tra lại đơn khi mất vé, hoàn tiền khi máy lỗi, và gửi mã giảm giá check-out.
+        // Bắt buộc: tra lại đơn khi mất vé, cửa hàng liên hệ khi máy lỗi, và gửi mã giảm giá check-out.
         if (rawPhone == null || rawPhone.isBlank()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Nhập số điện thoại để đặt máy");
         }

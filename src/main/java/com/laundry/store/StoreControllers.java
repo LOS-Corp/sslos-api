@@ -100,7 +100,7 @@ public final class StoreControllers {
     }
 
     /**
-     * Chính sách hệ thống: quy định đặt lịch, hủy đơn, tiền giữ chỗ, vi phạm, hoàn tiền chung. Quản trị viên chỉnh;
+     * Chính sách hệ thống: quy định đặt lịch, hủy đơn, tiền giữ chỗ, vi phạm. Quản trị viên chỉnh;
      * Chủ cửa hàng đọc qua GET /api/owner/store/settings (cùng bảng tham số) nhưng không đổi được các trường này.
      */
     @RestController

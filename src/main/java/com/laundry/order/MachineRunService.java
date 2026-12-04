@@ -296,7 +296,7 @@ public class MachineRunService {
         }
     }
 
-    /** Máy hỏng giữa chừng (§12): nhân viên giúp lấy đồ; khách chọn chạy lại miễn phí hoặc hoàn 100% lượt đó. */
+    /** Máy hỏng giữa chừng (§12): nhân viên giúp lấy đồ; khách chọn chạy lại miễn phí hoặc bỏ lượt đó (không hoàn tiền). */
     private void deviceFault(OrderLeg leg, String error) {
         Order o = orders.lock(leg.getOrderId()).get();
         leg.setStatus(OrderLeg.Status.INTERRUPTED);
@@ -339,7 +339,7 @@ public class MachineRunService {
 
     /**
      * Combo, quá thời gian chuyển đồ: máy sấy không vướng lượt sau thì giữ thêm 10' (*); hết thời gian giữ thêm thì hủy
-     * chặng sấy, hoàn 80% giá chặng sấy (§9).
+     * chặng sấy, không hoàn tiền (§9).
      */
     private void transferExpired(OrderLeg dryer) {
         Order o = orders.lock(dryer.getOrderId()).get();

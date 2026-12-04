@@ -136,7 +136,7 @@ public final class MachineControllers {
         private final MachineService service;
 
         @PutMapping("/api/staff/machines/{id}/status")
-        @Operation(summary = "Chuyển máy sang Lỗi/Bảo trì (hoặc ACTIVE). Đơn đã gán được chuyển máy hoặc hoàn 100% (§12)")
+        @Operation(summary = "Chuyển máy sang Lỗi/Bảo trì (hoặc ACTIVE). Đơn đã gán được chuyển máy, không có máy thay thế thì hủy (không hoàn tiền) (§12)")
         public MachineView status(@PathVariable UUID id, @Valid @RequestBody MachineDtos.SetStatus body) {
             return service.setStatus(id, body.getStatus(), body.getReason());
         }
