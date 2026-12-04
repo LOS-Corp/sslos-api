@@ -256,7 +256,12 @@ public class VoucherService {
             return new Reward(null, "Đơn có đồ bỏ quên nhân viên đã cất giữ nên không nhận mã giảm giá.");
         }
         Instant now = clock.instant();
-        Voucher v = printed ? existing : newVoucher(o, s, now);
+        Voucher v;
+        if (printed && existing != null) {
+            v = existing;
+        } else {
+            v = newVoucher(o, s, now);
+        }
         v.setStatus(Voucher.Status.ISSUED);
         v.setActivatedAt(now);
         v.setExpiresAt(now.plus(Duration.ofDays(s.getVoucherValidDays())));

@@ -211,7 +211,7 @@ public class TaskController {
         if (status != null && !status.isEmpty()) {
             // Mỗi trạng thái một dấu "?"
             List<String> placeholders = new ArrayList<>();
-            for (Status s : status) {
+            for (int i = 0; i < status.size(); i++) {
                 placeholders.add("?");
             }
             where.append(" and t.status in (").append(String.join(",", placeholders)).append(")");

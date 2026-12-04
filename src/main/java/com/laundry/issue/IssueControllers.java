@@ -200,7 +200,6 @@ public final class IssueControllers {
     @Tag(name = "Kiosk · Báo lỗi")
     public static class KioskIssueController {
         private final IssueReportRepository issues;
-        private final IssueViews views;
         private final MachineRepository machines;
 
         @Getter

@@ -1,6 +1,5 @@
 package com.laundry.order;
 
-import com.laundry.device.DeviceCommandService;
 import com.laundry.payment.PaymentService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -141,7 +140,6 @@ public class OrderJobs {
         private final OrderLegRepository legs;
         private final ReassignmentService reassignment;
         private final BookingSupport support;
-        private final Clock clock;
 
         List<UUID> candidates(Instant now) {
             String sql = "select l.id from order_legs l\n"

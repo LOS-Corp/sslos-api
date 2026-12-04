@@ -113,7 +113,6 @@ public class CheckInService {
     private final PaymentService payments;
     private final DeviceCommandService devices;
     private final AuditService audit;
-    private final QrCodes qr;
     private final FoundItemRepository foundItems;
     private final Clock clock;
 

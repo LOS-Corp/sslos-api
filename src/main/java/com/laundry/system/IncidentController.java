@@ -257,7 +257,7 @@ public class IncidentController {
         if (status != null && !status.isEmpty()) {
             // Mỗi trạng thái một dấu ?, giá trị thêm vào args theo cùng thứ tự duyệt.
             List<String> placeholders = new ArrayList<>();
-            for (Status s : status) {
+            for (int i = 0; i < status.size(); i++) {
                 placeholders.add("?");
             }
             where.append(" and i.status in (").append(String.join(",", placeholders)).append(")");

@@ -74,7 +74,6 @@ class RealtimePublisherTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void orderChangeReachesItsMachinesAndLockersAfterCommit() {
         when(jdbc.queryForList(startsWith("select distinct machine_id"), eq(UUID.class), eq(orderId)))
                 .thenReturn(List.of(machineId));

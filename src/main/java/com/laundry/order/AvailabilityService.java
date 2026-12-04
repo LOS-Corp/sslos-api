@@ -517,8 +517,14 @@ public class AvailabilityService {
                 reason = "Không kịp xong trước giờ đóng cửa";
             }
             boolean ok = reason == null;
+            Instant startAt = null;
+            boolean startsNow = false;
+            if (ok && at != null) {
+                startAt = at;
+                startsNow = !at.isAfter(now.plusSeconds(30));
+            }
             out.add(new Option(m.getId(), m.getCode(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                    m.getPriceVnd(), ok, reason, ok ? at : null, ok && !at.isAfter(now.plusSeconds(30))));
+                    m.getPriceVnd(), ok, reason, startAt, startsNow));
         }
         return out;
     }

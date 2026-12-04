@@ -906,7 +906,7 @@ public class LaundryService {
     @Transactional
     public Opened stockReturn(UUID orderId, String reason) {
         support.lockSchedule();
-        Order o = lockOpen(orderId);
+        lockOpen(orderId);
         LaundryJob j = jobs.locked(orderId);
         if (j.getStage() != LaundryJob.Stage.QUOTED && j.getStage() != LaundryJob.Stage.PROCESSING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn chưa giặt xong hoặc đã cất vào tủ");

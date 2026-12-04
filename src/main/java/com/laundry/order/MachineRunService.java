@@ -110,6 +110,7 @@ public class MachineRunService {
         OrderLeg leg = legOf(e, authorizationId);
         Instant now = clock.instant();
         String denied = null;
+        String approvedRunId = null;
         Order o = null;
         if (leg != null) {
             Optional<Order> found = orders.findById(leg.getOrderId());
@@ -120,10 +121,11 @@ public class MachineRunService {
         else if (leg.getActivationExpiresAt() == null || now.isAfter(leg.getActivationExpiresAt().plusSeconds(5))) denied = "EXPIRED";
         else if (!o.fullyPaid()) denied = "NOT_PAID";
         else if (!o.isOpen()) denied = "ORDER_CLOSED";
+        else approvedRunId = leg.getId().toString();
         Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("authorizationId", String.valueOf(authorizationId));
         fields.put("startRequestId", b.path("startRequestId").asString(""));
-        if (denied == null) fields.put("runId", leg.getId().toString());
+        if (approvedRunId != null) fields.put("runId", approvedRunId);
         fields.put("result", denied == null ? "APPROVED" : "DENIED");
         fields.put("reason", denied == null ? "" : denied);
         fields.put("bootId", b.path("bootId").asString(""));

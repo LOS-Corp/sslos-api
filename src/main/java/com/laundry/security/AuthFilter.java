@@ -49,10 +49,9 @@ public class AuthFilter extends OncePerRequestFilter {
                         new UsernamePasswordAuthenticationToken(user, null, authorities));
             }
         } else {
-            boolean hasKey = kioskKey != null && !kioskKey.isBlank();
             // Có khóa thì dùng khóa; không khóa (hoặc khóa cũ) mà đang tắt chế độ bắt buộc khóa: kiosk dùng chung.
             Actor.Kiosk kiosk = null;
-            if (hasKey) {
+            if (kioskKey != null && !kioskKey.isBlank()) {
                 kiosk = kioskAuth.authenticate(kioskKey.trim());
             }
             if (kiosk == null && request.getRequestURI().startsWith("/api/kiosk/")) {
