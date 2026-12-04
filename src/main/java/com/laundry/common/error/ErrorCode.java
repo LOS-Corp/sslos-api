@@ -19,6 +19,7 @@ public enum ErrorCode {
     // Tài khoản
     INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "Email hoặc mật khẩu không đúng"),
     ACCOUNT_LOCKED(HttpStatus.FORBIDDEN, "Tài khoản đã bị khóa"),
+    EMAIL_NOT_VERIFIED(HttpStatus.FORBIDDEN, "Email chưa được xác thực"),
     INVALID_TOKEN(HttpStatus.UNAUTHORIZED, "Mã xác thực không hợp lệ hoặc đã hết hạn"),
     EMAIL_TAKEN(HttpStatus.CONFLICT, "Email đã được sử dụng"),
     PHONE_TAKEN(HttpStatus.CONFLICT, "Số điện thoại đã được sử dụng"),

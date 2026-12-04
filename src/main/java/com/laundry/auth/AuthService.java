@@ -41,6 +41,7 @@ public class AuthService {
     private final JwtService jwt;
     private final EmailSender email;
     private final LoginEventService loginEvents;
+    private final EmailVerificationService verification;
     private final Clock clock;
 
     @Value("${app.jwt.refresh-expiration-seconds}")
@@ -72,12 +73,17 @@ public class AuthService {
         }
     }
 
+    /** Khách tự đăng ký: chưa bấm liên kết xác thực trong email thì chưa đăng nhập được. */
     @Transactional
     public UserView register(String fullName, String email, String phone, String password) {
-        return UserView.of(userService.create(fullName, email, phone, password, EnumSet.of(Role.CUSTOMER)));
+        User user = userService.create(fullName, email, phone, password, EnumSet.of(Role.CUSTOMER));
+        user.setEmailVerifiedAt(null);
+        verification.send(user);
+        return UserView.of(user);
     }
 
-    @Transactional
+    /** Không rollback khi báo lỗi: liên kết xác thực gửi lại lúc đăng nhập (email chưa xác thực) vẫn được lưu. */
+    @Transactional(noRollbackFor = BusinessException.class)
     public AuthTokens login(String rawEmail, String password, String userAgent, String ip) {
         Optional<User> found = users.findByEmail(rawEmail.trim());
         if (!found.isPresent()) {
@@ -93,6 +99,13 @@ public class AuthService {
         if (!user.isActive()) {
             loginEvents.record(user.getId(), user.getEmail(), LoginEventService.Failure.ACCOUNT_LOCKED, ip, userAgent);
             throw new BusinessException(ErrorCode.ACCOUNT_LOCKED);
+        }
+        if (user.getEmailVerifiedAt() == null) {
+            // Gửi lại liên kết (tối đa 1 lần/phút) để khách không phải tìm nút "gửi lại".
+            verification.sendIfDue(user);
+            loginEvents.record(user.getId(), user.getEmail(), LoginEventService.Failure.EMAIL_NOT_VERIFIED, ip, userAgent);
+            throw new BusinessException(ErrorCode.EMAIL_NOT_VERIFIED, "Email chưa được xác thực. Mở email LaundryOS gửi tới "
+                    + user.getEmail() + " (xem cả mục Thư rác), bấm Xác thực email rồi đăng nhập lại");
         }
         user.setLastLoginAt(clock.instant());
         AuthTokens tokens = issue(user, UUID.randomUUID(), userAgent, ip);
@@ -181,6 +194,10 @@ public class AuthService {
         User user = foundUser.get();
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         t.setUsedAt(now);
+        if (user.getEmailVerifiedAt() == null) {
+            // Mở được liên kết đặt lại mật khẩu trong hộp thư = email là thật.
+            user.setEmailVerifiedAt(now);
+        }
         userService.endSessions(user);
     }
 

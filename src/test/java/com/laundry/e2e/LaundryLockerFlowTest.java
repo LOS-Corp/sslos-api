@@ -63,6 +63,7 @@ class LaundryLockerFlowTest {
         String email = "lowner" + run + "@e2e.local";
         api.post("/api/auth/register", null, Map.of("fullName", "Owner Locker E2E", "email", email,
                 "phone", "+847" + String.format("%08d", Long.parseLong(run)), "password", "Owner1234"));
+        markEmailVerified(email);
         try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
             c.createStatement().execute("insert into user_roles (user_id, role) select id, r from users, "
                     + "unnest(array['OWNER','ADMIN','STAFF']) r where email = '" + email + "' on conflict do nothing");
@@ -104,11 +105,13 @@ class LaundryLockerFlowTest {
         String cEmail = "lkhach" + run + "@e2e.local";
         api.post("/api/auth/register", null, Map.of("fullName", "Khach Locker E2E", "email", cEmail,
                 "phone", "+846" + String.format("%08d", Long.parseLong(run)), "password", "Khach1234"));
+        markEmailVerified(cEmail);
         customer = api.post("/api/auth/login", null, Map.of("email", cEmail, "password", "Khach1234"))
                 .path("accessToken").asString();
         String iEmail = "lkhac" + run + "@e2e.local";
         api.post("/api/auth/register", null, Map.of("fullName", "Khach Khac E2E", "email", iEmail,
                 "phone", "+845" + String.format("%08d", Long.parseLong(run)), "password", "Khach1234"));
+        markEmailVerified(iEmail);
         intruder = api.post("/api/auth/login", null, Map.of("email", iEmail, "password", "Khach1234"))
                 .path("accessToken").asString();
 
@@ -630,6 +633,13 @@ class LaundryLockerFlowTest {
         @Override
         public Message<?> toMessage(Object payload, MessageHeaders headers) {
             return null;
+        }
+    }
+
+    /** Tài khoản khách tự đăng ký phải bấm liên kết xác thực email mới đăng nhập được; test bỏ qua bước mở hộp thư. */
+    static void markEmailVerified(String email) throws Exception {
+        try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
+            c.createStatement().execute("update users set email_verified_at = now() where email = '" + email + "'");
         }
     }
 }

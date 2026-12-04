@@ -45,8 +45,10 @@ public final class UserDtos {
         private final Instant lastLoginAt;
         private final Instant bookingBannedUntil;
         private final String bookingBanReason;
+        /** Khách tự đăng ký đã bấm liên kết xác thực email chưa (chưa thì không đăng nhập được). */
+        private final boolean emailVerified;
 
-        public UserView(UUID id, String fullName, String email, String phone, Set<Role> roles, User.Status status, Instant createdAt, Instant lastLoginAt, Instant bookingBannedUntil, String bookingBanReason) {
+        public UserView(UUID id, String fullName, String email, String phone, Set<Role> roles, User.Status status, Instant createdAt, Instant lastLoginAt, Instant bookingBannedUntil, String bookingBanReason, boolean emailVerified) {
             this.id = id;
             this.fullName = fullName;
             this.email = email;
@@ -57,13 +59,14 @@ public final class UserDtos {
             this.lastLoginAt = lastLoginAt;
             this.bookingBannedUntil = bookingBannedUntil;
             this.bookingBanReason = bookingBanReason;
+            this.emailVerified = emailVerified;
         }
 
         public static UserView of(User u) {
             boolean banned = u.bookingBanned(Instant.now());
             return new UserView(u.getId(), u.getFullName(), u.getEmail(), u.getPhone(), u.roleSet(), u.getStatus(),
                     u.getCreatedAt(), u.getLastLoginAt(), banned ? u.getBookingBannedUntil() : null,
-                    banned ? u.getBookingBanReason() : null);
+                    banned ? u.getBookingBanReason() : null, u.getEmailVerifiedAt() != null);
         }
     }
 

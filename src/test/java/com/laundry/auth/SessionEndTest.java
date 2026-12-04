@@ -61,13 +61,15 @@ class SessionEndTest {
     final UserService userService = new UserService(users, refreshTokens, encoder, mock(WalletService.class),
             mock(AuditService.class), clock, events);
     final AuthService auth = new AuthService(users, userService, refreshTokens, mock(PasswordResetTokenRepository.class),
-            encoder, jwt, mock(EmailSender.class), mock(LoginEventService.class), clock);
+            encoder, jwt, mock(EmailSender.class), mock(LoginEventService.class), mock(EmailVerificationService.class),
+            clock);
     final User user = new User();
 
     SessionEndTest() throws Exception {
         user.setFullName("An");
         user.setEmail("an@gmail.com");
         user.setPasswordHash(encoder.encode("OldPass1"));
+        user.setEmailVerifiedAt(clock.instant());
         user.getRoles().add(Role.STAFF);
         when(users.findByEmail("an@gmail.com")).thenReturn(Optional.of(user));
         when(users.findById(user.getId())).thenReturn(Optional.of(user));

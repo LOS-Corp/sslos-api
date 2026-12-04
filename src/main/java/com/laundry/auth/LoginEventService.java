@@ -30,7 +30,7 @@ import java.util.UUID;
 @Slf4j
 public class LoginEventService {
 
-    public enum Failure { UNKNOWN_EMAIL, WRONG_PASSWORD, ACCOUNT_LOCKED }
+    public enum Failure { UNKNOWN_EMAIL, WRONG_PASSWORD, ACCOUNT_LOCKED, EMAIL_NOT_VERIFIED }
 
     @Getter
     @EqualsAndHashCode

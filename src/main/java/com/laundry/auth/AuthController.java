@@ -15,13 +15,22 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.laundry.notification.EmailTemplates;
+
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 @RestController
@@ -31,6 +40,23 @@ import java.util.Map;
 public class AuthController {
 
     private final AuthService service;
+    private final EmailVerificationService verification;
+
+    @Value("${app.customer-web-url:}")
+    private String customerWebUrl;
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ResendVerificationRequest {
+        @NotBlank
+        @Email
+        private final String email;
+
+        public ResendVerificationRequest(String email) {
+            this.email = email;
+        }
+    }
 
     @Getter
     @EqualsAndHashCode
@@ -151,6 +177,36 @@ public class AuthController {
     public Map<String, String> logout() {
         service.logout(Actor.userId());
         return Map.of("message", "Đã đăng xuất");
+    }
+
+    @GetMapping(value = "/verify-email", produces = MediaType.TEXT_HTML_VALUE)
+    @Operation(summary = "Khách bấm liên kết trong email đăng ký: xác thực email, trả trang báo kết quả")
+    public ResponseEntity<String> verifyEmail(@RequestParam(name = "token", required = false) String token) {
+        EmailVerificationService.Result result = verification.verify(token);
+        String login = customerWebUrl == null || customerWebUrl.isBlank() ? null : customerWebUrl;
+        String html;
+        if (result == EmailVerificationService.Result.INVALID) {
+            html = EmailTemplates.page("Liên kết không còn dùng được",
+                    "Liên kết xác thực đã hết hạn hoặc đã được thay bằng liên kết mới. Đăng nhập lại, hệ thống sẽ gửi"
+                            + " liên kết mới tới email của bạn.", "Đăng nhập", login);
+        } else {
+            html = EmailTemplates.page("Đã xác thực email",
+                    result == EmailVerificationService.Result.VERIFIED
+                            ? "Email của bạn đã được xác thực. Giờ bạn có thể đăng nhập LaundryOS để đặt máy."
+                            : "Email này đã được xác thực trước đó. Bạn có thể đăng nhập LaundryOS.",
+                    "Đăng nhập", login);
+        }
+        return ResponseEntity.status(result == EmailVerificationService.Result.INVALID ? HttpStatus.BAD_REQUEST : HttpStatus.OK)
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .contentType(new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8))
+                .body(html);
+    }
+
+    @PostMapping("/resend-verification")
+    @Operation(summary = "Gửi lại email xác thực (tối đa 1 lần/phút); luôn trả cùng một câu")
+    public Map<String, String> resendVerification(@Valid @RequestBody ResendVerificationRequest body) {
+        verification.resend(body.getEmail());
+        return Map.of("message", "Nếu email đã đăng ký và chưa xác thực, bạn sẽ nhận được email xác thực mới");
     }
 
     @PostMapping("/forgot-password")

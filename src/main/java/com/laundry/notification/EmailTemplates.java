@@ -44,6 +44,37 @@ public final class EmailTemplates {
         return new EmailContent(BRAND + " - Đặt lại mật khẩu", text, html);
     }
 
+    /** Email xác thực khi khách tự đăng ký: chưa bấm nút thì chưa đăng nhập được. */
+    public static EmailContent verifyEmail(String name, String url, Instant expiresAt, ZoneId zone) {
+        String until = WHEN.withZone(zone).format(expiresAt);
+        String text = "Chào " + name + ",\n\n"
+                + "Cảm ơn bạn đã đăng ký LaundryOS. Mở liên kết sau để xác thực email, sau đó đăng nhập để đặt máy"
+                + " (hết hạn lúc " + until + "):\n" + url
+                + "\n\nKhông phải bạn đăng ký? Bỏ qua email này, tài khoản sẽ không dùng được.";
+        StringBuilder b = new StringBuilder();
+        paragraph(b, "Chào " + esc(name) + ",");
+        paragraph(b, "Cảm ơn bạn đã đăng ký LaundryOS. Bấm nút dưới đây để xác thực email, sau đó đăng nhập để đặt máy.");
+        button(b, "Xác thực email", url);
+        small(b, "Liên kết hết hạn lúc " + esc(until) + ". Hết hạn thì đăng nhập lại, hệ thống sẽ gửi liên kết mới.");
+        fallbackLink(b, url);
+        note(b, "Không phải bạn đăng ký? Bỏ qua email này, tài khoản sẽ không dùng được.");
+        String html = layout("Bấm để xác thực email, dùng được tới " + until + ".", "Xác thực email", b.toString());
+        return new EmailContent(BRAND + " - Xác thực email", text, html);
+    }
+
+    /**
+     * Trang web đơn giản cùng nhận diện với email (vd kết quả bấm liên kết xác thực). {@code actionUrl} null thì không
+     * có nút.
+     */
+    public static String page(String headline, String message, String actionLabel, String actionUrl) {
+        StringBuilder b = new StringBuilder();
+        paragraph(b, esc(message));
+        if (actionUrl != null) {
+            button(b, actionLabel, actionUrl);
+        }
+        return layout(message, headline, b.toString(), "LaundryOS, tiệm giặt tự phục vụ.");
+    }
+
     /**
      * Email đi kèm một thông báo trong app (đơn, ví, báo lỗi...). {@code actionUrl} null thì không có nút.
      */
@@ -64,6 +95,11 @@ public final class EmailTemplates {
 
     /** Khung chung: dấu nhận diện, thẻ nội dung có viền xanh phía trên, dòng chân trang. */
     static String layout(String preheader, String headline, String inner) {
+        return layout(preheader, headline, inner,
+                "Email tự động từ LaundryOS, tiệm giặt tự phục vụ. Vui lòng không trả lời email này.");
+    }
+
+    static String layout(String preheader, String headline, String inner, String footer) {
         StringBuilder b = new StringBuilder(4096);
         b.append("<!DOCTYPE html>\n<html lang=\"vi\">\n<head>\n<meta charset=\"UTF-8\">\n")
                 .append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
@@ -104,7 +140,7 @@ public final class EmailTemplates {
                 .append("</td></tr>\n");
         b.append("<tr><td style=\"padding:20px 4px 0 4px;font-family:").append(FONT)
                 .append(";font-size:12px;line-height:18px;color:").append(MUTED).append(";\">")
-                .append("Email tự động từ LaundryOS, tiệm giặt tự phục vụ. Vui lòng không trả lời email này.")
+                .append(esc(footer))
                 .append("</td></tr>\n")
                 .append("</table>\n</td></tr>\n</table>\n</body>\n</html>\n");
         return b.toString();

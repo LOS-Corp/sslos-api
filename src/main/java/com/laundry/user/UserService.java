@@ -49,7 +49,10 @@ public class UserService {
         return found.get();
     }
 
-    /** Tạo tài khoản; khách hàng có ví ngay (§15.2). */
+    /**
+     * Tạo tài khoản; khách hàng có ví ngay (§15.2). Email coi như đã xác thực (chủ cửa hàng / quản trị viên tạo);
+     * khách tự đăng ký thì AuthService.register bỏ dấu này và gửi email xác thực.
+     */
     @Transactional
     public User create(String fullName, String email, String rawPhone, String password, Set<Role> roles) {
         String phone = Phones.normalize(rawPhone);
@@ -66,6 +69,7 @@ public class UserService {
         u.setPhone(phone);
         u.setPasswordHash(passwordEncoder.encode(password));
         u.setRoles(EnumSet.copyOf(roles));
+        u.setEmailVerifiedAt(clock.instant());
         users.saveAndFlush(u);
         if (roles.contains(Role.CUSTOMER)) {
             wallets.open(u.getId());
