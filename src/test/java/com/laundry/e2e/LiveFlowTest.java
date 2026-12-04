@@ -241,8 +241,10 @@ class LiveFlowTest {
 
         JsonNode cancelled = api.post("/api/kiosk/orders/" + id + "/cancel", kiosk(), null);
         assertThat(cancelled.path("status").asString()).isEqualTo("CANCELLED");
-        assertThat(cancelled.path("refundedAmount").asLong()).isEqualTo(30000);
-        assertThat(cancelled.path("refunds").get(0).path("destination").asString()).isEqualTo("BANK_TRANSFER");
+        assertThat(cancelled.path("cancellationKind").asString()).isEqualTo("CUSTOMER");
+        // Không hoàn tiền: tiền đã trả cửa hàng giữ, khách cần thì gửi báo lỗi loại Hoàn tiền.
+        assertThat(cancelled.path("paidAmount").asLong()).isEqualTo(30000);
+        assertThat(cancelled.has("refunds")).isFalse();
         await(new Check() {
             @Override
             public boolean ok() throws Exception {
@@ -251,32 +253,30 @@ class LiveFlowTest {
         }, "revoke");
     }
 
-    /** Đặt xa, trả bằng ví... (ví đang 0) trả đủ qua QR, hủy sớm: hoàn 100% vào ví; đối soát ví khớp. */
+    /**
+     * Đặt xa, chọn trả bằng ví nhưng ví không đủ (đang 0): không trừ một phần ví, trả đủ qua QR. Hủy sớm: không hoàn, ví
+     * không đổi; đối soát ví khớp.
+     */
     @Test
     @Order(4)
-    void advanceFreeCancelRefundsToWallet() throws Exception {
+    void advanceCancelKeepsPaymentAndWalletUntouched() throws Exception {
         // 14:00 (giờ cửa hàng) sau ít nhất 5 giờ: luôn kịp xong trước giờ đóng, chạy giờ nào cũng được.
         Instant start = localAt(14, 5);
         JsonNode order = api.post("/api/orders", Api.bearer(customer), Map.of("service", "WASH",
                 "startAt", start.toString(), "washerId", washer2));
         String id = order.path("id").asString();
+        long walletBefore = api.get("/api/wallet", Api.bearer(customer)).path("balance").asLong();
         JsonNode intent = api.post("/api/orders/" + id + "/payments", Api.bearer(customer),
                 Map.of("option", "FULL", "useWallet", true));
+        if (walletBefore < 30000) {
+            assertThat(intent.path("walletAmount").asLong()).isZero();
+        }
         api.post("/api/dev/payments/" + intent.path("id").asString() + "/simulate", null, Map.of());
         JsonNode cancelled = api.post("/api/orders/" + id + "/cancel", Api.bearer(customer), null);
-        assertThat(cancelled.path("cancellationKind").asString()).isEqualTo("FREE");
-        assertThat(cancelled.path("refundedAmount").asLong()).isEqualTo(30000);
-        JsonNode wallet = api.get("/api/wallet", Api.bearer(customer));
-        assertThat(wallet.path("balance").asLong()).isGreaterThanOrEqualTo(30000);
-
-        // Trả bằng ví: đơn mới xác nhận ngay, không cần QR.
-        JsonNode o2 = api.post("/api/orders", Api.bearer(customer), Map.of("service", "WASH",
-                "startAt", start.plus(1, ChronoUnit.HOURS).toString(), "washerId", washer2));
-        JsonNode paid = api.post("/api/orders/" + o2.path("id").asString() + "/payments", Api.bearer(customer),
-                Map.of("option", "FULL", "useWallet", true));
-        assertThat(paid.path("status").asString()).isEqualTo("PAID");
-        assertThat(api.get("/api/orders/" + o2.path("id").asString(), Api.bearer(customer)).path("status").asString())
-                .isEqualTo("CONFIRMED");
+        assertThat(cancelled.path("cancellationKind").asString()).isEqualTo("CUSTOMER");
+        assertThat(cancelled.path("paidAmount").asLong()).isEqualTo(30000);
+        assertThat(api.get("/api/wallet", Api.bearer(customer)).path("balance").asLong())
+                .isEqualTo(walletBefore < 30000 ? walletBefore : walletBefore - 30000);
 
         try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
             ResultSet rs = c.createStatement().executeQuery(

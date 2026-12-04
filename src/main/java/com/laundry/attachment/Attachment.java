@@ -20,7 +20,7 @@ import java.util.UUID;
 public class Attachment extends AssignedIdEntity<UUID> {
     @Id
     private UUID id = UUID.randomUUID();
-    /** LAUNDRY_JOB, FOUND_ITEM, WITHDRAWAL, REFUND, LAUNDRY_CLAIM */
+    /** LAUNDRY_JOB, FOUND_ITEM, WITHDRAWAL, LAUNDRY_CLAIM */
     private String ownerType;
     private UUID ownerId;
     /** INTAKE_PHOTO, DAMAGE_PHOTO, ITEM_PHOTO, RETURN_PHOTO, TRANSFER_PROOF, EVIDENCE */

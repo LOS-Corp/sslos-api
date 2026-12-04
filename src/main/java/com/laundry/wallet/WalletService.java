@@ -41,17 +41,6 @@ public class WalletService {
         return wallets.existsById(userId);
     }
 
-    /** Tiền hoàn vào ví (§15.1). */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public WalletTransaction creditRefund(UUID userId, long amount, UUID refundId, String note) {
-        return apply(userId, Type.REFUND, amount, 0, "refund:" + refundId, note, new LedgerLink() {
-            @Override
-            public void link(WalletTransaction e) {
-                e.setRefundId(refundId);
-            }
-        });
-    }
-
     /** Bồi thường giặt hộ (§13.7): không phải hoàn tiền nên có thể vượt số đã trả. */
     @Transactional(propagation = Propagation.MANDATORY)
     public WalletTransaction creditCompensation(UUID userId, long amount, UUID claimId, String note) {

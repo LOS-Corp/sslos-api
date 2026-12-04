@@ -301,17 +301,13 @@ public class SystemController {
         Map<String, Long> money = jdbc.queryForObject("select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED'),\n"
                 + "       (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ?),\n"
                 + "       (select count(*) from payments where status = 'CAPTURED' and received_at >= ?),\n"
-                + "       (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ?),\n"
-                + "       (select count(*) from refunds where status = 'PENDING_APPROVAL'),\n"
                 + "       (select coalesce(sum(balance), 0) from wallets)\n", new RowMapper<Map<String, Long>>() {
             @Override
             public Map<String, Long> mapRow(ResultSet rs, int rowNum) throws SQLException {
                 return map("capturedTotalVnd", rs.getLong(1), "capturedInPeriodVnd", rs.getLong(2),
-                        "paymentsInPeriod", rs.getLong(3), "refundedInPeriodVnd", rs.getLong(4),
-                        "refundsAwaitingApproval", rs.getLong(5),
-                        "walletBalanceVnd", rs.getLong(6));
+                        "paymentsInPeriod", rs.getLong(3), "walletBalanceVnd", rs.getLong(4));
             }
-        }, since, since, since);
+        }, since, since);
 
         Map<String, Long> service = jdbc.queryForObject("select (select count(*) from machines where admin_status <> 'RETIRED'),\n"
                 + "       (select count(*) from machines where admin_status = 'ACTIVE'),\n"
@@ -339,12 +335,8 @@ public class SystemController {
         String tz = zone.getId();
         jdbc.query("select (created_at at time zone ?)::date, count(*) from orders where created_at >= ?"
                 + " and status <> 'EXPIRED' group by 1", dayCounter(byDay, 0), tz, since);
-        jdbc.query("select d, sum(v) from (\n"
-                + "    select (received_at at time zone ?)::date d, amount v from payments where status = 'CAPTURED' and received_at >= ?\n"
-                + "    union all\n"
-                + "    select (created_at at time zone ?)::date, -amount from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ?\n"
-                + ") x group by d\n", dayCounter(byDay, 1),
-                tz, since, tz, since);
+        jdbc.query("select (received_at at time zone ?)::date, sum(amount) from payments\n"
+                + "where status = 'CAPTURED' and received_at >= ? group by 1\n", dayCounter(byDay, 1), tz, since);
         jdbc.query("select (created_at at time zone ?)::date, count(*) from users where created_at >= ? group by 1",
                 dayCounter(byDay, 2), tz, since);
         List<DayPoint> daily = new ArrayList<>();

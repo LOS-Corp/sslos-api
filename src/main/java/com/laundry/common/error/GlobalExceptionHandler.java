@@ -81,12 +81,11 @@ public class GlobalExceptionHandler {
         return build(ErrorCode.CONFLICT, ErrorCode.CONFLICT.message(), Map.of(), Map.of(), request);
     }
 
-    /** Ràng buộc DB là lớp chặn cuối (chồng lịch, hoàn vượt số đã trả, trùng khóa...). */
+    /** Ràng buộc DB là lớp chặn cuối (chồng lịch, trùng khóa...). */
     @ExceptionHandler(DataIntegrityViolationException.class)
     ResponseEntity<ApiError> integrity(DataIntegrityViolationException e, HttpServletRequest request) {
         String text = String.valueOf(e.getMostSpecificCause().getMessage()).toLowerCase(Locale.ROOT);
         ErrorCode code = text.contains("no_overlap") ? ErrorCode.SCHEDULE_CONFLICT
-                : text.contains("refund exceeds") ? ErrorCode.REFUND_EXCEEDS_PAID
                 : ErrorCode.CONFLICT;
         log.warn("Data integrity violation on {}: {}", request.getRequestURI(), e.getMostSpecificCause().getMessage());
         return build(code, code.message(), Map.of(), Map.of(), request);

@@ -241,9 +241,9 @@ class VoucherServiceTest {
     }
 
     @Test
-    void freeCancellationBeforeTheMachineRanGivesTheCodeBack() {
+    void customerCancellationBeforeTheMachineRanGivesTheCodeBack() {
         Voucher v = voucher("SACH7K3Q9X");
-        service.releaseOnClose(closedWith(v, Order.CancellationKind.FREE, false));
+        service.releaseOnClose(closedWith(v, Order.CancellationKind.CUSTOMER, false));
         assertThat(v.getStatus()).isEqualTo(Voucher.Status.ISSUED);
     }
 
@@ -505,7 +505,7 @@ class VoucherServiceTest {
     }
 
     @Test
-    void removingOrAFreeCancellationGivesThePromotionUseBack() {
+    void removingOrACustomerCancellationGivesThePromotionUseBack() {
         promotion("KHAITRUONG");
         PromotionRedemption r = new PromotionRedemption();
         Order o = walkIn(30_000);
@@ -519,7 +519,7 @@ class VoucherServiceTest {
 
         Order cancelled = walkIn(30_000);
         service.apply(cancelled, "KHAITRUONG");
-        cancelled.setCancellationKind(Order.CancellationKind.FREE);
+        cancelled.setCancellationKind(Order.CancellationKind.CUSTOMER);
         when(redemptions.findByOrderId(cancelled.getId())).thenReturn(Optional.of(r));
         service.releaseOnClose(cancelled);
         verify(redemptions, org.mockito.Mockito.times(2)).delete(r);

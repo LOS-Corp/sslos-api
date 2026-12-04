@@ -2,7 +2,6 @@ package com.laundry.notification;
 
 import com.laundry.common.Money;
 import com.laundry.order.Order;
-import com.laundry.refund.Refund;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -93,26 +92,6 @@ public class NotificationService {
         repository.cancelPending(orderId, List.of(Notification.Type.UNLOAD_ENDING));
     }
 
-    public void refund(Refund r) {
-        if (r.getOrderId() == null && r.getRecipientUserId() == null) return;
-        String where;
-        switch (r.getDestination()) {
-            case WALLET:
-                where = "vào ví";
-                break;
-            case BANK_TRANSFER:
-                where = "về tài khoản đã chuyển (trong 1 ngày làm việc)";
-                break;
-            case COUNTER:
-                where = "tại cửa hàng (gặp nhân viên, mang theo biên nhận)";
-                break;
-            default:
-                throw new IllegalStateException("Nơi hoàn tiền không hợp lệ: " + r.getDestination());
-        }
-        enqueue(Notification.Type.REFUND_ISSUED, r.getOrderId(), r.getRecipientUserId(), guestPhone(r.getOrderId()),
-                "Hoàn tiền", "Hoàn " + Money.format(r.getAmount()) + " " + where + ".", null, "refund:" + r.getId());
-    }
-
     public org.springframework.data.domain.Page<Notification> inbox(UUID userId, int page, int size) {
         return repository.inbox(userId, org.springframework.data.domain.PageRequest.of(page, Math.min(size, 100)));
     }
@@ -145,11 +124,5 @@ public class NotificationService {
             }
         }
         return due.size();
-    }
-
-    private String guestPhone(UUID orderId) {
-        if (orderId == null) return null;
-        List<String> phones = jdbc.queryForList("select guest_phone from orders where id = ?", String.class, orderId);
-        return phones.isEmpty() ? null : phones.get(0);
     }
 }

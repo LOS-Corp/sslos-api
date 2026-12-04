@@ -6,8 +6,6 @@ import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.order.Order;
 import com.laundry.order.OrderRepository;
-import com.laundry.refund.Refund;
-import com.laundry.refund.RefundService;
 import com.laundry.security.Actor;
 import com.laundry.wallet.Wallet;
 import com.laundry.wallet.WalletService;
@@ -49,7 +47,6 @@ public class PaymentService {
     private final PaymentRepository payments;
     private final OrderRepository orders;
     private final WalletService wallets;
-    private final RefundService refunds;
     private final PaymentGateways gateways;
     private final ApplicationEventPublisher events;
     private final JdbcTemplate jdbc;
@@ -91,10 +88,13 @@ public class PaymentService {
                 intent.setKioskId(k.getId());
             }
         }
+        // Ví chỉ dùng khi đủ trả toàn bộ: không trừ một phần ví rồi bỏ dở phần chuyển khoản (không có hoàn tiền để trả lại).
         long fromWallet = 0;
         if (useWallet && order.getCustomerId() != null && wallets.exists(order.getCustomerId())) {
             Wallet w = wallets.get(order.getCustomerId());
-            fromWallet = Math.min(w.getBalance(), amount);
+            if (w.getBalance() >= amount) {
+                fromWallet = amount;
+            }
         }
         intent.setWalletAmount(fromWallet);
         intent.setGatewayAmount(amount - fromWallet);
@@ -158,18 +158,18 @@ public class PaymentService {
         p.setPayerAccountName(payerName);
         p.setWebhookEventId(webhookEventId);
         if (!found.isPresent()) {
-            return reject(p, Payment.RejectReason.UNKNOWN_ORDER, Refund.Reason.AMOUNT_MISMATCH);
+            return reject(p, Payment.RejectReason.UNKNOWN_ORDER);
         }
         PaymentIntent intent = found.get();
         if (intent.getStatus() == PaymentIntent.Status.PAID) {
-            return reject(p, Payment.RejectReason.INTENT_CLOSED, Refund.Reason.LATE_PAYMENT);
+            return reject(p, Payment.RejectReason.INTENT_CLOSED);
         }
         if (intent.getStatus() != PaymentIntent.Status.PENDING
                 || now.isAfter(intent.getExpiresAt().plusSeconds(LATE_TOLERANCE_SECONDS))) {
-            return reject(p, Payment.RejectReason.LATE, Refund.Reason.LATE_PAYMENT);
+            return reject(p, Payment.RejectReason.LATE);
         }
         if (amount != intent.getGatewayAmount()) {
-            return reject(p, Payment.RejectReason.AMOUNT_MISMATCH, Refund.Reason.AMOUNT_MISMATCH);
+            return reject(p, Payment.RejectReason.AMOUNT_MISMATCH);
         }
         Order order = orders.lock(intent.getOrderId()).get();
         p.setStatus(Payment.Status.CAPTURED);
@@ -288,12 +288,15 @@ public class PaymentService {
         events.publishEvent(new PaymentEvents.IntentPaid(intent.getId(), intent.getOrderId(), intent.getPurpose()));
     }
 
-    private Payment reject(Payment p, Payment.RejectReason why, Refund.Reason refundReason) {
+    /**
+     * Tiền về nhưng không ghi nhận cho đơn (muộn / sai số tiền / không rõ phiếu): ghi lại để chủ cửa hàng đối soát. Không
+     * hoàn tự động; khách gửi báo lỗi loại Hoàn tiền, chủ cửa hàng tự chuyển khoản trả.
+     */
+    private Payment reject(Payment p, Payment.RejectReason why) {
         p.setStatus(Payment.Status.REJECTED);
         p.setRejectReason(why);
         payments.saveAndFlush(p);
         log.warn("Payment {} rejected ({}): {} đ ref {}", p.getReceiptNo(), why, p.getAmount(), p.getProviderReference());
-        refunds.forRejectedPayment(p, refundReason);
         return p;
     }
 

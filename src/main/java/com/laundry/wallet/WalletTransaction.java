@@ -22,6 +22,7 @@ import java.util.UUID;
 @Setter
 public class WalletTransaction extends AssignedIdEntity<UUID> {
 
+    /** REFUND: tiền hoàn vào ví trước khi hệ thống bỏ hoàn tiền; chỉ còn trong lịch sử, không phát sinh mới. */
     public enum Type { REFUND, COMPENSATION, PAYMENT, WITHDRAWAL_HOLD, WITHDRAWAL_RELEASE, WITHDRAWAL_PAYOUT }
 
     @Id
@@ -33,7 +34,6 @@ public class WalletTransaction extends AssignedIdEntity<UUID> {
     private long heldDelta;
     private long balanceAfter;
     private long heldAfter;
-    private UUID refundId;
     private UUID paymentId;
     private UUID withdrawalId;
     private UUID claimId;

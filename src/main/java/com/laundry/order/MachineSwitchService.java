@@ -12,8 +12,8 @@ import com.laundry.machine.MachineRepository;
 import com.laundry.payment.PaymentEvents;
 import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
-import com.laundry.refund.Refund;
-import com.laundry.refund.RefundService;
+import com.laundry.notification.Notification;
+import com.laundry.notification.NotificationService;
 import com.laundry.store.StoreSettings;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -61,7 +61,7 @@ public class MachineSwitchService {
     private final ReassignmentService reassignment;
     private final DeviceCommandService devices;
     private final PaymentService payments;
-    private final RefundService refunds;
+    private final NotificationService notifications;
     private final IssueReportRepository issues;
     private final OrderEventLog events;
     private final BookingService booking;
@@ -239,7 +239,9 @@ public class MachineSwitchService {
             change.setStatus(MachineSwitch.Status.FAILED);
             change.setNote(problem);
             o.setTotalAmount(o.getTotalAmount() - change.getPriceDiff());
-            refunds.auto(o, change.getPriceDiff(), Refund.Reason.EXCEPTION, "Không đổi được máy: " + problem);
+            // Không hoàn tiền: khách đã trả phần chênh thì gửi báo lỗi loại Hoàn tiền, chủ cửa hàng xử lý.
+            notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đơn " + o.getCode() + ": chưa đổi được máy",
+                    "Không đổi được máy: " + problem + ". " + CancellationRules.MONEY_HELP + ".", null);
             events.record(o.getId(), "MACHINE_SWITCH_FAILED", o.getStatus(), o.getStatus(), Map.of("why", problem));
             orders.saveAndFlush(o);
             return;
@@ -256,13 +258,13 @@ public class MachineSwitchService {
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
         support.move(leg, target.getId(), start, r.getEndsAt());
-        long refund = reassignment.applyMachine(o, leg, target);
+        reassignment.applyMachine(leg, target);
         change.setStatus(MachineSwitch.Status.APPLIED);
         change.setAppliedAt(now);
         orders.saveAndFlush(o);
         events.record(o.getId(), "MACHINE_SWITCHED_BY_CUSTOMER", o.getStatus(), o.getStatus(), Map.of(
                 "legNo", leg.getLegNo(), "from", from, "to", target.getCode(), "reason", change.getReason().name(),
-                "paid", change.getPriceDiff(), "refund", refund));
+                "paid", change.getPriceDiff()));
         if (change.getReason() == MachineSwitch.Reason.BROKEN) {
             reportBroken(o, change, from);
         }
@@ -430,18 +432,20 @@ public class MachineSwitchService {
         return new Result(o, change, null);
     }
 
-    /** Lượt bị gián đoạn: khách chọn hoàn 100% giá lượt đó thay vì chạy lại (lỗi của cửa hàng). */
+    /**
+     * Lượt bị gián đoạn: khách không chạy lại mà bỏ lượt đó. Không hoàn tiền; khách cần thì gửi báo lỗi loại Hoàn tiền.
+     */
     @Transactional
-    public Order refundInterrupted(UUID orderId, int legNo, Requester who) {
+    public Order cancelInterrupted(UUID orderId, int legNo, Requester who) {
         Order o = lockOwnedOrder(orderId, who);
         OrderLeg leg = findLeg(o, legNo, true);
         if (leg.getStatus() != OrderLeg.Status.INTERRUPTED) {
-            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ hoàn tiền tự động cho lượt bị gián đoạn do máy hỏng");
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ bỏ được lượt bị gián đoạn do máy hỏng");
         }
         String from = machineCode(leg.getMachineId());
-        booking.cancelLeg(o, leg, leg.getPriceAmount(), Refund.Reason.STORE_FAULT, "Khách chọn hoàn tiền sau sự cố máy " + from);
-        events.record(o.getId(), "LEG_REFUNDED_BY_CUSTOMER", o.getStatus(), o.getStatus(),
-                Map.of("legNo", leg.getLegNo(), "machine", from, "amount", leg.getPriceAmount()));
+        booking.cancelLeg(o, leg, "Khách bỏ lượt sau sự cố máy " + from);
+        events.record(o.getId(), "LEG_CANCELLED_BY_CUSTOMER", o.getStatus(), o.getStatus(),
+                Map.of("legNo", leg.getLegNo(), "machine", from));
         return o;
     }
 
@@ -463,7 +467,7 @@ public class MachineSwitchService {
         OrderLeg leg = findLeg(o, legNo, lock);
         if (leg.getStatus() == OrderLeg.Status.INTERRUPTED) {
             if (reason != MachineSwitch.Reason.BROKEN) {
-                throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt bị gián đoạn chỉ chạy lại miễn phí trên máy khác hoặc hoàn tiền");
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt bị gián đoạn chỉ chạy lại miễn phí trên máy khác hoặc bỏ lượt");
             }
             return leg;
         }

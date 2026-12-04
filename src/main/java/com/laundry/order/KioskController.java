@@ -284,10 +284,10 @@ public class KioskController {
                 OrderViews.IntentView.of(r.getIntent()));
     }
 
-    @PostMapping("/orders/{id}/legs/{legNo}/refund")
-    @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách chọn hoàn 100% giá lượt đó ở kiosk")
-    public OrderViews.OrderView refundInterruptedLeg(@PathVariable UUID id, @PathVariable int legNo) {
-        return views.kiosk(switcher.refundInterrupted(id, legNo, new MachineSwitchService.Requester(null, Actor.kiosk().getId())));
+    @PostMapping("/orders/{id}/legs/{legNo}/cancel")
+    @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách bỏ lượt đó ở kiosk (không hoàn tiền)")
+    public OrderViews.OrderView cancelInterruptedLeg(@PathVariable UUID id, @PathVariable int legNo) {
+        return views.kiosk(switcher.cancelInterrupted(id, legNo, new MachineSwitchService.Requester(null, Actor.kiosk().getId())));
     }
 
     @GetMapping("/machines")

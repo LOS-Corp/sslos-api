@@ -304,10 +304,10 @@ public final class OrderControllers {
                     OrderViews.IntentView.of(r.getIntent()));
         }
 
-        @PostMapping("/api/orders/{id}/legs/{legNo}/refund")
-        @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách chọn hoàn 100% giá lượt đó (thay vì chạy lại)")
-        public OrderViews.OrderView refundInterrupted(@PathVariable UUID id, @PathVariable int legNo) {
-            return views.view(switcher.refundInterrupted(id, legNo, new MachineSwitchService.Requester(Actor.userId(), null)), true);
+        @PostMapping("/api/orders/{id}/legs/{legNo}/cancel")
+        @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách bỏ lượt đó thay vì chạy lại (không hoàn tiền)")
+        public OrderViews.OrderView cancelInterrupted(@PathVariable UUID id, @PathVariable int legNo) {
+            return views.view(switcher.cancelInterrupted(id, legNo, new MachineSwitchService.Requester(Actor.userId(), null)), true);
         }
 
         @PostMapping("/api/orders/{id}/unloaded")

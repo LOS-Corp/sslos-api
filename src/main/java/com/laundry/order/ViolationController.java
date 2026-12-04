@@ -65,13 +65,12 @@ public class ViolationController {
         private final long totalCount;
         private final long recentCount;
         private final long noShowCount;
-        private final long lateCancelCount;
         private final Instant lastViolationAt;
         private final boolean prepayPenalty;
         private final Instant bookingBannedUntil;
         private final String bookingBanReason;
 
-        public ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus, long totalCount, long recentCount, long noShowCount, long lateCancelCount, Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil, String bookingBanReason) {
+        public ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus, long totalCount, long recentCount, long noShowCount, Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil, String bookingBanReason) {
             this.userId = userId;
             this.fullName = fullName;
             this.email = email;
@@ -80,7 +79,6 @@ public class ViolationController {
             this.totalCount = totalCount;
             this.recentCount = recentCount;
             this.noShowCount = noShowCount;
-            this.lateCancelCount = lateCancelCount;
             this.lastViolationAt = lastViolationAt;
             this.prepayPenalty = prepayPenalty;
             this.bookingBannedUntil = bookingBannedUntil;
@@ -122,10 +120,9 @@ public class ViolationController {
         private final Instant scheduledStartAt;
         private final Instant cancelledAt;
         private final long paidAmount;
-        private final long forfeitedAmount;
         private final String cancelReason;
 
-        public ViolationOrder(UUID orderId, String code, String service, String cancellationKind, Instant scheduledStartAt, Instant cancelledAt, long paidAmount, long forfeitedAmount, String cancelReason) {
+        public ViolationOrder(UUID orderId, String code, String service, String cancellationKind, Instant scheduledStartAt, Instant cancelledAt, long paidAmount, String cancelReason) {
             this.orderId = orderId;
             this.code = code;
             this.service = service;
@@ -133,7 +130,6 @@ public class ViolationController {
             this.scheduledStartAt = scheduledStartAt;
             this.cancelledAt = cancelledAt;
             this.paidAmount = paidAmount;
-            this.forfeitedAmount = forfeitedAmount;
             this.cancelReason = cancelReason;
         }
     }
@@ -172,12 +168,10 @@ public class ViolationController {
                 + "           count(*) as total,\n"
                 + "           count(*) filter (where cancelled_at >= ?) as recent,\n"
                 + "           count(*) filter (where cancellation_kind = 'NO_SHOW') as no_shows,\n"
-                + "           count(*) filter (where cancellation_kind = 'LATE') as late_cancels,\n"
                 + "           max(cancelled_at) as last_at\n"
                 + "    from orders where counts_as_violation group by customer_id)\n"
                 + "select u.id, u.full_name, u.email, u.phone, u.status,\n"
-                + "       coalesce(v.total, 0), coalesce(v.recent, 0), coalesce(v.no_shows, 0),"
-                + " coalesce(v.late_cancels, 0),\n"
+                + "       coalesce(v.total, 0), coalesce(v.recent, 0), coalesce(v.no_shows, 0),\n"
                 + "       v.last_at, u.booking_banned_until, u.booking_ban_reason\n"
                 + "from users u left join v on v.customer_id = u.id\n"
                 + "where (v.customer_id is not null or u.booking_banned_until > ?)\n"
@@ -188,7 +182,7 @@ public class ViolationController {
             @Override
             public ViolatorView mapRow(ResultSet rs, int rowNum) throws SQLException {
                 UUID id = rs.getObject(1, UUID.class);
-                Timestamp banned = rs.getTimestamp(11);
+                Timestamp banned = rs.getTimestamp(10);
                 Instant bannedUntil;
                 if (banned == null || !banned.toInstant().isAfter(now)) {
                     bannedUntil = null;
@@ -198,7 +192,7 @@ public class ViolationController {
                 List<Instant> customerTimes = times.getOrDefault(id, List.of());
                 boolean penalty = ViolationPolicy.penaltyActive(customerTimes, now,
                         s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
-                Timestamp last = rs.getTimestamp(10);
+                Timestamp last = rs.getTimestamp(9);
                 String fullName = rs.getString(2);
                 String email = rs.getString(3);
                 String phone = rs.getString(4);
@@ -206,10 +200,9 @@ public class ViolationController {
                 long total = rs.getLong(6);
                 long recent = rs.getLong(7);
                 long noShows = rs.getLong(8);
-                long lateCancels = rs.getLong(9);
                 Instant lastAt = last == null ? null : last.toInstant();
-                String banReason = bannedUntil == null ? null : rs.getString(12);
-                return new ViolatorView(id, fullName, email, phone, accountStatus, total, recent, noShows, lateCancels,
+                String banReason = bannedUntil == null ? null : rs.getString(11);
+                return new ViolatorView(id, fullName, email, phone, accountStatus, total, recent, noShows,
                         lastAt, penalty, bannedUntil, banReason);
             }
         };
@@ -260,20 +253,18 @@ public class ViolationController {
     public static final class WaiveResult {
         private final UUID orderId;
         private final String code;
-        private final long refunded;
 
-        public WaiveResult(UUID orderId, String code, long refunded) {
+        public WaiveResult(UUID orderId, String code) {
             this.orderId = orderId;
             this.code = code;
-            this.refunded = refunded;
         }
     }
 
     @PostMapping("/api/admin/violations/orders/{orderId}/waive")
-    @Operation(summary = "Miễn vi phạm do lỗi hệ thống: đơn thôi tính vi phạm và hoàn lại tiền giữ chỗ đã giữ vào ví khách")
+    @Operation(summary = "Miễn vi phạm do lỗi hệ thống: đơn thôi tính vi phạm (không hoàn tiền)")
     public WaiveResult waive(@PathVariable UUID orderId, @Valid @RequestBody WaiveBody body) {
-        BookingService.Waived w = booking.waiveViolation(orderId, body.getReason());
-        return new WaiveResult(w.getOrder().getId(), w.getOrder().getCode(), w.getRefunded());
+        Order o = booking.waiveViolation(orderId, body.getReason());
+        return new WaiveResult(o.getId(), o.getCode());
     }
 
     @GetMapping("/api/admin/violations/{userId}")
@@ -285,7 +276,7 @@ public class ViolationController {
             throw BusinessException.notFound("tài khoản");
         }
         String sql = "select id, code, service, cancellation_kind, scheduled_start_at, cancelled_at, paid_amount,\n"
-                + "       forfeited_amount, cancel_reason\n"
+                + "       cancel_reason\n"
                 + "from orders where customer_id = ? and counts_as_violation order by cancelled_at desc limit 200\n";
         RowMapper<ViolationOrder> orderMapper = new RowMapper<ViolationOrder>() {
             @Override
@@ -297,10 +288,9 @@ public class ViolationController {
                 Instant scheduledStartAt = rs.getTimestamp(5).toInstant();
                 Instant cancelledAt = rs.getTimestamp(6).toInstant();
                 long paidAmount = rs.getLong(7);
-                long forfeitedAmount = rs.getLong(8);
-                String cancelReason = rs.getString(9);
+                String cancelReason = rs.getString(8);
                 return new ViolationOrder(orderId, code, service, cancellationKind, scheduledStartAt, cancelledAt,
-                        paidAmount, forfeitedAmount, cancelReason);
+                        paidAmount, cancelReason);
             }
         };
         return jdbc.query(sql, orderMapper, userId);

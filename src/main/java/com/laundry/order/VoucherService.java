@@ -82,7 +82,7 @@ public class VoucherService {
     private static final char[] ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Set<Order.CancellationKind> RETURNS_VOUCHER = Set.of(
-            Order.CancellationKind.FREE, Order.CancellationKind.UNPAID, Order.CancellationKind.STORE_FAULT);
+            Order.CancellationKind.CUSTOMER, Order.CancellationKind.UNPAID, Order.CancellationKind.STORE_FAULT);
 
     private final VoucherRepository vouchers;
     private final OrderRepository orders;

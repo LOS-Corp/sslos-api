@@ -1,7 +1,6 @@
 package com.laundry.order;
 
 import com.laundry.common.Money;
-import com.laundry.refund.Refund;
 import com.laundry.store.StoreCalendar;
 import com.laundry.store.StoreHour;
 import org.junit.jupiter.api.Nested;
@@ -21,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class BusinessRulesTest {
 
     /** Tham số mặc định §18. */
-    static final OrderPolicy P = new OrderPolicy(15, 10, 3, 10, 5, 10, 10, 20, 20, 1000, 60, 10, 60);
+    static final OrderPolicy P = new OrderPolicy(15, 10, 3, 10, 5, 10, 10, 20, 1000, 60, 60);
     static final Instant T = Instant.parse("2026-12-01T03:00:00Z");   // 10:00 giờ VN
 
     @Nested
@@ -81,58 +80,18 @@ class BusinessRulesTest {
         }
 
         @Test
-        void freeBeforeTMinus60() {
+        void customerCancelAfterPayingIsCustomerKindWithoutRefund() {
             Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 55_000);
-            CancellationRules.Outcome r = CancellationRules.cancel(o, P, T.minus(Duration.ofMinutes(61)));
-            assertThat(r.getKind()).isEqualTo(Order.CancellationKind.FREE);
-            assertThat(r.getRefund()).isEqualTo(55_000);
-            assertThat(r.getForfeit()).isZero();
+            assertThat(CancellationRules.cancel(o)).isEqualTo(Order.CancellationKind.CUSTOMER);
+            Order kiosk = order(Order.Channel.KIOSK, T.minusSeconds(60), 55_000);
+            assertThat(CancellationRules.cancel(kiosk)).isEqualTo(Order.CancellationKind.CUSTOMER);
         }
 
         @Test
-        void freeWithinTenMinutesOfBookingEvenCloseToT() {
-            Instant booked = T.minus(Duration.ofMinutes(20));
-            Order o = order(Order.Channel.APP, booked, 11_000);
-            assertThat(CancellationRules.cancel(o, P, booked.plus(Duration.ofMinutes(9))).getKind())
-                    .isEqualTo(Order.CancellationKind.FREE);
-            assertThat(CancellationRules.cancel(o, P, booked.plus(Duration.ofMinutes(11))).getKind())
-                    .isEqualTo(Order.CancellationKind.LATE);
-        }
-
-        @Test
-        void lateCancelKeepsDepositAndRefundsTheRest() {
-            Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 55_000);
-            CancellationRules.Outcome r = CancellationRules.cancel(o, P, T.minus(Duration.ofMinutes(30)));
-            assertThat(r.getKind()).isEqualTo(Order.CancellationKind.LATE);
-            assertThat(r.getForfeit()).isEqualTo(11_000);
-            assertThat(r.getRefund()).isEqualTo(44_000);
-            assertThat(r.getReason()).isEqualTo(Refund.Reason.LATE_CANCEL_EXCESS);
-        }
-
-        @Test
-        void noShowWithOnlyDepositPaidLosesDepositOnly() {
-            Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 11_000);
-            CancellationRules.Outcome r = CancellationRules.noShow(o, P);
-            assertThat(r.getForfeit()).isEqualTo(11_000);
-            assertThat(r.getRefund()).isZero();
-        }
-
-        @Test
-        void penaltyCustomerPaysFullButStillLosesOnlyTwentyPercent() {
-            OrderPolicy penalty = new OrderPolicy(15, 10, 3, 10, 5, 10, 10, 100, 20, 1000, 60, 10, 60);
-            Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 55_000);
-            CancellationRules.Outcome r = CancellationRules.noShow(o, penalty);
-            assertThat(r.getForfeit()).isEqualTo(11_000);
-            assertThat(r.getRefund()).isEqualTo(44_000);
-        }
-
-        @Test
-        void kioskCancelBeforeStartRefundsAllAndAbandonRefundsEighty() {
-            Order o = order(Order.Channel.KIOSK, T.minusSeconds(60), 55_000);
-            assertThat(CancellationRules.cancel(o, P, T.plusSeconds(60)).getRefund()).isEqualTo(55_000);
-            CancellationRules.Outcome abandon = CancellationRules.noShow(o, P);
-            assertThat(abandon.getRefund()).isEqualTo(44_000);
-            assertThat(abandon.getReason()).isEqualTo(Refund.Reason.ABANDONED_80);
+        void cancellingAnUnpaidHoldIsUnpaid() {
+            Order o = order(Order.Channel.APP, T.minus(Duration.ofMinutes(2)), 0);
+            o.setStatus(Order.Status.HOLD);
+            assertThat(CancellationRules.cancel(o)).isEqualTo(Order.CancellationKind.UNPAID);
         }
 
         @Test

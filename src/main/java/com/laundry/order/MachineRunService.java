@@ -1,7 +1,6 @@
 package com.laundry.order;
 
 import com.laundry.audit.AuditService;
-import com.laundry.common.Money;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.device.DeviceCommand;
@@ -13,7 +12,6 @@ import com.laundry.machine.MachineRepository;
 import com.laundry.machine.MachineReservation;
 import com.laundry.notification.Notification;
 import com.laundry.notification.NotificationService;
-import com.laundry.refund.Refund;
 import com.laundry.store.StoreSettings;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -360,9 +358,7 @@ public class MachineRunService {
                 return;
             }
         }
-        long forfeit = Money.percentRoundedUp(dryer.getPriceAmount(), p.getForfeitPercent(), p.getDepositRoundingVnd());
-        booking.cancelLeg(o, dryer, dryer.getPriceAmount() - Math.min(forfeit, dryer.getPriceAmount()),
-                Refund.Reason.DRY_LEG_CANCELLED, "Quá thời gian chuyển đồ sang máy sấy");
+        booking.cancelLeg(o, dryer, "Quá thời gian chuyển đồ sang máy sấy");
     }
 
     /** Mời khách ra kiosk xác nhận lấy hết đồ để nhận mã giảm giá (chương trình đang bật). */

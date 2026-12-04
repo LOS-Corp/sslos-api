@@ -63,8 +63,6 @@ public class ReportController {
     public static final class Totals {
         private final long machineRevenueVnd;
         private final long grossVnd;
-        private final long refundedVnd;
-        private final long netVnd;
         private final long runs;
         private final long washRuns;
         private final long dryRuns;
@@ -74,11 +72,9 @@ public class ReportController {
         private final long noShowOrders;
         private final long averageOrderVnd;
 
-        public Totals(long machineRevenueVnd, long grossVnd, long refundedVnd, long netVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd) {
+        public Totals(long machineRevenueVnd, long grossVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd) {
             this.machineRevenueVnd = machineRevenueVnd;
             this.grossVnd = grossVnd;
-            this.refundedVnd = refundedVnd;
-            this.netVnd = netVnd;
             this.runs = runs;
             this.washRuns = washRuns;
             this.dryRuns = dryRuns;
@@ -96,16 +92,12 @@ public class ReportController {
     public static final class DayRow {
         private final LocalDate date;
         private final long grossVnd;
-        private final long refundedVnd;
-        private final long netVnd;
         private final long runs;
         private final long orders;
 
-        public DayRow(LocalDate date, long grossVnd, long refundedVnd, long netVnd, long runs, long orders) {
+        public DayRow(LocalDate date, long grossVnd, long runs, long orders) {
             this.date = date;
             this.grossVnd = grossVnd;
-            this.refundedVnd = refundedVnd;
-            this.netVnd = netVnd;
             this.runs = runs;
             this.orders = orders;
         }
@@ -224,22 +216,16 @@ public class ReportController {
         for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
             days.put(d, new long[4]);
         }
-        jdbc.query("select d, sum(gross), sum(refunded) from (\n"
-                + "    select (received_at at time zone ?)::date d, amount gross, 0 refunded from payments\n"
-                + "    where status = 'CAPTURED' and received_at >= ? and received_at < ?\n"
-                + "    union all\n"
-                + "    select (created_at at time zone ?)::date, 0, amount from refunds\n"
-                + "    where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?\n"
-                + ") x group by d\n", new RowCallbackHandler() {
+        jdbc.query("select (received_at at time zone ?)::date d, sum(amount) from payments\n"
+                + "where status = 'CAPTURED' and received_at >= ? and received_at < ? group by d\n", new RowCallbackHandler() {
             @Override
             public void processRow(ResultSet rs) throws SQLException {
                 long[] v = days.get(rs.getObject(1, LocalDate.class));
                 if (v != null) {
                     v[0] = rs.getLong(2);
-                    v[1] = rs.getLong(3);
                 }
             }
-        }, tz, a, b, tz, a, b);
+        }, tz, a, b);
         jdbc.query("select (started_at at time zone ?)::date, count(*) from order_legs\n"
                 + "where started_at >= ? and started_at < ? group by 1\n", new RowCallbackHandler() {
             @Override
@@ -264,7 +250,7 @@ public class ReportController {
         List<DayRow> daily = new ArrayList<>();
         for (Map.Entry<LocalDate, long[]> e : days.entrySet()) {
             long[] v = e.getValue();
-            daily.add(new DayRow(e.getKey(), v[0], v[1], v[0] - v[1], v[2], v[3]));
+            daily.add(new DayRow(e.getKey(), v[0], v[2], v[3]));
         }
 
         List<ServiceRow> serviceRows = jdbc.query("select o.service, coalesce(sum(p.amount), 0), count(distinct o.id)"
@@ -325,7 +311,6 @@ public class ReportController {
 
     private Totals totals(Timestamp a, Timestamp b) {
         return jdbc.queryForObject("select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ? and received_at < ?),\n"
-                + "       (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?),\n"
                 + "       (select count(*) filter (where machine_type = 'WASHER') from order_legs where started_at >= ? and started_at < ?),\n"
                 + "       (select count(*) filter (where machine_type = 'DRYER') from order_legs where started_at >= ? and started_at < ?),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status not in ('HOLD', 'EXPIRED')),\n"
@@ -336,16 +321,14 @@ public class ReportController {
                     @Override
                     public Totals mapRow(ResultSet rs, int rowNum) throws SQLException {
                         long gross = rs.getLong(1);
-                        long refunded = rs.getLong(2);
-                        long wash = rs.getLong(3);
-                        long dry = rs.getLong(4);
-                        long net = gross - refunded;
-                        long orders = rs.getLong(5);
+                        long wash = rs.getLong(2);
+                        long dry = rs.getLong(3);
+                        long orders = rs.getLong(4);
                         long averageOrder = orders == 0 ? 0 : Math.round(gross / (double) orders);
-                        return new Totals(gross, gross, refunded, net, wash + dry, wash, dry, orders,
-                                rs.getLong(6), rs.getLong(7), rs.getLong(8), averageOrder);
+                        return new Totals(gross, gross, wash + dry, wash, dry, orders,
+                                rs.getLong(5), rs.getLong(6), rs.getLong(7), averageOrder);
                     }
-                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
+                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
     }
 
     /** Tổng số phút mở cửa trong khoảng ngày theo khung giờ OPEN (không trừ ngày nghỉ đột xuất). */
@@ -427,22 +410,19 @@ public class ReportController {
         private final PageResponse<TransactionRow> page;
         private final long capturedVnd;
         private final long rejectedVnd;
-        private final long refundedVnd;
 
-        public TransactionPage(PageResponse<TransactionRow> page, long capturedVnd, long rejectedVnd, long refundedVnd) {
+        public TransactionPage(PageResponse<TransactionRow> page, long capturedVnd, long rejectedVnd) {
             this.page = page;
             this.capturedVnd = capturedVnd;
             this.rejectedVnd = rejectedVnd;
-            this.refundedVnd = refundedVnd;
         }
     }
 
     @GetMapping("/api/owner/payments")
-    @Operation(summary = "Giao dịch thu tiền (payOS, SePay, ví) và hoàn tiền trong khoảng ngày; kind=IN|REFUND|ALL")
+    @Operation(summary = "Giao dịch thu tiền (payOS, SePay, ví) trong khoảng ngày, kể cả tiền về bị từ chối (muộn / sai số)")
     @Transactional(readOnly = true)
     public TransactionPage payments(@RequestParam(required = false) LocalDate from,
                                     @RequestParam(required = false) LocalDate to,
-                                    @RequestParam(defaultValue = "ALL") String kind,
                                     @RequestParam(required = false) String q,
                                     @RequestParam(defaultValue = "0") int page,
                                     @RequestParam(defaultValue = "50") int size) {
@@ -458,25 +438,9 @@ public class ReportController {
                 + "       o.service::text service, p.method::text method, p.status::text status, p.amount,\n"
                 + "       p.received_at at_time, p.reject_reason::text note\n"
                 + "from payments p left join orders o on o.id = p.order_id\n"
-                + "where p.received_at >= ? and p.received_at < ?\n"
-                + "union all\n"
-                + "select 'REFUND', r.id, r.reason_code, o.code::text, o.service, r.destination, r.status, r.amount, r.created_at,\n"
-                + "       r.reason_text\n"
-                + "from refunds r left join orders o on o.id = r.order_id\n"
-                + "where r.created_at >= ? and r.created_at < ?\n";
-        String filter;
-        switch (kind.toUpperCase()) {
-            case "IN":
-                filter = " where source = 'PAYMENT'";
-                break;
-            case "REFUND":
-                filter = " where source = 'REFUND'";
-                break;
-            default:
-                filter = " where true";
-                break;
-        }
-        List<Object> args = new ArrayList<>(List.of(a, b, a, b));
+                + "where p.received_at >= ? and p.received_at < ?\n";
+        String filter = " where true";
+        List<Object> args = new ArrayList<>(List.of(a, b));
         if (q != null && !q.isBlank()) {
             filter += " and (lower(coalesce(reference, '')) like ? or lower(coalesce(order_code, '')) like ?"
                     + " or lower(coalesce(note, '')) like ?)";
@@ -501,7 +465,7 @@ public class ReportController {
                                 rs.getTimestamp(9).toInstant(), rs.getString(10));
                     }
                 }, pageArgs.toArray());
-        final long[] sums = new long[3];
+        final long[] sums = new long[2];
         jdbc.query("select source, status, coalesce(sum(amount), 0) from (" + union + ") t group by source, status",
                 new RowCallbackHandler() {
                     @Override
@@ -515,14 +479,11 @@ public class ReportController {
                         if ("PAYMENT".equals(source) && "REJECTED".equals(status)) {
                             sums[1] += amount;
                         }
-                        if ("REFUND".equals(source) && ("APPROVED".equals(status) || "COMPLETED".equals(status))) {
-                            sums[2] += amount;
-                        }
                     }
-                }, a, b, a, b);
+                }, a, b);
         long totalItems = total == null ? 0 : total;
         return new TransactionPage(new PageResponse<>(rows, Math.max(page, 0), limit, totalItems,
-                (int) Math.ceil(totalItems / (double) limit)), sums[0], sums[1], sums[2]);
+                (int) Math.ceil(totalItems / (double) limit)), sums[0], sums[1]);
     }
 
     private static Timestamp ts(LocalDate date, ZoneId zone) {

@@ -49,8 +49,8 @@ public class StoreSettings {
 
     private int depositPercent;
     private int depositRoundingVnd;
-    private int freeCancelBeforeMinutes;
-    private int freeCancelAfterBookingMinutes;
+    /** Đổi giờ miễn phí 1 lần, trước giờ bắt đầu bấy nhiêu phút. */
+    private int rescheduleBeforeMinutes;
     private int violationThreshold;
     private int violationWindowDays;
     private int violationPenaltyDays;
@@ -71,8 +71,6 @@ public class StoreSettings {
     private long laundryStorageFeePerDay;
     private int laundryCompensationMultiplier;
     private int laundryComplaintWindowHours;
-
-    private long staffRefundLimitVnd;
 
     // V27: mã giảm giá thưởng check-out (khách xác nhận lấy hết đồ, lồng sạch ở kiosk)
     private boolean checkoutRewardEnabled;

@@ -12,8 +12,8 @@ import com.laundry.machine.MachineReservation;
 import com.laundry.payment.PaymentEvents;
 import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
-import com.laundry.refund.Refund;
-import com.laundry.refund.RefundService;
+import com.laundry.notification.Notification;
+import com.laundry.notification.NotificationService;
 import com.laundry.store.StoreSettings;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -49,7 +49,7 @@ public class DryerExtensionService {
     private final OrderLegRepository legs;
     private final BookingSupport support;
     private final PaymentService payments;
-    private final RefundService refunds;
+    private final NotificationService notifications;
     private final DeviceCommandService commands;
     private final OrderEventLog events;
     private final Clock clock;
@@ -233,7 +233,8 @@ public class DryerExtensionService {
     private void fail(DryerExtension ext, Order o, OrderLeg leg, String why) {
         ext.setStatus(DryerExtension.Status.FAILED);
         giveBack(leg, ext.getMinutes());
-        refunds.auto(o, ext.getPriceAmount(), Refund.Reason.EXTENSION_FAILED, why);
+        notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + ": chưa thêm được phút sấy",
+                why + ". " + CancellationRules.MONEY_HELP + ".", null);
         events.record(o.getId(), "DRYER_EXTENSION_FAILED", o.getStatus(), o.getStatus(), Map.of("why", why));
     }
 

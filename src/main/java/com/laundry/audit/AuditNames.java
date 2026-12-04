@@ -35,7 +35,6 @@ class AuditNames {
             "kiosk", "select id::text as id, coalesce(name, code) as label from kiosks where id in (:ids)",
             "user", "select id::text as id, full_name as label from users where id in (:ids)",
             "order", "select id::text as id, code as label from orders where id in (:ids)",
-            "refund", "select r.id::text as id, 'Đơn ' || o.code as label from refunds r join orders o on o.id = r.order_id where r.id in (:ids)",
             "payment", "select p.id::text as id, 'Đơn ' || o.code as label from payment_intents p join orders o on o.id = p.order_id where p.id in (:ids)",
             "machine_brand", "select id::text as id, name as label from machine_brands where id in (:ids)",
             "machine_model", "select id::text as id, name as label from machine_models where id in (:ids)");

@@ -53,7 +53,6 @@ public enum ErrorCode {
     PAYMENT_EXPIRED(HttpStatus.CONFLICT, "Mã thanh toán đã hết hạn"),
     PAYMENT_GATEWAY(HttpStatus.BAD_GATEWAY, "Không tạo được mã thanh toán, vui lòng thử lại"),
     INSUFFICIENT_BALANCE(HttpStatus.CONFLICT, "Số dư ví không đủ"),
-    REFUND_EXCEEDS_PAID(HttpStatus.CONFLICT, "Số tiền hoàn vượt số khách đã trả"),
     APPROVAL_REQUIRED(HttpStatus.FORBIDDEN, "Khoản này cần chủ cửa hàng duyệt");
 
     private final HttpStatus status;

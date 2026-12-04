@@ -72,19 +72,17 @@ public final class WalletControllers {
         private final long amount;
         private final long heldDelta;
         private final long balanceAfter;
-        private final UUID refundId;
         private final UUID paymentId;
         private final UUID withdrawalId;
         private final String note;
         private final Instant createdAt;
 
-        public EntryView(UUID id, WalletTransaction.Type type, long amount, long heldDelta, long balanceAfter, UUID refundId, UUID paymentId, UUID withdrawalId, String note, Instant createdAt) {
+        public EntryView(UUID id, WalletTransaction.Type type, long amount, long heldDelta, long balanceAfter, UUID paymentId, UUID withdrawalId, String note, Instant createdAt) {
             this.id = id;
             this.type = type;
             this.amount = amount;
             this.heldDelta = heldDelta;
             this.balanceAfter = balanceAfter;
-            this.refundId = refundId;
             this.paymentId = paymentId;
             this.withdrawalId = withdrawalId;
             this.note = note;
@@ -93,7 +91,7 @@ public final class WalletControllers {
 
         static EntryView of(WalletTransaction t) {
             return new EntryView(t.getId(), t.getEntryType(), t.getAmount(), t.getHeldDelta(), t.getBalanceAfter(),
-                    t.getRefundId(), t.getPaymentId(), t.getWithdrawalId(), t.getNote(), t.getCreatedAt());
+                    t.getPaymentId(), t.getWithdrawalId(), t.getNote(), t.getCreatedAt());
         }
     }
 

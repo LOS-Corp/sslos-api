@@ -35,7 +35,7 @@ import java.util.UUID;
 @Slf4j
 public class AttachmentService {
 
-    static final Set<String> OWNER_TYPES = Set.of("LAUNDRY_JOB", "FOUND_ITEM", "WITHDRAWAL", "REFUND", "LAUNDRY_CLAIM");
+    static final Set<String> OWNER_TYPES = Set.of("LAUNDRY_JOB", "FOUND_ITEM", "WITHDRAWAL", "LAUNDRY_CLAIM");
     static final Set<String> PURPOSES = Set.of("INTAKE_PHOTO", "DAMAGE_PHOTO", "ITEM_PHOTO", "RETURN_PHOTO",
             "TRANSFER_PROOF", "EVIDENCE");
     static final Set<String> IMAGE_TYPES = Set.of("image/jpeg", "image/png", "image/webp");

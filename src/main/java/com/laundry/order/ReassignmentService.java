@@ -1,6 +1,5 @@
 package com.laundry.order;
 
-import com.laundry.common.Money;
 import com.laundry.device.DeviceCommandService;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineAvailabilityChanged;
@@ -8,8 +7,6 @@ import com.laundry.machine.MachineReservation;
 import com.laundry.machine.MachineRepository;
 import com.laundry.notification.Notification;
 import com.laundry.notification.NotificationService;
-import com.laundry.refund.Refund;
-import com.laundry.refund.RefundService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
@@ -40,7 +37,6 @@ public class ReassignmentService {
     private final MachineRepository machines;
     private final BookingSupport support;
     private final BookingService booking;
-    private final RefundService refunds;
     private final NotificationService notifications;
     private final DeviceCommandService devices;
     private final OrderEventLog events;
@@ -109,7 +105,7 @@ public class ReassignmentService {
         }
         String fromCode = machineCode(leg.getMachineId());
         if (target == null) {
-            log.warn("[REASSIGN] {} leg {}: no replacement for {}; refund", o.getCode(), leg.getLegNo(), fromCode);
+            log.warn("[REASSIGN] {} leg {}: no replacement for {}; leg cancelled", o.getCode(), leg.getLegNo(), fromCode);
             boolean otherLegUsed = false;
             for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
                 if (!l.getId().equals(leg.getId()) && !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED) {
@@ -118,48 +114,33 @@ public class ReassignmentService {
                 }
             }
             if (otherLegUsed) {
-                // Combo: đã giặt xong, máy sấy hỏng -> hoàn 100% giá chặng sấy.
-                booking.cancelLeg(o, leg, leg.getPriceAmount(), Refund.Reason.STORE_FAULT, reason + "; không có máy thay thế");
+                // Combo: đã giặt xong, máy sấy hỏng -> hủy chặng sấy (không hoàn; khách cần thì gửi báo lỗi).
+                booking.cancelLeg(o, leg, reason + "; không có máy thay thế");
             } else {
                 booking.cancelForStoreFault(o, reason + "; không có máy thay thế");
             }
             return false;
         }
         support.move(leg, target.getId(), start, end);
-        long diff = applyMachine(o, leg, target);
-        String refundNote = diff > 0 ? "; hoàn chênh lệch " + Money.format(diff) : "";
-        String message = "Đơn " + o.getCode() + " chuyển từ máy " + fromCode + " sang máy " + target.getCode()
-                + refundNote + ".";
+        applyMachine(leg, target);
+        String message = "Đơn " + o.getCode() + " chuyển từ máy " + fromCode + " sang máy " + target.getCode() + ".";
         notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đổi máy", message, null);
         events.record(o.getId(), "MACHINE_REASSIGNED", o.getStatus(), o.getStatus(),
-                Map.of("legNo", leg.getLegNo(), "from", fromCode, "to", target.getCode(), "reason", reason,
-                        "refund", Math.max(0, diff)));
+                Map.of("legNo", leg.getLegNo(), "from", fromCode, "to", target.getCode(), "reason", reason));
         return true;
     }
 
     /**
-     * Cập nhật chặng theo máy mới (đã dời lịch giữ máy): máy rẻ hơn thì hạ giá chặng và hoàn phần chênh vào ví; máy đắt
-     * hơn khách không trả thêm. Trả về số chênh đã giảm giá (0 nếu máy mới không rẻ hơn).
+     * Cập nhật chặng theo máy mới (đã dời lịch giữ máy). Giá lượt giữ nguyên: máy rẻ hơn không hoàn chênh lệch, máy đắt
+     * hơn khách không trả thêm.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public long applyMachine(Order o, OrderLeg leg, Machine target) {
-        long diff = leg.getPriceAmount() - target.getPriceVnd();
-        if (diff > 0) {
-            leg.setPriceAmount(target.getPriceVnd());
-            o.setTotalAmount(o.getTotalAmount() - diff);
-            o.setDepositAmount(Math.min(o.getDepositAmount(), o.getTotalAmount()));
-            long refundable = o.getPaidAmount() - o.getRefundedAmount() - o.getForfeitedAmount() - o.getTotalAmount();
-            if (refundable > 0) {
-                refunds.auto(o, Math.min(diff, refundable), Refund.Reason.MACHINE_DOWNGRADE,
-                        "Chuyển sang máy rẻ hơn " + target.getCode());
-            }
-        }
+    public void applyMachine(OrderLeg leg, Machine target) {
         leg.setCycleMinutes(target.getCycleMinutes());
         leg.setCapacityKg(target.getCapacityKg());
         if (leg.getStatus() == OrderLeg.Status.ACTIVATED) {
             leg.setStatus(OrderLeg.Status.SCHEDULED);
         }
-        return Math.max(0, diff);
     }
 
     /** Nhóm ưu tiên theo giá: 0 cùng giá, 1 đắt hơn, 2 rẻ hơn. */

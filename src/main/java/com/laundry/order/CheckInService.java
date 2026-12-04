@@ -55,8 +55,8 @@ public class CheckInService {
         RUNNING,
         /** Máy sấy (combo) sẽ tự kích hoạt khi máy giặt xong. */
         WAITING_WASHER,
-        /** Máy được gán hỏng, không có máy thay thế: đã hoàn 100%. */
-        REFUNDED,
+        /** Máy được gán hỏng, không có máy thay thế: đơn kết thúc do lỗi cửa hàng (không hoàn tự động). */
+        NO_REPLACEMENT,
         /** Không gửi được lệnh xuống máy: gặp nhân viên. */
         MACHINE_PROBLEM,
         /**
@@ -196,7 +196,7 @@ public class CheckInService {
         Machine target = machines.findById(alt.getMachineId()).get();
         support.move(leg, alt.getMachineId(), now, support.reservation(leg).getEndsAt());
         // Máy cùng giá nhưng có thể khác chu kỳ / sức chứa: chặng chạy theo máy mới.
-        reassignment.applyMachine(o, leg, target);
+        reassignment.applyMachine(leg, target);
         return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
     }
 
@@ -250,12 +250,12 @@ public class CheckInService {
             return new Result(Outcome.ALREADY_ACTIVATED, o, code(leg), leg.getActivationExpiresAt(), null, List.of(),
                     "Mời ra máy số " + code(leg) + " bấm START");
         }
-        // Máy được gán hỏng / mất kết nối / bảo trì: chuyển máy hoặc hoàn 100% (§12).
+        // Máy được gán hỏng / mất kết nối / bảo trì: chuyển máy, không có máy thay thế thì đơn kết thúc (§12).
         Machine m = machines.findById(leg.getMachineId()).get();
         if (!m.inService() || !devices.isOnline(m.getId())) {
             if (!reassignment.reassign(o, leg, "Máy " + m.getCode() + " không dùng được lúc check-in")) {
-                return new Result(Outcome.REFUNDED, o, m.getCode(), null, null, List.of(),
-                        "Máy gặp sự cố và không có máy thay thế; đã hoàn 100% số tiền");
+                return new Result(Outcome.NO_REPLACEMENT, o, m.getCode(), null, null, List.of(),
+                        "Máy gặp sự cố và không có máy thay thế nên đơn đã hủy. " + CancellationRules.MONEY_HELP);
             }
         }
         // Đến sớm: chỉ kích hoạt khi máy đang rảnh tới giờ của khách.

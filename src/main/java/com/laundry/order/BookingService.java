@@ -16,8 +16,6 @@ import com.laundry.notification.NotificationService;
 import com.laundry.payment.PaymentEvents;
 import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
-import com.laundry.refund.Refund;
-import com.laundry.refund.RefundService;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
 import com.laundry.user.User;
@@ -55,7 +53,6 @@ public class BookingService {
     private final ActivationService activation;
     private final StoreService store;
     private final PaymentService payments;
-    private final RefundService refunds;
     private final NotificationService notifications;
     private final OrderEventLog events;
     private final AuditService audit;
@@ -301,14 +298,13 @@ public class BookingService {
     // Nhả chỗ, hủy, không đến
     // ==================================================================================
 
-    /** Hết 5 phút giữ chỗ mà chưa trả đủ tiền giữ chỗ: nhả máy, hoàn phần đã trừ ví (§7.3). */
+    /** Hết 5 phút giữ chỗ mà chưa trả tiền giữ chỗ: nhả máy (§7.3). */
     @Transactional
     public void expireHold(UUID orderId) {
         Optional<Order> found = orders.lock(orderId);
         Order o = found.isPresent() ? found.get() : null;
         if (o == null || o.getStatus() != Order.Status.HOLD || o.getHoldExpiresAt().isAfter(clock.instant())) return;
-        close(o, new CancellationRules.Outcome(Order.CancellationKind.UNPAID, refundable(o), 0,
-                Refund.Reason.PAYMENT_ABANDONED), Order.Status.EXPIRED, "Hết thời gian giữ chỗ", null);
+        close(o, Order.CancellationKind.UNPAID, Order.Status.EXPIRED, "Hết thời gian giữ chỗ", null);
     }
 
     @Transactional
@@ -340,12 +336,11 @@ public class BookingService {
         if (o.getStatus() != Order.Status.HOLD && now.isAfter(o.getCheckinDeadlineAt())) {
             throw new BusinessException(ErrorCode.CHECKIN_CLOSED, "Đã hết ân hạn; gặp nhân viên");
         }
-        CancellationRules.Outcome outcome = CancellationRules.cancel(o, support.policy(o), now);
-        close(o, outcome, Order.Status.CANCELLED, why, null);
+        close(o, CancellationRules.cancel(o), Order.Status.CANCELLED, why, null);
         return o;
     }
 
-    /** Nhân viên hủy: lỗi cửa hàng thì hoàn 100% và không tính vi phạm (§12); nếu không áp như khách hủy. */
+    /** Nhân viên hủy: lỗi cửa hàng thì ghi nhận lỗi cửa hàng (§12); nếu không thì như khách hủy. Không hoàn tiền. */
     @Transactional
     public Order cancelByStaff(UUID orderId, boolean storeFault, String rawReason) {
         if (isLaundry(orderId)) return laundry.cancelByStaff(orderId, storeFault, rawReason);
@@ -356,86 +351,59 @@ public class BookingService {
         }
         Order o = found.get();
         if (!o.isOpen()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đã kết thúc");
-        CancellationRules.Outcome outcome = storeFault
-                ? new CancellationRules.Outcome(Order.CancellationKind.STORE_FAULT, refundable(o), 0, Refund.Reason.STORE_FAULT)
-                : CancellationRules.cancel(o, support.policy(o), clock.instant());
-        close(o, outcome, Order.Status.CANCELLED, reason, reason);
+        Order.CancellationKind kind = storeFault ? Order.CancellationKind.STORE_FAULT : CancellationRules.cancel(o);
+        close(o, kind, Order.Status.CANCELLED, reason, reason);
         audit.user("ORDER_CANCELLED_BY_STAFF", "order", orderId.toString(), reason, null,
-                Map.of("storeFault", storeFault, "refund", outcome.getRefund()));
+                Map.of("storeFault", storeFault));
         return o;
     }
 
     /**
-     * Quản trị viên miễn vi phạm vì lỗi hệ thống (khách không đến / hủy muộn bị tính oan): đổi loại hủy sang lỗi cửa hàng
-     * để đơn thôi tính vi phạm (phạt trả 100% tự hết nếu khách không còn đủ ngưỡng), và hoàn lại tiền giữ chỗ đã giữ.
+     * Miễn vi phạm vì lỗi hệ thống (khách bị tính "không đến" oan): đổi loại hủy sang lỗi cửa hàng để đơn thôi tính vi phạm
+     * (phạt trả 100% tự hết nếu khách không còn đủ ngưỡng). Không hoàn tiền; khách cần thì gửi báo lỗi loại Hoàn tiền.
      */
-    @Getter
-    @EqualsAndHashCode
-    @ToString
-    public static final class Waived {
-        private final Order order;
-        private final long refunded;
-
-        public Waived(Order order, long refunded) {
-            this.order = order;
-            this.refunded = refunded;
-        }
-    }
-
     @Transactional
-    public Waived waiveViolation(UUID orderId, String rawReason) {
+    public Order waiveViolation(UUID orderId, String rawReason) {
         String reason = Reasons.require(rawReason);
         Optional<Order> found = orders.lock(orderId);
         if (!found.isPresent()) {
             throw BusinessException.notFound("đơn");
         }
         Order o = found.get();
-        if (o.getChannel() != Order.Channel.APP || o.getCancellationKind() == null
-                || (o.getCancellationKind() != Order.CancellationKind.NO_SHOW
-                && o.getCancellationKind() != Order.CancellationKind.LATE)) {
+        if (o.getChannel() != Order.Channel.APP || o.getCancellationKind() != Order.CancellationKind.NO_SHOW) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn không bị tính vi phạm");
         }
         Order.CancellationKind before = o.getCancellationKind();
-        long forfeit = o.getForfeitedAmount();
         o.setCancellationKind(Order.CancellationKind.STORE_FAULT);
-        o.setForfeitedAmount(0);
         orders.saveAndFlush(o);
-        refunds.auto(o, forfeit, Refund.Reason.STORE_FAULT, "Miễn vi phạm do lỗi hệ thống: " + reason);
         events.record(o.getId(), "VIOLATION_WAIVED", o.getStatus(), o.getStatus(),
-                Map.of("from", before.name(), "refund", forfeit, "reason", reason));
+                Map.of("from", before.name(), "reason", reason));
         audit.user("ORDER_VIOLATION_WAIVED", "order", orderId.toString(), reason,
-                Map.of("cancellationKind", before.name(), "forfeited", forfeit),
-                Map.of("cancellationKind", Order.CancellationKind.STORE_FAULT.name(), "refund", forfeit));
-        notifications.order(o, Notification.Type.REFUND_ISSUED, "Đơn " + o.getCode() + " được miễn vi phạm",
-                "Cửa hàng xác nhận lỗi do hệ thống nên đơn không còn tính vi phạm"
-                        + (forfeit > 0 ? ". Hoàn " + Money.format(forfeit) + " tiền giữ chỗ" : "") + ".", null);
-        return new Waived(o, forfeit);
+                Map.of("cancellationKind", before.name()),
+                Map.of("cancellationKind", Order.CancellationKind.STORE_FAULT.name()));
+        notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + " được miễn vi phạm",
+                "Cửa hàng xác nhận lỗi do hệ thống nên đơn không còn tính vi phạm.", null);
+        return o;
     }
 
-    /** Sự cố cửa hàng, không có máy thay thế: hoàn 100%, không tính vi phạm. */
+    /** Sự cố cửa hàng, không có máy thay thế: đơn kết thúc, ghi lỗi cửa hàng (không tính vi phạm). */
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelForStoreFault(Order o, String reason) {
-        close(o, new CancellationRules.Outcome(Order.CancellationKind.STORE_FAULT, refundable(o), 0,
-                Refund.Reason.STORE_FAULT), Order.Status.CANCELLED, reason, null);
+        close(o, Order.CancellationKind.STORE_FAULT, Order.Status.CANCELLED, reason, null);
     }
 
     /**
-     * Hủy riêng một chặng khi chặng khác của đơn đã chạy (combo: máy sấy hỏng sau khi giặt xong, quá hạn chuyển đồ...).
-     * Hoàn {@code refund} (không quá số còn hoàn được); đơn kết thúc khi các chặng còn lại xong.
+     * Hủy riêng một chặng khi chặng khác của đơn đã chạy (combo: máy sấy hỏng sau khi giặt xong, quá hạn chuyển đồ...) hoặc
+     * khách bỏ lượt bị gián đoạn. Không hoàn tiền; đơn kết thúc khi các chặng còn lại xong.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void cancelLeg(Order o, OrderLeg leg, long refund, Refund.Reason reason, String why) {
+    public void cancelLeg(Order o, OrderLeg leg, String why) {
         if (leg.getStatus() == OrderLeg.Status.ACTIVATED) activation.revoke(leg, null, why);
         leg.setStatus(OrderLeg.Status.CANCELLED);
         support.release(leg);
-        long refundable = Math.max(0, o.getPaidAmount() - o.getRefundedAmount() - o.getForfeitedAmount());
-        long amount = Math.min(refund, refundable);
-        long forfeit = Math.min(Math.max(0, leg.getPriceAmount() - amount), refundable - amount);
-        o.setForfeitedAmount(o.getForfeitedAmount() + forfeit);
         orders.saveAndFlush(o);
-        refunds.auto(o, amount, reason, why);
         events.record(o.getId(), "LEG_CANCELLED", o.getStatus(), o.getStatus(),
-                Map.of("legNo", leg.getLegNo(), "refund", amount, "reason", why));
+                Map.of("legNo", leg.getLegNo(), "reason", why));
         completeIfDone(o);
     }
 
@@ -468,7 +436,7 @@ public class BookingService {
         }
     }
 
-    /** Hết ân hạn mà máy chưa chạy (§11): giữ tiền giữ chỗ, hoàn phần còn lại, trả máy ngay cho khách khác. */
+    /** Hết ân hạn mà máy chưa chạy (§11): đơn thành không đến, trả máy ngay cho khách khác. Không hoàn tiền. */
     @Transactional
     public void noShow(UUID orderId) {
         Optional<Order> found = orders.lock(orderId);
@@ -493,7 +461,7 @@ public class BookingService {
                 return;
             }
         }
-        close(o, CancellationRules.noShow(o, support.policy(o)), Order.Status.NO_SHOW, "Không đến", null);
+        close(o, Order.CancellationKind.NO_SHOW, Order.Status.NO_SHOW, "Không đến", null);
     }
 
     // ==================================================================================
@@ -509,7 +477,7 @@ public class BookingService {
         Instant now = clock.instant();
         if (!CancellationRules.canReschedule(o, p, now)) {
             throw new BusinessException(ErrorCode.RESCHEDULE_NOT_ALLOWED,
-                    "Chỉ đổi giờ miễn phí 1 lần, trước giờ bắt đầu " + p.getFreeCancelBeforeMinutes() + " phút");
+                    "Chỉ đổi giờ miễn phí 1 lần, trước giờ bắt đầu " + p.getRescheduleBeforeMinutes() + " phút");
         }
         StoreSettings s = store.settings();
         Instant start = startAt.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
@@ -553,8 +521,8 @@ public class BookingService {
     // Nội bộ
     // ==================================================================================
 
-    /** Đóng đơn: nhả máy, hủy phiếu thu, ghi phần giữ lại, hoàn phần còn lại. */
-    private void close(Order o, CancellationRules.Outcome outcome, Order.Status status, String why, String staffReason) {
+    /** Đóng đơn: nhả máy, hủy phiếu thu. Không hoàn tiền: tiền đã trả cửa hàng giữ. */
+    private void close(Order o, Order.CancellationKind kind, Order.Status status, String why, String staffReason) {
         Order.Status before = o.getStatus();
         Instant now = clock.instant();
         for (OrderLeg leg : support.legs(o.getId())) {
@@ -566,9 +534,8 @@ public class BookingService {
         }
         payments.cancelPending(o.getId());
         if (o.getService() == Order.Service.LAUNDRY) lockers.onOrderClosed(o.getId());
-        o.setForfeitedAmount(o.getForfeitedAmount() + outcome.getForfeit());
         o.setStatus(status);
-        o.setCancellationKind(outcome.getKind());
+        o.setCancellationKind(kind);
         o.setCancelledAt(now);
         o.setCancelReason(why);
         UUID cancelledBy = com.laundry.security.Actor.userIdOrNull();
@@ -576,26 +543,17 @@ public class BookingService {
             o.setCancelledBy(cancelledBy);
         }
         orders.saveAndFlush(o);
-        refunds.auto(o, outcome.getRefund(), outcome.getReason(), why);
-        // Hủy miễn phí / chưa trả / lỗi cửa hàng mà máy chưa chạy: mã giảm giá đã dùng được trả lại cho khách.
+        // Khách hủy / chưa trả / lỗi cửa hàng mà máy chưa chạy: mã giảm giá đã dùng được trả lại cho khách.
         vouchers.releaseOnClose(o);
         notifications.cancelReminders(o.getId());
         if (before != Order.Status.HOLD) {
             notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + " đã kết thúc",
-                    why + (outcome.getRefund() > 0 ? ". Hoàn " + Money.format(outcome.getRefund()) : "")
-                            + (outcome.getForfeit() > 0 ? ". Giữ lại " + Money.format(outcome.getForfeit()) + " tiền giữ chỗ" : "")
-                            + ".", null);
+                    why + (o.getPaidAmount() > 0 ? ". " + CancellationRules.MONEY_HELP : "") + ".", null);
         }
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("kind", outcome.getKind());
-        data.put("refund", outcome.getRefund());
-        data.put("forfeit", outcome.getForfeit());
+        data.put("kind", kind);
         if (staffReason != null) data.put("reason", staffReason);
         events.record(o.getId(), status.name(), before, status, data);
-    }
-
-    private long refundable(Order o) {
-        return Math.max(0, o.getPaidAmount() - o.getRefundedAmount() - o.getForfeitedAmount());
     }
 
     private Order newOrder(Order.Channel channel, Order.Service service, OrderPolicy p, Instant start) {

@@ -1,6 +1,6 @@
 # SSLOS API (LaundryOS backend)
 
-Backend cho cửa hàng giặt tự phục vụ + giặt hộ: đặt lượt trên app, kiosk check-in và kích hoạt máy, thanh toán payOS + ví, hoàn tiền, bo mạch IoT qua MQTT. Nghiệp vụ: `00_NGHIEP_VU.md` (số `§x` trong code là mục của tài liệu đó).
+Backend cho cửa hàng giặt tự phục vụ + giặt hộ: đặt lượt trên app, kiosk check-in và kích hoạt máy, thanh toán payOS + ví (không hoàn tiền: khách gửi báo lỗi, chủ cửa hàng chuyển khoản tay), bo mạch IoT qua MQTT. Nghiệp vụ: `00_NGHIEP_VU.md` (số `§x` trong code là mục của tài liệu đó).
 
 Java 21 · Spring Boot 4.1 · PostgreSQL 17 + Flyway · EMQX 5.8 · Jackson 3 · Paho MQTT.
 
@@ -36,7 +36,6 @@ com.laundry
 ├── order         đặt trước / đặt ngay, lịch trống + hạn mức 70%, kiosk check-in, kích hoạt, vòng START,
 │                 combo giặt + sấy, hủy / đổi giờ / không đến, sự cố cửa hàng, sấy thêm, job thời gian
 ├── payment       phiếu thu, payOS + webhook chống lặp, giả lập
-├── refund        hoàn theo quy tắc / ngoại lệ có hạn mức duyệt
 ├── wallet        ví, sổ cái chỉ thêm, rút ví, đối soát hằng đêm
 ├── notification  thông báo hẹn giờ (§17)
 ├── attachment    ảnh / chứng từ
@@ -64,7 +63,7 @@ com.laundry
 
 **Máy:** `AUTHORIZE_START` (authorizationId = commandId) → khách bấm START → bo gửi `START_REQUEST` → backend `START_APPROVAL` trong 5 s → `STARTED` → đơn đang chạy. Bo báo `COMPLETED` → chờ lấy đồ 10'; combo thì máy sấy tự kích hoạt, khách có 10' chuyển đồ (+10' nếu máy sấy rảnh).
 
-**Job (15 s):** nhả giữ chỗ hết hạn, phiếu thu hết hạn, không đến (giữ 20%, hoàn phần còn lại), hết hạn bấm START, hết thời gian lấy đồ, chuyển lượt khỏi máy mất kết nối.
+**Job (15 s):** nhả giữ chỗ hết hạn, phiếu thu hết hạn, không đến (tính vi phạm, không hoàn tiền), hết hạn bấm START, hết thời gian lấy đồ, chuyển lượt khỏi máy mất kết nối.
 
 ## Thiết bị
 
@@ -91,7 +90,7 @@ Thiếu biến thì backend dừng ngay lúc khởi động. Web / app đọc �
 LIVE_E2E=true E2E_API=http://localhost:8080 ./mvnw test -Dtest=LiveFlowTest,LaundryLockerFlowTest
 ```
 
-`LiveFlowTest` chạy trên backend + EMQX thật với bo mạch giả (`FakeBoard`, đúng giao thức firmware): đăng ký thiết bị, đặt giặt + sấy, trả 20% rồi trả nốt ở kiosk, vòng START, máy sấy tự kích hoạt, mua thêm phút sấy, đặt ngay + hủy hoàn tiền, ví, hạn mức đặt trước. Backend cần `PAYMENT_SIMULATION_ENABLED=true`.
+`LiveFlowTest` chạy trên backend + EMQX thật với bo mạch giả (`FakeBoard`, đúng giao thức firmware): đăng ký thiết bị, đặt giặt + sấy, trả 20% rồi trả nốt ở kiosk, vòng START, máy sấy tự kích hoạt, mua thêm phút sấy, đặt ngay + hủy (không hoàn tiền), ví, hạn mức đặt trước. Backend cần `PAYMENT_SIMULATION_ENABLED=true`.
 
 `LaundryLockerFlowTest`: giặt hộ qua tủ với bo tủ giả (gửi đồ, nhân viên lấy / cân / giặt / cất trả, khách trả nốt và nhận đồ), ảnh và tình trạng đồ, kiosk nghe realtime `/ws`.
 

@@ -9,7 +9,6 @@ import com.laundry.device.DeviceCommandService;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineReservation;
 import com.laundry.machine.MachineRepository;
-import com.laundry.refund.Refund;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -93,7 +92,7 @@ public class StaffOrderService {
                 continue;
             }
             result.add(new SwitchOption(m.getId(), m.getCode(), m.getDisplayName(), m.getCapacityKg(), m.getCycleMinutes(),
-                    m.getPriceVnd(), 0));
+                    m.getPriceVnd()));
         }
         return result;
     }
@@ -133,18 +132,17 @@ public class StaffOrderService {
         return o;
     }
 
-    /** Hoàn 100% giá một lượt bị gián đoạn do sự cố cửa hàng (§12). */
+    /** Hủy một lượt bị gián đoạn hoặc chưa chạy (sự cố cửa hàng...). Không hoàn tiền; khách cần thì gửi báo lỗi. */
     @Transactional
-    public Order refundLeg(UUID orderId, int legNo, String rawReason) {
+    public Order cancelLeg(UUID orderId, int legNo, String rawReason) {
         String reason = Reasons.require(rawReason);
         Order o = lockOrder(orderId);
         OrderLeg leg = leg(o, legNo);
         if (leg.getStatus() != OrderLeg.Status.INTERRUPTED && !leg.notStarted()) {
-            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ hoàn lượt bị gián đoạn hoặc chưa chạy");
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ hủy được lượt bị gián đoạn hoặc chưa chạy");
         }
-        booking.cancelLeg(o, leg, leg.getPriceAmount(), Refund.Reason.STORE_FAULT, reason);
-        audit.user("ORDER_LEG_REFUNDED", "order", orderId.toString(), reason, null,
-                Map.of("legNo", legNo, "amount", leg.getPriceAmount()));
+        booking.cancelLeg(o, leg, reason);
+        audit.user("ORDER_LEG_CANCELLED", "order", orderId.toString(), reason, null, Map.of("legNo", legNo));
         return o;
     }
 
@@ -159,16 +157,14 @@ public class StaffOrderService {
         private final java.math.BigDecimal capacityKg;
         private final int cycleMinutes;
         private final long priceVnd;
-        private final long refundIfSwitched;
 
-        public SwitchOption(UUID machineId, String code, String displayName, java.math.BigDecimal capacityKg, int cycleMinutes, long priceVnd, long refundIfSwitched) {
+        public SwitchOption(UUID machineId, String code, String displayName, java.math.BigDecimal capacityKg, int cycleMinutes, long priceVnd) {
             this.machineId = machineId;
             this.code = code;
             this.displayName = displayName;
             this.capacityKg = capacityKg;
             this.cycleMinutes = cycleMinutes;
             this.priceVnd = priceVnd;
-            this.refundIfSwitched = refundIfSwitched;
         }
     }
 
@@ -194,16 +190,15 @@ public class StaffOrderService {
             if (!snap.free(m.getId(), start, end, o.getId())) {
                 continue;
             }
-            long refundIfSwitched = Math.max(0, leg.getPriceAmount() - m.getPriceVnd());
             result.add(new SwitchOption(m.getId(), m.getCode(), m.getDisplayName(), m.getCapacityKg(),
-                    m.getCycleMinutes(), m.getPriceVnd(), refundIfSwitched));
+                    m.getCycleMinutes(), m.getPriceVnd()));
         }
         return result;
     }
 
     /**
-     * Chuyển một lượt chưa chạy sang máy khác (máy có vấn đề, đến sớm...). Máy mới rẻ hơn thì hoàn phần chênh vào ví;
-     * đắt hơn khách không trả thêm.
+     * Chuyển một lượt chưa chạy sang máy khác (máy có vấn đề, đến sớm...). Giá lượt giữ nguyên: máy rẻ hơn không hoàn
+     * chênh lệch, đắt hơn khách không trả thêm.
      */
     @Transactional
     public Order switchMachine(UUID orderId, int legNo, UUID machineId, String rawReason) {
@@ -229,14 +224,13 @@ public class StaffOrderService {
         }
         String from = machineCode(leg.getMachineId());
         support.move(leg, machineId, start, r.getEndsAt());
-        long refund = reassignment.applyMachine(o, leg, m);
+        reassignment.applyMachine(leg, m);
         orders.saveAndFlush(o);
         audit.user("ORDER_LEG_SWITCHED", "order", orderId.toString(), reason, Map.of("machine", from),
-                Map.of("machine", m.getCode(), "refund", refund));
+                Map.of("machine", m.getCode()));
         events.record(o.getId(), "MACHINE_SWITCHED", o.getStatus(), o.getStatus(),
-                Map.of("legNo", legNo, "from", from, "to", m.getCode(), "refund", refund, "reason", reason));
-        String refundNote = refund > 0 ? "; hoàn chênh lệch " + com.laundry.common.Money.format(refund) : "";
-        String message = "Đơn " + o.getCode() + " chuyển từ máy " + from + " sang máy " + m.getCode() + refundNote + ".";
+                Map.of("legNo", legNo, "from", from, "to", m.getCode(), "reason", reason));
+        String message = "Đơn " + o.getCode() + " chuyển từ máy " + from + " sang máy " + m.getCode() + ".";
         notifications.order(o, com.laundry.notification.Notification.Type.MACHINE_REASSIGNED, "Đổi máy", message, null);
         return o;
     }
