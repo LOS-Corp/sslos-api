@@ -154,11 +154,7 @@ public class StaffOrderController {
         LocalDate day = date != null ? date : LocalDate.now(store.settings().zone());
         Instant from = day.atStartOfDay(store.settings().zone()).toInstant();
         List<Order> found = orders.findInRange(status, from, from.plusSeconds(86_400));
-        List<OrderViews.OrderView> result = new ArrayList<>();
-        for (Order o : found) {
-            result.add(views.view(o, false));
-        }
-        return result;
+        return views.staff(found);
     }
 
     /**
@@ -187,11 +183,7 @@ public class StaffOrderController {
                 return b.getScheduledStartAt().compareTo(a.getScheduledStartAt());
             }
         });
-        List<OrderViews.OrderView> result = new ArrayList<>();
-        for (Order o : found) {
-            result.add(views.view(o, false));
-        }
-        return result;
+        return views.staff(found);
     }
 
     @GetMapping("/api/staff/orders/{id}")
@@ -201,7 +193,7 @@ public class StaffOrderController {
             throw BusinessException.notFound("đơn");
         }
         Order o = found.get();
-        return new DetailView(views.view(o, false), views.history(id));
+        return new DetailView(views.staff(o), views.history(id));
     }
 
     @GetMapping("/api/staff/orders/by-code/{code}")
@@ -211,7 +203,7 @@ public class StaffOrderController {
             throw BusinessException.notFound("đơn");
         }
         Order o = found.get();
-        return new DetailView(views.view(o, false), views.history(o.getId()));
+        return new DetailView(views.staff(o), views.history(o.getId()));
     }
 
     @PostMapping("/api/staff/orders/{id}/activate")
@@ -219,19 +211,19 @@ public class StaffOrderController {
     public KioskController.ScanView activate(@PathVariable UUID id, @Valid @RequestBody ReasonBody body) {
         CheckInService.Result r = checkIn.staffActivate(id, body.getReason());
         return new KioskController.ScanView(r.getOutcome(), r.getMessage(), r.getMachineCode(), r.getUntil(),
-                views.view(r.getOrder(), false), OrderViews.IntentView.of(r.getPayment()), r.getAlternatives());
+                views.staff(r.getOrder()), OrderViews.IntentView.of(r.getPayment()), r.getAlternatives());
     }
 
     @PostMapping("/api/staff/orders/{id}/cancel")
     @Operation(summary = "Hủy đơn; storeFault = lỗi cửa hàng: hoàn 100%, không tính vi phạm")
     public OrderViews.OrderView cancel(@PathVariable UUID id, @Valid @RequestBody CancelBody body) {
-        return views.view(booking.cancelByStaff(id, body.isStoreFault(), body.getReason()), false);
+        return views.staff(booking.cancelByStaff(id, body.isStoreFault(), body.getReason()));
     }
 
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/stop")
     @Operation(summary = "Dừng máy của khách; storeFault: lượt bị gián đoạn, cho chạy lại hoặc hoàn 100%")
     public OrderViews.OrderView stop(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody StopBody body) {
-        return views.view(staff.stop(id, legNo, body.isStoreFault(), body.getReason()), false);
+        return views.staff(staff.stop(id, legNo, body.isStoreFault(), body.getReason()));
     }
 
     @GetMapping("/api/staff/orders/{id}/legs/{legNo}/rerun-options")
@@ -243,13 +235,13 @@ public class StaffOrderController {
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/rerun")
     @Operation(summary = "Máy hỏng giữa chừng: chạy lại miễn phí trên máy khác cùng loại")
     public OrderViews.OrderView rerun(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody MachineBody body) {
-        return views.view(staff.rerun(id, legNo, body.getMachineId(), body.getReason()), false);
+        return views.staff(staff.rerun(id, legNo, body.getMachineId(), body.getReason()));
     }
 
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/refund")
     @Operation(summary = "Hoàn 100% giá lượt bị gián đoạn do sự cố cửa hàng")
     public OrderViews.OrderView refundLeg(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody ReasonBody body) {
-        return views.view(staff.refundLeg(id, legNo, body.getReason()), false);
+        return views.staff(staff.refundLeg(id, legNo, body.getReason()));
     }
 
     @GetMapping("/api/staff/orders/{id}/legs/{legNo}/switch-options")
@@ -262,7 +254,7 @@ public class StaffOrderController {
     @Operation(summary = "Đổi lượt chưa chạy sang máy khác; máy rẻ hơn thì hoàn phần chênh vào ví, đắt hơn không thu thêm")
     public OrderViews.OrderView switchMachine(@PathVariable UUID id, @PathVariable int legNo,
                                               @Valid @RequestBody MachineBody body) {
-        return views.view(staff.switchMachine(id, legNo, body.getMachineId(), body.getReason()), false);
+        return views.staff(staff.switchMachine(id, legNo, body.getMachineId(), body.getReason()));
     }
 
     // ---- Hoàn tiền ----

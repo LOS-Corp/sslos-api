@@ -7,6 +7,8 @@ import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
 import com.laundry.refund.Refund;
 import com.laundry.refund.RefundService;
+import com.laundry.user.User;
+import com.laundry.user.UserRepository;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +39,7 @@ public class OrderViews {
     private final FoundItemService foundItems;
     private final com.laundry.assisted.LaundryViews laundryViews;
     private final VoucherService vouchers;
+    private final UserRepository users;
 
     @Getter
     @EqualsAndHashCode
@@ -172,6 +175,24 @@ public class OrderViews {
         }
     }
 
+    /** Khách của đơn: chỉ trả cho màn của nhân viên / chủ cửa hàng (app và kiosk nhận null). */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CustomerView {
+        /** Tên tài khoản; null khi là khách vãng lai (đơn không gắn tài khoản). */
+        private final String name;
+        /** Số điện thoại của tài khoản; tài khoản không có số hoặc khách vãng lai thì là số khách nhập ở kiosk. */
+        private final String phone;
+        private final boolean registered;
+
+        public CustomerView(String name, String phone, boolean registered) {
+            this.name = name;
+            this.phone = phone;
+            this.registered = registered;
+        }
+    }
+
     @Getter
     @EqualsAndHashCode
     @ToString
@@ -210,11 +231,13 @@ public class OrderViews {
         private final /** Tiền giảm nhờ mã giảm giá (totalAmount đã trừ) và mã đã dùng (null nếu không dùng). */
                             long discountAmount;
         private final String voucherCode;
+        private final /** Khách của đơn; chỉ có ở màn nhân viên / chủ cửa hàng, nơi khác là null. */
+                            CustomerView customer;
 
         public OrderView(UUID id, String code, String qrToken, Order.Channel channel, Order.Service service, Order.Status status, Instant scheduledStartAt, Instant holdExpiresAt, Instant checkinOpensAt, Instant checkinDeadlineAt, long totalAmount, long depositAmount, long paidAmount, long refundedAmount, long forfeitedAmount, long remainingAmount, int rescheduleCount, Order.CancellationKind cancellationKind, String cancelReason, Instant createdAt, Instant completedAt, Instant cancelledAt, List<LegView> legs, IntentView pendingPayment, List<ReceiptView> receipts, List<RefundView> refunds, com.laundry.assisted.LaundryViews.LaundryView laundry, /** Mã trang theo dõi đơn trên điện thoại (cùng điều kiện với qrToken). */
                             String trackToken, /** Đồ khách để quên trong máy, nhân viên đang giữ hoặc đã trả (không gồm đồ đã thanh lý). */
                             List<FoundItemService.CustomerView> foundItems, /** Tiền giảm nhờ mã giảm giá (totalAmount đã trừ) và mã đã dùng (null nếu không dùng). */
-                            long discountAmount, String voucherCode) {
+                            long discountAmount, String voucherCode, CustomerView customer) {
             this.id = id;
             this.code = code;
             this.qrToken = qrToken;
@@ -246,13 +269,14 @@ public class OrderViews {
             this.foundItems = foundItems;
             this.discountAmount = discountAmount;
             this.voucherCode = voucherCode;
+            this.customer = customer;
         }
     }
 
     /** {@code withQr}: chỉ chủ đơn (app) và kiosk vừa bán (biên nhận) mới thấy mã QR. */
     @Transactional(readOnly = true)
     public OrderView view(Order o, boolean withQr) {
-        return view(o, withQr, withQr);
+        return view(o, withQr, withQr, null);
     }
 
     /**
@@ -261,10 +285,56 @@ public class OrderViews {
      */
     @Transactional(readOnly = true)
     public OrderView kiosk(Order o) {
-        return view(o, false, true);
+        return view(o, false, true, null);
     }
 
-    private OrderView view(Order o, boolean withQr, boolean withTrack) {
+    /** Màn nhân viên / chủ cửa hàng: như {@link #view(Order, boolean)} không có mã QR, kèm khách của đơn. */
+    @Transactional(readOnly = true)
+    public OrderView staff(Order o) {
+        List<Order> one = new ArrayList<>();
+        one.add(o);
+        List<OrderView> result = staff(one);
+        return result.get(0);
+    }
+
+    /** Như {@link #staff(Order)} cho cả danh sách: đọc tài khoản khách một lần. */
+    @Transactional(readOnly = true)
+    public List<OrderView> staff(List<Order> list) {
+        List<UUID> customerIds = new ArrayList<>();
+        for (Order o : list) {
+            if (o.getCustomerId() != null) {
+                customerIds.add(o.getCustomerId());
+            }
+        }
+        Map<UUID, User> people = new HashMap<>();
+        for (User u : users.findAllById(customerIds)) {
+            people.put(u.getId(), u);
+        }
+        List<OrderView> result = new ArrayList<>();
+        for (Order o : list) {
+            CustomerView customer = customerOf(o, people);
+            result.add(view(o, false, false, customer));
+        }
+        return result;
+    }
+
+    /** Đơn gắn tài khoản: tên và số của tài khoản. Không gắn: khách vãng lai, số khách nhập ở kiosk. */
+    static CustomerView customerOf(Order o, Map<UUID, User> people) {
+        User u = null;
+        if (o.getCustomerId() != null) {
+            u = people.get(o.getCustomerId());
+        }
+        if (u == null) {
+            return new CustomerView(null, o.getGuestPhone(), false);
+        }
+        String phone = u.getPhone();
+        if (phone == null) {
+            phone = o.getGuestPhone();
+        }
+        return new CustomerView(u.getFullName(), phone, true);
+    }
+
+    private OrderView view(Order o, boolean withQr, boolean withTrack, CustomerView customer) {
         List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
         List<UUID> machineIds = new ArrayList<>();
         for (OrderLeg l : ls) {
@@ -319,7 +389,7 @@ public class OrderViews {
                 o.getRefundedAmount(), o.getForfeitedAmount(), o.remainingAmount(), o.getRescheduleCount(),
                 o.getCancellationKind(), o.getCancelReason(), o.getCreatedAt(), o.getCompletedAt(), o.getCancelledAt(),
                 legViews, pendingView, receipts, refundViews, laundryView, trackToken, found,
-                o.getDiscountAmount(), voucherCode);
+                o.getDiscountAmount(), voucherCode, customer);
     }
 
     static Instant unloadDeadline(OrderLeg l, int unloadMinutes) {
