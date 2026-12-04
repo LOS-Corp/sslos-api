@@ -183,7 +183,9 @@ public class AuthController {
     @Operation(summary = "Khách bấm liên kết trong email đăng ký: xác thực email, trả trang báo kết quả")
     public ResponseEntity<String> verifyEmail(@RequestParam(name = "token", required = false) String token) {
         EmailVerificationService.Result result = verification.verify(token);
-        String login = customerWebUrl == null || customerWebUrl.isBlank() ? null : customerWebUrl;
+        // Trang Tài khoản khi chưa đăng nhập có nút Đăng nhập mở ngay form.
+        String login = customerWebUrl == null || customerWebUrl.isBlank() ? null
+                : customerWebUrl.replaceAll("/+$", "") + "/account";
         String html;
         if (result == EmailVerificationService.Result.INVALID) {
             html = EmailTemplates.page("Liên kết không còn dùng được",
