@@ -25,6 +25,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -116,7 +117,7 @@ public final class SePayControllers {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("success", false));
             }
             try {
-                Long code = SePayGateway.codeOf(invoice);
+                Long code = sepay.codeOf(invoice);
                 if ("ORDER_PAID".equals(type) && "CAPTURED".equalsIgnoreCase(order.path("order_status").asString(""))
                         && code != null) {
                     long amount = (long) Double.parseDouble(order.path("order_amount").asString("0"));
@@ -151,6 +152,9 @@ public final class SePayControllers {
     @RequiredArgsConstructor
     @Slf4j
     public static class SePaySync {
+        /** Chênh giờ chấp nhận được giữa máy chủ SePay và máy chủ này khi so thời điểm tạo hóa đơn. */
+        static final java.time.Duration CLOCK_SKEW = java.time.Duration.ofMinutes(5);
+
         private final PaymentService payments;
         private final PaymentGateways gateways;
         private final SePayGateway sepay;
@@ -159,7 +163,7 @@ public final class SePayControllers {
         @Scheduled(fixedDelay = 15_000, initialDelay = 30_000)
         public void sync() {
             if (gateways.simulated() || !sepay.configured()) return;
-            List<Map<String, Object>> pending = jdbc.queryForList("select payos_order_code, gateway_amount from payment_intents\n"
+            List<Map<String, Object>> pending = jdbc.queryForList("select payos_order_code, gateway_amount, created_at from payment_intents\n"
                     + "where status = 'PENDING' and gateway = 'SEPAY' and payos_order_code is not null\n"
                     + "  and expires_at > now() - interval '2 minutes'\n");
             for (Map<String, Object> row : pending) {
@@ -169,13 +173,21 @@ public final class SePayControllers {
                 if (s == null || !s.isPaid()) {
                     continue;
                 }
+                // Hóa đơn SePay tạo trước phiếu thu: số hóa đơn trùng với một hóa đơn cũ (môi trường khác dùng chung
+                // merchant, hoặc DB được tạo lại), không phải tiền của phiếu này.
+                Instant intentCreated = ((java.sql.Timestamp) row.get("created_at")).toInstant();
+                if (s.getCreatedAt() != null && s.getCreatedAt().isBefore(intentCreated.minus(CLOCK_SKEW))) {
+                    log.warn("SePay sync: {} was created at {} before intent ({}), skipped", sepay.invoice(code),
+                            s.getCreatedAt(), intentCreated);
+                    continue;
+                }
                 try {
                     long paidAmount = s.getAmount() > 0 ? s.getAmount() : expected;
                     payments.onGatewayPaid(Payment.Method.SEPAY, code, paidAmount,
-                            SePayGateway.invoice(code), null, null, null, null);
-                    log.info("SePay sync: {} paid", SePayGateway.invoice(code));
+                            sepay.invoice(code), null, null, null, null);
+                    log.info("SePay sync: {} paid", sepay.invoice(code));
                 } catch (RuntimeException e) {
-                    log.warn("SePay sync {} failed: {}", SePayGateway.invoice(code), e.getMessage());
+                    log.warn("SePay sync {} failed: {}", sepay.invoice(code), e.getMessage());
                 }
             }
         }

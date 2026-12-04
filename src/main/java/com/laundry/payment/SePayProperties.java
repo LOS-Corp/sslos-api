@@ -18,6 +18,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param successUrl    SePay đưa khách về đây khi trả xong
  * @param errorUrl      khi thanh toán lỗi
  * @param cancelUrl     khi khách hủy
+ * @param invoicePrefix tiền tố số hóa đơn (order_invoice_number = tiền tố + mã phiếu). Mã phiếu lấy từ sequence của
+ *                      từng DB, nên mỗi môi trường dùng chung một merchant phải có tiền tố riêng, kẻo trùng số hóa đơn
  */
 @ConfigurationProperties(prefix = "app.sepay")
 @Getter
@@ -32,8 +34,9 @@ public final class SePayProperties {
     private final String successUrl;
     private final String errorUrl;
     private final String cancelUrl;
+    private final String invoicePrefix;
 
-    public SePayProperties(String env, String merchantId, String secretKey, String ipnSecretKey, String publicBaseUrl, String successUrl, String errorUrl, String cancelUrl) {
+    public SePayProperties(String env, String merchantId, String secretKey, String ipnSecretKey, String publicBaseUrl, String successUrl, String errorUrl, String cancelUrl, String invoicePrefix) {
         this.env = env;
         this.merchantId = merchantId;
         this.secretKey = secretKey;
@@ -42,6 +45,20 @@ public final class SePayProperties {
         this.successUrl = successUrl;
         this.errorUrl = errorUrl;
         this.cancelUrl = cancelUrl;
+        this.invoicePrefix = invoicePrefix;
+    }
+
+    /**
+     * Tiền tố số hóa đơn đã chuẩn hóa (mặc định SSLOS): chữ in hoa và số, tối đa 20 ký tự, không kết thúc bằng số
+     * (để tách được mã phiếu phía sau). Sai thì báo lỗi lúc khởi động.
+     */
+    public String invoicePrefix() {
+        String p = notBlank(invoicePrefix) ? invoicePrefix.trim().toUpperCase(java.util.Locale.ROOT) : "SSLOS";
+        if (!p.matches("[A-Z0-9]{1,20}") || Character.isDigit(p.charAt(p.length() - 1))) {
+            throw new IllegalStateException("SEPAY_INVOICE_PREFIX chỉ gồm chữ và số (tối đa 20 ký tự), không kết thúc"
+                    + " bằng số: " + p);
+        }
+        return p;
     }
 
     public boolean configured() {

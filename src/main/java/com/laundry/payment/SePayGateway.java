@@ -21,6 +21,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,7 +41,10 @@ public class SePayGateway {
             "order_description", "order_invoice_number", "customer_id", "payment_method", "success_url", "error_url",
             "cancel_url");
 
-    /** Kết quả tra cứu một đơn ở SePay. {@code paid}: SePay đã ghi nhận thanh toán (CAPTURED). */
+    /**
+     * Kết quả tra cứu một đơn ở SePay. {@code paid}: SePay đã ghi nhận thanh toán (CAPTURED). {@code amount} 0 và
+     * {@code createdAt} null khi SePay không trả trường đó.
+     */
     @Getter
     @EqualsAndHashCode
     @ToString
@@ -48,11 +52,17 @@ public class SePayGateway {
         private final boolean paid;
         private final long amount;
         private final String transactionId;
+        private final Instant createdAt;
 
         public OrderStatus(boolean paid, long amount, String transactionId) {
+            this(paid, amount, transactionId, null);
+        }
+
+        public OrderStatus(boolean paid, long amount, String transactionId, Instant createdAt) {
             this.paid = paid;
             this.amount = amount;
             this.transactionId = transactionId;
+            this.createdAt = createdAt;
         }
     }
 
@@ -65,6 +75,7 @@ public class SePayGateway {
 
     public SePayGateway(SePayProperties props, ObjectMapper mapper) {
         this.props = props;
+        props.invoicePrefix();   // tiền tố sai thì dừng ngay lúc khởi động
         this.mapper = mapper;
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5)).build());
@@ -76,19 +87,24 @@ public class SePayGateway {
         return props.configured();
     }
 
-    /** Mã đơn bên SePay (order_invoice_number) của phiếu có mã {@code code}: duy nhất, khớp IPN với phiếu. */
-    public static String invoice(long code) {
-        return "SSLOS" + code;
+    /**
+     * Mã đơn bên SePay (order_invoice_number) của phiếu có mã {@code code}: tiền tố của môi trường này + mã phiếu,
+     * khớp IPN với phiếu.
+     */
+    public String invoice(long code) {
+        return props.invoicePrefix() + code;
     }
 
-    /** Mã phiếu từ order_invoice_number, hoặc null nếu không phải đơn của hệ thống. */
-    public static Long codeOf(String invoice) {
-        if (invoice == null || !invoice.startsWith("SSLOS")) return null;
-        try {
-            return Long.parseLong(invoice.substring(5));
-        } catch (NumberFormatException e) {
-            return null;
-        }
+    /**
+     * Mã phiếu từ order_invoice_number; null nếu không phải hóa đơn của môi trường này (khác tiền tố, hoặc phần sau
+     * tiền tố không phải toàn số, vd "SSLOSDEV12" khi tiền tố là "SSLOS").
+     */
+    public Long codeOf(String invoice) {
+        String prefix = props.invoicePrefix();
+        if (invoice == null || !invoice.startsWith(prefix)) return null;
+        String digits = invoice.substring(prefix.length());
+        if (digits.isEmpty() || digits.length() > 18 || !digits.chars().allMatch(Character::isDigit)) return null;
+        return Long.parseLong(digits);
     }
 
     /** Link backend mà khách mở để sang trang thanh toán SePay. */
@@ -198,7 +214,8 @@ public class SePayGateway {
             if (amount != null) {
                 paidAmount = (long) Double.parseDouble(amount);
             }
-            return new OrderStatus(captured, paidAmount, text(json.findValue("transaction_id")));
+            return new OrderStatus(captured, paidAmount, text(json.findValue("transaction_id")),
+                    instant(text(json.findValue("created_at"))));
         } catch (RuntimeException e) {
             log.debug("SePay order {} not available: {}", invoice(code), e.getMessage());
             return null;
@@ -215,6 +232,23 @@ public class SePayGateway {
                     .retrieve().toBodilessEntity();
         } catch (RuntimeException e) {
             log.debug("SePay cancel {} skipped: {}", invoice(code), e.getMessage());
+        }
+    }
+
+    /** Thời điểm SePay ghi (ISO, hoặc "yyyy-MM-dd HH:mm:ss" giờ Việt Nam); null nếu không đọc được. */
+    static Instant instant(String value) {
+        if (value == null || value.isBlank()) return null;
+        String v = value.trim();
+        try {
+            return Instant.parse(v);
+        } catch (java.time.format.DateTimeParseException ignored) {
+            // thử dạng không có múi giờ
+        }
+        try {
+            return java.time.LocalDateTime.parse(v.replace(' ', 'T')).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
+                    .toInstant();
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
         }
     }
 
