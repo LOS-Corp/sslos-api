@@ -40,9 +40,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Chủ cửa hàng: báo cáo doanh thu, lợi nhuận ước tính, hiệu suất máy; danh sách giao dịch; dự báo nhu cầu theo giờ.
- * Doanh thu = tiền thực nhận (payments CAPTURED) − tiền đã hoàn. Lợi nhuận ước tính =
- * doanh thu − số lượt máy × chi phí một lượt (Chủ cửa hàng nhập trong tham số cửa hàng).
+ * Chủ cửa hàng: báo cáo doanh thu, hiệu suất máy; danh sách giao dịch; dự báo nhu cầu theo giờ.
+ * Doanh thu = tiền thực nhận (payments CAPTURED) − tiền đã hoàn.
  */
 @RestController
 @RequiredArgsConstructor
@@ -56,7 +55,7 @@ public class ReportController {
     private final Clock clock;
 
     // ==================================================================================
-    // Doanh thu, lợi nhuận, hiệu suất
+    // Doanh thu, hiệu suất
     // ==================================================================================
 
     @Getter
@@ -70,15 +69,13 @@ public class ReportController {
         private final long runs;
         private final long washRuns;
         private final long dryRuns;
-        private final long estimatedCostVnd;
-        private final long estimatedProfitVnd;
         private final long orders;
         private final long completedOrders;
         private final long cancelledOrders;
         private final long noShowOrders;
         private final long averageOrderVnd;
 
-        public Totals(long machineRevenueVnd, long grossVnd, long refundedVnd, long netVnd, long runs, long washRuns, long dryRuns, long estimatedCostVnd, long estimatedProfitVnd, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd) {
+        public Totals(long machineRevenueVnd, long grossVnd, long refundedVnd, long netVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd) {
             this.machineRevenueVnd = machineRevenueVnd;
             this.grossVnd = grossVnd;
             this.refundedVnd = refundedVnd;
@@ -86,8 +83,6 @@ public class ReportController {
             this.runs = runs;
             this.washRuns = washRuns;
             this.dryRuns = dryRuns;
-            this.estimatedCostVnd = estimatedCostVnd;
-            this.estimatedProfitVnd = estimatedProfitVnd;
             this.orders = orders;
             this.completedOrders = completedOrders;
             this.cancelledOrders = cancelledOrders;
@@ -188,10 +183,8 @@ public class ReportController {
         private final List<ServiceRow> byService;
         private final List<MachineRow> byMachine;
         private final List<HourRow> byHour;
-        private final long washCostPerRunVnd;
-        private final long dryCostPerRunVnd;
 
-        public RevenueReport(LocalDate from, LocalDate to, String timezone, long openMinutes, Totals totals, Totals previous, List<DayRow> daily, List<ServiceRow> byService, List<MachineRow> byMachine, List<HourRow> byHour, long washCostPerRunVnd, long dryCostPerRunVnd) {
+        public RevenueReport(LocalDate from, LocalDate to, String timezone, long openMinutes, Totals totals, Totals previous, List<DayRow> daily, List<ServiceRow> byService, List<MachineRow> byMachine, List<HourRow> byHour) {
             this.from = from;
             this.to = to;
             this.timezone = timezone;
@@ -202,13 +195,11 @@ public class ReportController {
             this.byService = byService;
             this.byMachine = byMachine;
             this.byHour = byHour;
-            this.washCostPerRunVnd = washCostPerRunVnd;
-            this.dryCostPerRunVnd = dryCostPerRunVnd;
         }
     }
 
     @GetMapping("/api/owner/reports/revenue")
-    @Operation(summary = "Doanh thu, lợi nhuận ước tính, hiệu suất máy trong [from, to] (ngày theo giờ cửa hàng); kèm kỳ trước cùng độ dài")
+    @Operation(summary = "Doanh thu, hiệu suất máy trong [from, to] (ngày theo giờ cửa hàng); kèm kỳ trước cùng độ dài")
     @Transactional(readOnly = true)
     public RevenueReport revenue(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to) {
         StoreSettings s = store.settings();
@@ -227,8 +218,8 @@ public class ReportController {
         Timestamp b = ts(end.plusDays(1), zone);
         String tz = zone.getId();
 
-        Totals totals = totals(s, a, b);
-        Totals previous = totals(s, ts(start.minusDays(span), zone), a);
+        Totals totals = totals(a, b);
+        Totals previous = totals(ts(start.minusDays(span), zone), a);
 
         final Map<LocalDate, long[]> days = new LinkedHashMap<>();
         for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
@@ -330,11 +321,10 @@ public class ReportController {
             double busy = hourRuns[h] * avgCycle;
             byHour.add(new HourRow(h, hourRuns[h], percent((long) busy, span * 60 * machines)));
         }
-        return new RevenueReport(start, end, tz, openMinutes, totals, previous, daily, byService, byMachine, byHour,
-                s.getWashCostPerRunVnd(), s.getDryCostPerRunVnd());
+        return new RevenueReport(start, end, tz, openMinutes, totals, previous, daily, byService, byMachine, byHour);
     }
 
-    private Totals totals(final StoreSettings s, Timestamp a, Timestamp b) {
+    private Totals totals(Timestamp a, Timestamp b) {
         return jdbc.queryForObject("select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ? and received_at < ?),\n"
                 + "       (select coalesce(sum(amount), 0) from refunds where status in ('APPROVED', 'COMPLETED') and created_at >= ? and created_at < ?),\n"
                 + "       (select count(*) filter (where machine_type = 'WASHER') from order_legs where started_at >= ? and started_at < ?),\n"
@@ -351,10 +341,9 @@ public class ReportController {
                         long wash = rs.getLong(3);
                         long dry = rs.getLong(4);
                         long net = gross - refunded;
-                        long cost = wash * s.getWashCostPerRunVnd() + dry * s.getDryCostPerRunVnd();
                         long orders = rs.getLong(5);
                         long averageOrder = orders == 0 ? 0 : Math.round(gross / (double) orders);
-                        return new Totals(gross, gross, refunded, net, wash + dry, wash, dry, cost, net - cost, orders,
+                        return new Totals(gross, gross, refunded, net, wash + dry, wash, dry, orders,
                                 rs.getLong(6), rs.getLong(7), rs.getLong(8), averageOrder);
                     }
                 }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);

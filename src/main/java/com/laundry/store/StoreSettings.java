@@ -80,10 +80,6 @@ public class StoreSettings {
     private int voucherValidDays;
     private long voucherMinOrderVnd;
 
-    // V5: chi phí trung bình một lượt máy, chỉ dùng ước tính lợi nhuận
-    private long washCostPerRunVnd;
-    private long dryCostPerRunVnd;
-
     @UpdateTimestamp
     private Instant updatedAt;
     private UUID updatedBy;

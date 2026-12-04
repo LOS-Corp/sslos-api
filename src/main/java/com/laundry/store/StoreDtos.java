@@ -124,14 +124,10 @@ public final class StoreDtos {
         private final Integer voucherValidDays;
         @Min(0)
         private final Long voucherMinOrderVnd;
-        @Min(0)
-        private final Long washCostPerRunVnd;
-        @Min(0)
-        private final Long dryCostPerRunVnd;
         @NotBlank
         private final String reason;
 
-        public UpdateSettings(String name, String address, String phone, Boolean washEnabled, Boolean dryEnabled, Boolean washDryEnabled, Boolean laundryServiceEnabled, Integer maxAdvanceBookingHours, Integer earlyCheckinMinutes, Integer graceMinutes, Integer startWindowMinutes, Integer unloadMinutes, Integer cleanupMinutes, Integer transferMinutes, Integer transferExtensionMinutes, Integer advanceQuotaPercent, Integer kioskMaxWaitMinutes, Integer dryerExtensionMaxMinutes, Integer depositPercent, Integer depositRoundingVnd, Integer freeCancelBeforeMinutes, Integer freeCancelAfterBookingMinutes, Integer violationThreshold, Integer violationWindowDays, Integer violationPenaltyDays, Integer lostItemFreeHours, Long lostItemFeePerDay, Integer lostItemDisposeDays, Integer lostItemNoticeCount, Integer laundryDropOffWindowMinutes, BigDecimal laundryMinWeightKg, BigDecimal laundryWeightStepKg, Integer laundryStandardHours, Integer laundryExpressHours, Long laundryExpressFeeVnd, Integer laundryFreeStorageHours, Long laundryStorageFeePerDay, Integer laundryCompensationMultiplier, Integer laundryComplaintWindowHours, Long staffRefundLimitVnd, Boolean checkoutRewardEnabled, Long checkoutRewardVnd, Integer voucherValidDays, Long voucherMinOrderVnd, Long washCostPerRunVnd, Long dryCostPerRunVnd, String reason) {
+        public UpdateSettings(String name, String address, String phone, Boolean washEnabled, Boolean dryEnabled, Boolean washDryEnabled, Boolean laundryServiceEnabled, Integer maxAdvanceBookingHours, Integer earlyCheckinMinutes, Integer graceMinutes, Integer startWindowMinutes, Integer unloadMinutes, Integer cleanupMinutes, Integer transferMinutes, Integer transferExtensionMinutes, Integer advanceQuotaPercent, Integer kioskMaxWaitMinutes, Integer dryerExtensionMaxMinutes, Integer depositPercent, Integer depositRoundingVnd, Integer freeCancelBeforeMinutes, Integer freeCancelAfterBookingMinutes, Integer violationThreshold, Integer violationWindowDays, Integer violationPenaltyDays, Integer lostItemFreeHours, Long lostItemFeePerDay, Integer lostItemDisposeDays, Integer lostItemNoticeCount, Integer laundryDropOffWindowMinutes, BigDecimal laundryMinWeightKg, BigDecimal laundryWeightStepKg, Integer laundryStandardHours, Integer laundryExpressHours, Long laundryExpressFeeVnd, Integer laundryFreeStorageHours, Long laundryStorageFeePerDay, Integer laundryCompensationMultiplier, Integer laundryComplaintWindowHours, Long staffRefundLimitVnd, Boolean checkoutRewardEnabled, Long checkoutRewardVnd, Integer voucherValidDays, Long voucherMinOrderVnd, String reason) {
             this.name = name;
             this.address = address;
             this.phone = phone;
@@ -176,8 +172,6 @@ public final class StoreDtos {
             this.checkoutRewardVnd = checkoutRewardVnd;
             this.voucherValidDays = voucherValidDays;
             this.voucherMinOrderVnd = voucherMinOrderVnd;
-            this.washCostPerRunVnd = washCostPerRunVnd;
-            this.dryCostPerRunVnd = dryCostPerRunVnd;
             this.reason = reason;
         }
     }
