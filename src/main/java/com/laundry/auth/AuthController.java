@@ -40,7 +40,7 @@ public class AuthController {
         @Size(max = 120)
         private final String fullName;
         @NotBlank
-        @Email
+        @Email(regexp = UserDtos.EMAIL_REGEX, message = UserDtos.EMAIL_MESSAGE)
         @Size(max = 254)
         private final String email;
         @NotBlank

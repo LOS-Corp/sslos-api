@@ -22,8 +22,10 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @RestControllerAdvice
 @Slf4j
@@ -38,21 +40,37 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiError> invalid(MethodArgumentNotValidException e, HttpServletRequest request) {
         Map<String, String> fields = new LinkedHashMap<>();
         for (FieldError f : e.getBindingResult().getFieldErrors()) {
-            fields.putIfAbsent(f.getField(), f.getDefaultMessage());
+            ConstraintViolation<?> v = f.contains(ConstraintViolation.class) ? f.unwrap(ConstraintViolation.class) : null;
+            fields.putIfAbsent(f.getField(), ValidationText.message(f.getField(), v, f.getDefaultMessage()));
         }
         for (ObjectError g : e.getBindingResult().getGlobalErrors()) {
             fields.putIfAbsent(g.getObjectName(), g.getDefaultMessage());
         }
-        return build(ErrorCode.VALIDATION_FAILED, ErrorCode.VALIDATION_FAILED.message(), fields, Map.of(), request);
+        return build(ErrorCode.VALIDATION_FAILED, summary(fields), fields, Map.of(), request);
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
     ResponseEntity<ApiError> constraint(ConstraintViolationException e, HttpServletRequest request) {
         Map<String, String> fields = new LinkedHashMap<>();
         for (ConstraintViolation<?> v : e.getConstraintViolations()) {
-            fields.putIfAbsent(v.getPropertyPath().toString(), v.getMessage());
+            String path = v.getPropertyPath().toString();
+            fields.putIfAbsent(path, ValidationText.message(path, v, v.getMessage()));
         }
-        return build(ErrorCode.VALIDATION_FAILED, ErrorCode.VALIDATION_FAILED.message(), fields, Map.of(), request);
+        return build(ErrorCode.VALIDATION_FAILED, summary(fields), fields, Map.of(), request);
+    }
+
+    /**
+     * message nói luôn ô nào sai (vd "Mật khẩu tối thiểu 8 ký tự, gồm chữ hoa, chữ thường và số. Email không hợp lệ")
+     * để mọi màn hình chỉ hiện message cũng rõ; fields vẫn giữ câu theo từng ô cho form muốn báo cạnh ô nhập.
+     */
+    static String summary(Map<String, String> fields) {
+        Set<String> messages = new LinkedHashSet<>();
+        for (String m : fields.values()) {
+            if (m != null && !m.isBlank()) {
+                messages.add(m.trim().endsWith(".") ? m.trim().substring(0, m.trim().length() - 1) : m.trim());
+            }
+        }
+        return messages.isEmpty() ? ErrorCode.VALIDATION_FAILED.message() : String.join(". ", messages);
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,

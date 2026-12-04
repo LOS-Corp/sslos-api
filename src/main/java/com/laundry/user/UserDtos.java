@@ -23,6 +23,13 @@ public final class UserDtos {
     public static final String PASSWORD_REGEX = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d).{8,72}$";
     public static final String PASSWORD_MESSAGE = "Mật khẩu tối thiểu 8 ký tự, gồm chữ hoa, chữ thường và số";
 
+    /**
+     * Email tạo tài khoản: @Email mặc định nhận cả "s@a" (không có đuôi tên miền), không gửi thư tới được.
+     * Bắt buộc phần tên miền có dấu chấm và đuôi từ 2 chữ cái trở lên.
+     */
+    public static final String EMAIL_REGEX = "^[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}$";
+    public static final String EMAIL_MESSAGE = "Email không hợp lệ, ví dụ: ten@gmail.com";
+
     /** bookingBannedUntil: còn bị khóa đặt trước tới mốc này (đã hết hạn thì null). */
     @Getter
     @EqualsAndHashCode
@@ -85,7 +92,7 @@ public final class UserDtos {
         @Size(max = 120)
         private final String fullName;
         @NotBlank
-        @Email
+        @Email(regexp = EMAIL_REGEX, message = EMAIL_MESSAGE)
         @Size(max = 254)
         private final String email;
         @NotBlank
@@ -126,7 +133,7 @@ public final class UserDtos {
         @Size(max = 120)
         private final String fullName;
         @NotBlank
-        @Email
+        @Email(regexp = EMAIL_REGEX, message = EMAIL_MESSAGE)
         @Size(max = 254)
         private final String email;
         @NotBlank
