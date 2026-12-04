@@ -380,7 +380,7 @@ public class OrderViews {
         boolean laundry = o.getService() == Order.Service.LAUNDRY;
         com.laundry.assisted.LaundryViews.LaundryView laundryView = laundry ? laundryViews.view(o.getId(), withQr, false)
                 : null;
-        String trackToken = withTrack && !laundry ? qr.trackToken(o.getId()) : null;
+        String trackToken = withTrack ? qr.trackToken(o.getId()) : null;
         List<FoundItemService.CustomerView> found;
         if (laundry) {
             found = List.of();

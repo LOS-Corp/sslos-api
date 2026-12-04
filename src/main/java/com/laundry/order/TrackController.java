@@ -1,10 +1,17 @@
 package com.laundry.order;
 
+import com.laundry.assisted.LaundryJob;
+import com.laundry.assisted.LaundryJobRepository;
 import com.laundry.common.error.BusinessException;
+import com.laundry.common.error.ErrorCode;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -14,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -28,7 +36,8 @@ import java.util.UUID;
 /**
  * Trang theo dõi đơn trên điện thoại, không cần tài khoản (khách vãng lai quét QR trên kiosk sau khi trả tiền). Như tiệm
  * tự phục vụ: khách ra ngoài trong lúc máy chạy vẫn biết giờ xong, hạn lấy đồ; lấy xong bấm "Đã lấy hết đồ"; để quên đồ thì
- * thấy nhân viên đang giữ và hạn nhận. Chỉ lộ những gì cần cho việc đó (không SĐT, không thanh toán).
+ * thấy nhân viên đang giữ và hạn nhận. Đơn giặt hộ qua tủ: thấy đơn đang ở bước nào, hạn trả đồ. Chỉ lộ những gì cần cho
+ * việc đó (không SĐT, không thanh toán, không vé mở tủ). Không có QR thì tra bằng mã đơn + số điện thoại ({@link TrackLookup}).
  */
 @RestController
 @RequiredArgsConstructor
@@ -42,6 +51,8 @@ public class TrackController {
     private final QrCodes qr;
     private final MachineRunService runs;
     private final FoundItemService foundItems;
+    private final LaundryJobRepository laundryJobs;
+    private final TrackLookup lookup;
 
     @Getter
     @EqualsAndHashCode
@@ -75,6 +86,44 @@ public class TrackController {
         }
     }
 
+    /** Đơn giặt hộ qua tủ: bước đang làm và các mốc thời gian. Không có vé / ngăn tủ: trang này không mở được tủ. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class TrackLaundry {
+        private final LaundryJob.Stage stage;
+        private final LaundryJob.Step processingStep;
+        private final boolean express;
+        private final boolean ironingRequested;
+        private final Instant dropOffDeadlineAt;
+        private final Instant droppedOffAt;
+        private final Instant receivedAt;
+        private final Instant dueAt;
+        private final Instant readyAt;
+        private final Instant freeStorageUntil;
+        private final Instant pickedUpAt;
+
+        public TrackLaundry(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, Instant dueAt, Instant readyAt, Instant freeStorageUntil, Instant pickedUpAt) {
+            this.stage = stage;
+            this.processingStep = processingStep;
+            this.express = express;
+            this.ironingRequested = ironingRequested;
+            this.dropOffDeadlineAt = dropOffDeadlineAt;
+            this.droppedOffAt = droppedOffAt;
+            this.receivedAt = receivedAt;
+            this.dueAt = dueAt;
+            this.readyAt = readyAt;
+            this.freeStorageUntil = freeStorageUntil;
+            this.pickedUpAt = pickedUpAt;
+        }
+
+        static TrackLaundry of(LaundryJob j) {
+            return new TrackLaundry(j.getStage(), j.getProcessingStep(), j.isExpress(), j.isIroningRequested(),
+                    j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(), j.getDueAt(), j.getReadyAt(),
+                    j.getFreeStorageUntil(), j.getPickedUpAt());
+        }
+    }
+
     @Getter
     @EqualsAndHashCode
     @ToString
@@ -86,8 +135,10 @@ public class TrackController {
         private final Instant checkinDeadlineAt;
         private final List<TrackLeg> legs;
         private final List<FoundItemService.CustomerView> foundItems;
+        /** Chỉ đơn giặt hộ; đơn tự giặt: null. */
+        private final TrackLaundry laundry;
 
-        public TrackView(String code, Order.Service service, Order.Status status, Instant scheduledStartAt, Instant checkinDeadlineAt, List<TrackLeg> legs, List<FoundItemService.CustomerView> foundItems) {
+        public TrackView(String code, Order.Service service, Order.Status status, Instant scheduledStartAt, Instant checkinDeadlineAt, List<TrackLeg> legs, List<FoundItemService.CustomerView> foundItems, TrackLaundry laundry) {
             this.code = code;
             this.service = service;
             this.status = status;
@@ -95,7 +146,31 @@ public class TrackController {
             this.checkinDeadlineAt = checkinDeadlineAt;
             this.legs = legs;
             this.foundItems = foundItems;
+            this.laundry = laundry;
         }
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LookupRequest {
+        @NotBlank
+        @Size(max = 32)
+        private final String code;
+        @NotBlank
+        @Size(max = 32)
+        private final String phone;
+
+        public LookupRequest(String code, String phone) {
+            this.code = code;
+            this.phone = phone;
+        }
+    }
+
+    @PostMapping("/api/public/track/lookup")
+    @Operation(summary = "Tra cứu đơn bằng mã đơn + số điện thoại (không có QR): trả id và mã trang theo dõi")
+    public TrackLookup.Link lookup(@Valid @RequestBody LookupRequest body, HttpServletRequest http) {
+        return lookup.find(body.getCode(), body.getPhone(), http.getRemoteAddr());
     }
 
     @GetMapping("/api/public/track/{id}/{token}")
@@ -109,7 +184,11 @@ public class TrackController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": máy nhường ngay cho khách sau")
     public void unloaded(@PathVariable UUID id, @PathVariable String token) {
-        runs.unloadedByCustomer(order(id, token).getId());
+        Order o = order(id, token);
+        if (o.getService() == Order.Service.LAUNDRY) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Đơn giặt hộ không dùng máy của khách");
+        }
+        runs.unloadedByCustomer(o.getId());
     }
 
     private Order order(UUID id, String token) {
@@ -142,7 +221,14 @@ public class TrackController {
                     l.getCycleMinutes() + l.getExtraMinutes(), l.getActivationExpiresAt(), l.getStartedAt(),
                     l.getExpectedEndAt(), l.getFinishedAt(), OrderViews.unloadDeadline(l, unloadMinutes)));
         }
+        TrackLaundry laundry = null;
+        if (o.getService() == Order.Service.LAUNDRY) {
+            Optional<LaundryJob> job = laundryJobs.findById(o.getId());
+            if (job.isPresent()) {
+                laundry = TrackLaundry.of(job.get());
+            }
+        }
         return new TrackView(o.getCode(), o.getService(), o.getStatus(), o.getScheduledStartAt(),
-                o.getCheckinDeadlineAt(), trackLegs, foundItems.ofOrder(o.getId()));
+                o.getCheckinDeadlineAt(), trackLegs, foundItems.ofOrder(o.getId()), laundry);
     }
 }

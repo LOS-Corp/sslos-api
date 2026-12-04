@@ -235,7 +235,8 @@ public final class LaundryControllers {
                 + "trong 15 phút sau khi ngăn mở; không phụ thuộc cảm biến cửa của tủ")
         public OrderViews.OrderView confirm(@Valid @RequestBody ConfirmBody body) {
             laundry.confirmAtKiosk(body.getOrderId(), body.getPurpose());
-            return views.view(laundry.order(body.getOrderId()), false);
+            // Kèm mã trang theo dõi: kiosk hiện QR để khách theo dõi đơn trên điện thoại.
+            return views.kiosk(laundry.order(body.getOrderId()));
         }
 
         @Getter
@@ -281,7 +282,7 @@ public final class LaundryControllers {
         public BookingView book(@Valid @RequestBody BookBody body) {
             LaundryService.KioskBooking b = laundry.createAtKiosk(Actor.kiosk().getId(), body.getPhone(), body.isExpress(),
                     body.isIroningRequested(), body.getNote());
-            return new BookingView(views.view(b.getOrder(), false), OrderViews.IntentView.of(b.getIntent()), b.getCompartment());
+            return new BookingView(views.kiosk(b.getOrder()), OrderViews.IntentView.of(b.getIntent()), b.getCompartment());
         }
 
         @Getter
