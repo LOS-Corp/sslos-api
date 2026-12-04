@@ -220,6 +220,10 @@ public class BookingService {
         if (o.getService() == Order.Service.LAUNDRY) return;
         Instant now = clock.instant();
         if (o.getStatus() == Order.Status.HOLD && o.getPaidAmount() >= o.getDepositAmount()) {
+            if (!reclaimHolds(o, now)) {
+                lostHoldAfterPayment(o);
+                return;
+            }
             confirm(o, now);
         } else if (purpose == PaymentIntent.Purpose.BALANCE && o.fullyPaid() && o.isOpen()) {
             events.record(o.getId(), "PAID_IN_FULL", o.getStatus(), o.getStatus(), Map.of("paid", o.getPaidAmount()));
@@ -229,6 +233,37 @@ public class BookingService {
                 safeActivate(o, DeviceCommand.Source.KIOSK, intent.getKioskId());
             }
         }
+    }
+
+    /**
+     * Tiền được nhận trễ tối đa PaymentService.LATE_TOLERANCE_SECONDS sau hạn phiếu; trong lúc đó giữ chỗ của đơn khác
+     * có thể đã nhả máy của đơn này (BookingSupport.releaseExpiredHolds). Giữ lại đúng máy, đúng giờ cho mọi chặng;
+     * false khi có chặng mà máy đã bị đơn khác giữ.
+     */
+    private boolean reclaimHolds(Order o, Instant now) {
+        if (o.getHoldExpiresAt() == null || !o.getHoldExpiresAt().isBefore(now)) {
+            return true;   // còn trong hạn giữ chỗ: chưa đơn nào nhả được máy của đơn này
+        }
+        support.lockSchedule();
+        for (OrderLeg leg : support.legs(o.getId())) {
+            if (leg.notStarted() && !support.reclaim(leg)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Tiền về khi máy đã thuộc đơn khác: không xác nhận (tránh hai đơn cùng máy cùng giờ), hủy đơn như lỗi cửa hàng
+     * (không tính vi phạm, trả lại mã giảm giá). Không tự hoàn tiền: khách gửi báo lỗi loại Hoàn tiền như mọi khoản khác.
+     */
+    private void lostHoldAfterPayment(Order o) {
+        String why = "Tiền về sau khi hết thời gian giữ chỗ, máy đã được khách khác giữ";
+        close(o, Order.CancellationKind.STORE_FAULT, Order.Status.CANCELLED, why, null);
+        events.record(o.getId(), "PAID_AFTER_HOLD_LOST", Order.Status.CANCELLED, Order.Status.CANCELLED,
+                Map.of("paid", o.getPaidAmount()));
+        notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + " chưa đặt được",
+                why + ". Đơn đã hủy. " + CancellationRules.MONEY_HELP + ".", null);
     }
 
     /** Kích hoạt sau khi tiền về: lỗi chỉ ghi lại (khách quét lại QR được), không làm hỏng việc ghi nhận tiền. */

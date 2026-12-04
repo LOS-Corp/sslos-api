@@ -87,13 +87,21 @@ public class BookingSupport {
 
     /** Nhả các khoảng của đơn HOLD đã hết giữ chỗ trên máy này (job sẽ đóng đơn sau), để giữ chỗ mới không đụng. */
     public void releaseExpiredHolds(UUID machineId, Instant from, Instant to) {
+        releaseExpiredHolds(machineId, from, to, null);
+    }
+
+    /** Như trên, trừ các khoảng của đơn {@code keepOrderId} (null = không trừ đơn nào). */
+    private void releaseExpiredHolds(UUID machineId, Instant from, Instant to, UUID keepOrderId) {
         String sql = "update machine_reservations set active = false, version = version + 1\n"
                 + "where id in (select r.id from machine_reservations r\n"
                 + "             join order_legs l on l.reservation_id = r.id join orders o on o.id = l.order_id\n"
                 + "             where r.machine_id = :machine and r.active and o.status = 'HOLD' and o.hold_expires_at < :now\n"
-                + "               and r.starts_at < :to and r.ends_at > :from)\n";
+                + "               and r.starts_at < :to and r.ends_at > :from\n"
+                + "               and o.id <> cast(:keep as uuid))\n";
+        // Không trừ đơn nào: dùng id không thể có (cột id là uuid, không bao giờ toàn số 0).
+        String keep = keepOrderId == null ? "00000000-0000-0000-0000-000000000000" : keepOrderId.toString();
         jdbc.update(sql, new MapSqlParameterSource("machine", machineId).addValue("now", Timestamp.from(clock.instant()))
-                .addValue("from", Timestamp.from(from)).addValue("to", Timestamp.from(to)));
+                .addValue("from", Timestamp.from(from)).addValue("to", Timestamp.from(to)).addValue("keep", keep));
         realtime.machineChanged(machineId, "HOLDS_RELEASED");
     }
 
@@ -110,6 +118,25 @@ public class BookingSupport {
         r.setEndsAt(end);
         realtime.machineChanged(machineId, "RESERVED");
         return reservations.saveAndFlush(r);
+    }
+
+    /**
+     * Giữ lại đúng khoảng cũ của chặng nếu nó đã bị nhả (đơn HOLD hết giữ chỗ, tiền về trong thời gian nhận trễ).
+     * Gọi dưới {@link #lockSchedule}. false khi máy đã có khoảng giữ khác trùng giờ (đơn khác đã giữ).
+     */
+    public boolean reclaim(OrderLeg leg) {
+        MachineReservation r = reservation(leg);
+        if (r.isActive()) {
+            return true;
+        }
+        releaseExpiredHolds(r.getMachineId(), r.getStartsAt(), r.getEndsAt(), leg.getOrderId());
+        if (!reservations.overlapping(r.getMachineId(), r.getStartsAt(), r.getEndsAt()).isEmpty()) {
+            return false;
+        }
+        r.setActive(true);
+        reservations.saveAndFlush(r);
+        realtime.machineChanged(r.getMachineId(), "RESERVED");
+        return true;
     }
 
     public MachineReservation reservation(OrderLeg leg) {
