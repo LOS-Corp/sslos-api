@@ -28,14 +28,14 @@ public class Notification extends AssignedIdEntity<UUID> {
         LAUNDRY_CONDITION_NOTED, UNLOAD_ENDING, VOUCHER_ISSUED
     }
 
-    public enum Channel { IN_APP, PUSH, SMS, EMAIL }
+    /** IN_APP: hộp thông báo trong app / web khách. EMAIL: gửi qua SMTP tới email tài khoản. PUSH: chưa dùng. */
+    public enum Channel { IN_APP, PUSH, EMAIL }
 
     public enum Status { PENDING, SENT, FAILED, CANCELLED }
 
     @Id
     private UUID id = UUID.randomUUID();
     private UUID userId;
-    private String phone;
     private UUID orderId;
     @Enumerated(EnumType.STRING)
     private Type type;

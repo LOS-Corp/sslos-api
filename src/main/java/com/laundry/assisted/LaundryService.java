@@ -875,7 +875,7 @@ public class LaundryService {
         events.record(o.getId(), "LAUNDRY_QUOTED", o.getStatus(), o.getStatus(), Map.of("weightKg", measured,
                 "billableKg", q.getBillableWeightKg(), "amount", q.getAmount()));
         long remaining = o.remainingAmount();
-        notifications.enqueue(Notification.Type.LAUNDRY_QUOTED, o.getId(), o.getCustomerId(), o.getGuestPhone(),
+        notifications.enqueue(Notification.Type.LAUNDRY_QUOTED, o.getId(), o.getCustomerId(),
                 "Đã cân đồ giặt hộ", "Đơn " + o.getCode() + ": " + weightText(q.getBillableWeightKg())
                         + "tổng " + Money.format(q.getAmount())
                         + (remaining > 0 ? ". Còn phải trả " + Money.format(remaining) + " trước khi nhận đồ." : "."),
@@ -1071,7 +1071,7 @@ public class LaundryService {
             o.setCheckedInAt(now);
             setStatus(o, Order.Status.IN_PROGRESS, "LAUNDRY_DROPPED_OFF");
         }
-        notifications.enqueue(Notification.Type.LAUNDRY_DROPPED_OFF, o.getId(), o.getCustomerId(), o.getGuestPhone(),
+        notifications.enqueue(Notification.Type.LAUNDRY_DROPPED_OFF, o.getId(), o.getCustomerId(),
                 "Đã nhận đồ gửi", "Đơn " + o.getCode() + ": đồ đã vào ngăn " + allocator.place(a.getCompartmentId()).label()
                         + ". Cửa hàng sẽ cân và báo giá.", null, "laundry-drop:" + o.getId());
     }
@@ -1121,7 +1121,7 @@ public class LaundryService {
         }
         String how = o.getCustomerId() != null ? "quét vé nhận đồ tại kiosk"
                 : "chọn Giặt hộ qua tủ trên kiosk, nhập mã đơn và 4 số cuối điện thoại";
-        notifications.enqueue(Notification.Type.LAUNDRY_READY, o.getId(), o.getCustomerId(), o.getGuestPhone(),
+        notifications.enqueue(Notification.Type.LAUNDRY_READY, o.getId(), o.getCustomerId(),
                 "Đồ giặt hộ đã xong", "Đơn " + o.getCode() + " đã sẵn sàng" + where + ". "
                         + (remaining > 0 ? "Trả nốt " + Money.format(remaining) + " rồi " : "")
                         + how + ". Lưu miễn phí tới " + hhmm(j.getFreeStorageUntil()) + ".",

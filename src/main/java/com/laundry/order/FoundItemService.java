@@ -558,7 +558,7 @@ public class FoundItemService {
         body.append("Đến cửa hàng gặp nhân viên, đưa mã đơn ").append(o.getCode()).append(" để nhận lại trước ")
                 .append(fmt.format(f.getDisposeAfter())).append("; quá hạn cửa hàng sẽ thanh lý.");
         int n = f.getNoticeCount() + 1;
-        notifications.enqueue(Notification.Type.FOUND_ITEM_NOTICE, o.getId(), o.getCustomerId(), o.getGuestPhone(),
+        notifications.enqueue(Notification.Type.FOUND_ITEM_NOTICE, o.getId(), o.getCustomerId(),
                 first ? "Đồ bỏ quên của bạn đang được giữ" : "Nhắc nhận đồ bỏ quên", body.toString(), null,
                 "found:" + f.getId() + ":" + n);
         f.setNoticeCount(n);

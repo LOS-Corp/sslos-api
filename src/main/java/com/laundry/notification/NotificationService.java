@@ -5,10 +5,14 @@ import com.laundry.order.Order;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -20,7 +24,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Thông báo cho khách (§17). Khách có tài khoản: trong app (IN_APP). Khách vãng lai có số điện thoại: SMS.
+ * Thông báo cho khách có tài khoản (§17): mỗi thông báo một dòng trong app (IN_APP) và một email (EMAIL, gửi qua SMTP tới
+ * email tài khoản). Khách vãng lai không nhận thông báo: tra cứu đơn bằng QR hoặc mã đơn + số điện thoại. Không có SMS.
  * Mỗi thông báo một dedupe_key, gọi lại không tạo trùng; nhắc lịch là dòng có scheduled_at trong tương lai.
  */
 @Service
@@ -28,31 +33,41 @@ import java.util.UUID;
 @Slf4j
 public class NotificationService {
 
+    /** Số lần thử gửi một email trước khi đánh dấu FAILED; giữa các lần chờ RETRY_MINUTES x số lần đã thử. */
+    static final int MAX_EMAIL_ATTEMPTS = 3;
+    static final long RETRY_MINUTES = 5;
+
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
     private final NotificationRepository repository;
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final Clock clock;
+    private final EmailSender email;
 
-    /** Xếp một thông báo; trùng dedupeKey thì bỏ qua. */
+    /** Xếp một thông báo (trong app + email) cho khách có tài khoản; trùng dedupeKey thì bỏ qua; không có tài khoản thì thôi. */
     @Transactional
-    public void enqueue(Notification.Type type, UUID orderId, UUID userId, String phone, String title, String body,
+    public void enqueue(Notification.Type type, UUID orderId, UUID userId, String title, String body,
                         Instant at, String dedupeKey) {
-        if (userId == null && phone == null) return;
+        if (userId == null) return;
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("title", title);
         payload.put("body", body);
-        Notification.Channel channel = userId != null ? Notification.Channel.IN_APP : Notification.Channel.SMS;
-        jdbc.update("insert into notifications (id, user_id, phone, order_id, type, channel, payload, scheduled_at,"
-                + " dedupe_key)\n"
-                + "values (?, ?, ?, ?, ?, ?, cast(? as jsonb), ?, ?) on conflict (dedupe_key) do nothing\n",
-                UUID.randomUUID(), userId, userId == null ? phone : null, orderId, type.name(), channel.name(),
-                mapper.writeValueAsString(payload), Timestamp.from(at == null ? clock.instant() : at), dedupeKey);
+        String json = mapper.writeValueAsString(payload);
+        Timestamp when = Timestamp.from(at == null ? clock.instant() : at);
+        insert(userId, orderId, type, Notification.Channel.IN_APP, json, when, dedupeKey);
+        insert(userId, orderId, type, Notification.Channel.EMAIL, json, when, dedupeKey + ":email");
+    }
+
+    private void insert(UUID userId, UUID orderId, Notification.Type type, Notification.Channel channel, String json,
+                        Timestamp when, String dedupeKey) {
+        jdbc.update("insert into notifications (id, user_id, order_id, type, channel, payload, scheduled_at, dedupe_key)\n"
+                + "values (?, ?, ?, ?, ?, cast(? as jsonb), ?, ?) on conflict (dedupe_key) do nothing\n",
+                UUID.randomUUID(), userId, orderId, type.name(), channel.name(), json, when, dedupeKey);
     }
 
     public void order(Order o, Notification.Type type, String title, String body, Instant at) {
-        enqueue(type, o.getId(), o.getCustomerId(), o.getGuestPhone(), title, body, at,
+        enqueue(type, o.getId(), o.getCustomerId(), title, body, at,
                 "order:" + o.getId() + ":" + type + (at == null ? "" : ":" + at.getEpochSecond()));
     }
 
@@ -101,28 +116,66 @@ public class NotificationService {
         repository.markRead(id, userId, clock.instant());
     }
 
-    /** Gửi các thông báo đến hạn. IN_APP: hiện trong app. SMS: chưa có nhà cung cấp, ghi log. */
+    /**
+     * Gửi các thông báo đến hạn. IN_APP: hiện trong app. EMAIL: gửi qua SMTP (EMAIL_ENABLED=false thì chỉ ghi log), lỗi thì
+     * thử lại tối đa MAX_EMAIL_ATTEMPTS lần. PUSH: chưa có nhà cung cấp.
+     */
     @Transactional
     public int deliverDue() {
         List<Notification> due = repository.due(clock.instant());
         for (Notification n : due) {
+            Instant now = clock.instant();
             n.setAttempts(n.getAttempts() + 1);
             switch (n.getChannel()) {
                 case IN_APP:
                     n.setStatus(Notification.Status.SENT);
-                    n.setSentAt(clock.instant());
+                    n.setSentAt(now);
                     break;
-                case SMS:
-                case PUSH:
                 case EMAIL:
-                    log.info("[NOTIFY {}] {} {}", n.getChannel(), n.getPhone(), n.getPayload());
+                    sendEmail(n, now);
+                    break;
+                case PUSH:
                     n.setStatus(Notification.Status.FAILED);
-                    n.setLastError("Chưa cấu hình nhà cung cấp " + n.getChannel());
+                    n.setLastError("Chưa cấu hình nhà cung cấp PUSH");
                     break;
                 default:
                     break;
             }
         }
         return due.size();
+    }
+
+    private void sendEmail(Notification n, Instant now) {
+        List<String[]> found = jdbc.query("select email, full_name from users where id = ? and status = 'ACTIVE'",
+                new RowMapper<String[]>() {
+                    @Override
+                    public String[] mapRow(ResultSet rs, int i) throws SQLException {
+                        return new String[]{rs.getString(1), rs.getString(2)};
+                    }
+                }, n.getUserId());
+        if (found.isEmpty()) {
+            n.setStatus(Notification.Status.CANCELLED);
+            n.setLastError("Tài khoản không còn hoạt động");
+            return;
+        }
+        String to = found.get(0)[0];
+        String name = found.get(0)[1];
+        JsonNode payload = mapper.readTree(n.getPayload());
+        String title = payload.path("title").asString("");
+        String body = payload.path("body").asString("");
+        boolean sent = email.send(to, "LaundryOS - " + title, "Chào " + name + ",\n\n" + body
+                + "\n\nXem chi tiết trong mục Thông báo của tài khoản LaundryOS.\n"
+                + "Email này được gửi tự động, vui lòng không trả lời.");
+        if (sent) {
+            n.setStatus(Notification.Status.SENT);
+            n.setSentAt(now);
+            n.setLastError(null);
+        } else if (n.getAttempts() < MAX_EMAIL_ATTEMPTS) {
+            n.setScheduledAt(now.plusSeconds(60 * RETRY_MINUTES * n.getAttempts()));
+            n.setLastError("Gửi email lỗi, sẽ thử lại");
+        } else {
+            n.setStatus(Notification.Status.FAILED);
+            n.setLastError("Gửi email lỗi sau " + n.getAttempts() + " lần");
+        }
     }
 }

@@ -489,7 +489,7 @@ public final class IssueControllers {
                         label = "đã cập nhật";
                         break;
                 }
-                notifications.enqueue(Notification.Type.ISSUE_UPDATED, r.getOrderId(), r.getReporterId(), r.getContactPhone(),
+                notifications.enqueue(Notification.Type.ISSUE_UPDATED, r.getOrderId(), r.getReporterId(),
                         "Báo lỗi " + label, response != null ? response : "Cửa hàng đã tiếp nhận báo lỗi của bạn.", null,
                         "issue:" + r.getId() + ":" + status);
             }

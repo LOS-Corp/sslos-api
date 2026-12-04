@@ -455,9 +455,9 @@ class LaundryLockerFlowTest {
         api.post("/api/staff/laundry-jobs/" + id + "/remind", Api.bearer(owner), null);
         try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
             ResultSet rs = c.createStatement().executeQuery("select count(*) from notifications where order_id = '" + id
-                    + "' and type = 'LAUNDRY_READY' and phone is not null");
+                    + "' and type = 'LAUNDRY_READY'");
             rs.next();
-            assertThat(rs.getInt(1)).as("khách vãng lai nhận báo đồ xong qua SĐT").isGreaterThanOrEqualTo(2);
+            assertThat(rs.getInt(1)).as("khách vãng lai không nhận thông báo (không có SMS)").isZero();
         }
 
         // Khách nhận đồ: trả nốt (3,2 kg tính 3,5 kg = 70.000 đ, đã trả 60.000 đ) rồi ngăn mở, xác nhận đã lấy.
