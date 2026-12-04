@@ -19,7 +19,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
-/** Access token HS256: sub = userId, email, roles. Refresh token là mã ngẫu nhiên lưu DB (AuthService). */
+/**
+ * Access token HS256: sub = userId, email, roles, ver (phiên bản token của tài khoản, xem {@link TokenGate}).
+ * Refresh token là mã ngẫu nhiên lưu DB (AuthService).
+ */
 @Service
 public class JwtService {
 
@@ -45,6 +48,10 @@ public class JwtService {
     }
 
     public String issue(UUID userId, String email, Collection<Role> roles) {
+        return issue(userId, email, roles, 0);
+    }
+
+    public String issue(UUID userId, String email, Collection<Role> roles, int tokenVersion) {
         Instant now = clock.instant();
         return Jwts.builder()
                 .subject(userId.toString())
@@ -53,6 +60,7 @@ public class JwtService {
                 .expiration(Date.from(now.plusSeconds(expirationSeconds)))
                 .claim("email", email)
                 .claim("roles", roleNames(roles))
+                .claim("ver", tokenVersion)
                 .signWith(key)
                 .compact();
     }
@@ -91,7 +99,10 @@ public class JwtService {
             }
             UUID userId = UUID.fromString(claims.getSubject());
             String email = claims.get("email", String.class);
-            return new Actor.User(userId, email, Set.copyOf(roles));
+            // Token cấp trước V36 không có ver: coi là 0.
+            Object ver = claims.get("ver");
+            int tokenVersion = ver instanceof Number ? ((Number) ver).intValue() : 0;
+            return new Actor.User(userId, email, Set.copyOf(roles), tokenVersion);
         } catch (JwtException | IllegalArgumentException e) {
             return null;
         }

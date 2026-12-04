@@ -166,8 +166,9 @@ public class AuthController {
     }
 
     @PostMapping("/change-password")
-    public Map<String, String> change(@Valid @RequestBody ChangeRequest body) {
-        service.changePassword(Actor.userId(), body.getCurrentPassword(), body.getNewPassword());
-        return Map.of("message", "Đã đổi mật khẩu");
+    @Operation(summary = "Đổi mật khẩu: mọi phiên khác bị đăng xuất ngay; trả cặp token mới cho thiết bị đang đổi")
+    public AuthService.AuthTokens change(@Valid @RequestBody ChangeRequest body, HttpServletRequest http) {
+        return service.changePassword(Actor.userId(), body.getCurrentPassword(), body.getNewPassword(),
+                http.getHeader("User-Agent"), http.getRemoteAddr());
     }
 }

@@ -5,6 +5,7 @@ import com.laundry.security.Actor;
 import com.laundry.security.AuthFilter;
 import com.laundry.security.JwtService;
 import com.laundry.security.Role;
+import com.laundry.security.TokenGate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
@@ -20,6 +21,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
+import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
 
 import java.security.Principal;
@@ -50,6 +52,8 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
 
     private final JwtService jwt;
     private final KioskAuthService kioskAuth;
+    private final TokenGate tokenGate;
+    private final RealtimeSessions sessions;
 
     @Value("${app.cors.allowed-origins:}")
     private String allowedOrigins;
@@ -68,6 +72,11 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
     }
 
     @Override
+    public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
+        registration.addDecoratorFactory(sessions.decorator());
+    }
+
+    @Override
     public void configureMessageBroker(MessageBrokerRegistry registry) {
         registry.enableSimpleBroker("/topic");
         registry.setApplicationDestinationPrefixes("/app");
@@ -82,12 +91,21 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
                 if (accessor == null || accessor.getCommand() == null) return message;
                 switch (accessor.getCommand()) {
                     case CONNECT:
-                        accessor.setUser(authenticate(accessor.getFirstNativeHeader("Authorization"),
-                                accessor.getFirstNativeHeader(AuthFilter.KIOSK_HEADER)));
+                        Principal principal = authenticate(accessor.getFirstNativeHeader("Authorization"),
+                                accessor.getFirstNativeHeader(AuthFilter.KIOSK_HEADER));
+                        accessor.setUser(principal);
+                        Actor.User connected = userOf(principal);
+                        if (connected != null) {
+                            sessions.bind(accessor.getSessionId(), connected.getId());
+                        }
                         break;
                     case SUBSCRIBE:
                         if (accessor.getUser() == null) {
                             throw new MessageDeliveryException("Chưa đăng nhập");
+                        }
+                        Actor.User subscriber = userOf(accessor.getUser());
+                        if (subscriber != null && !tokenGate.accepts(subscriber)) {
+                            throw new MessageDeliveryException("Phiên đăng nhập đã kết thúc");
                         }
                         String dest = accessor.getDestination();
                         if (dest == null || !isAllowedTopic(dest)) {
@@ -102,6 +120,15 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
                 return message;
             }
         });
+    }
+
+    /** Người dùng đăng nhập bằng JWT trên kết nối; null nếu là kiosk. */
+    private static Actor.User userOf(Principal principal) {
+        if (principal instanceof UsernamePasswordAuthenticationToken
+                && ((UsernamePasswordAuthenticationToken) principal).getPrincipal() instanceof Actor.User) {
+            return (Actor.User) ((UsernamePasswordAuthenticationToken) principal).getPrincipal();
+        }
+        return null;
     }
 
     /** Kênh được phép nghe: đúng một topic trong {@link #TOPICS} hoặc kênh con của nó. */
@@ -143,7 +170,7 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
             return kioskPrincipal(openKiosk);
         }
         Actor.User user = jwt.parse(header.substring(7).trim());
-        if (user == null) {
+        if (user == null || !tokenGate.accepts(user)) {
             throw new MessageDeliveryException("Token không hợp lệ hoặc đã hết hạn");
         }
         boolean operator = false;

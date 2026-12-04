@@ -52,6 +52,8 @@ public class User extends AssignedIdEntity<UUID> {
     private Instant updatedAt;
     @Version
     private long version;
+    /** V36: claim ver của access token phải bằng số này; tăng lên thì mọi access token đã cấp bị từ chối. */
+    private int tokenVersion;
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "user_roles", joinColumns = @JoinColumn(name = "user_id"))
@@ -65,6 +67,11 @@ public class User extends AssignedIdEntity<UUID> {
 
     public boolean isActive() {
         return status == Status.ACTIVE;
+    }
+
+    /** Mọi access token cấp trước đó hết hiệu lực ngay (xem TokenGate). */
+    public void bumpTokenVersion() {
+        tokenVersion++;
     }
 
     public boolean bookingBanned(Instant now) {

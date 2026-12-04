@@ -4,6 +4,7 @@ import com.laundry.kiosk.KioskAuthService;
 import com.laundry.security.Actor;
 import com.laundry.security.JwtService;
 import com.laundry.security.Role;
+import com.laundry.security.TokenGate;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
 import org.springframework.messaging.MessageDeliveryException;
@@ -15,6 +16,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -23,7 +25,12 @@ class RealtimeConfigTest {
 
     final JwtService jwt = new JwtService("0123456789abcdef0123456789abcdef-test", "laundry", 3600, Clock.systemUTC());
     final KioskAuthService kiosks = mock(KioskAuthService.class);
-    final RealtimeConfig config = new RealtimeConfig(jwt, kiosks);
+    final TokenGate gate = mock(TokenGate.class);
+    final RealtimeConfig config = new RealtimeConfig(jwt, kiosks, gate, new RealtimeSessions());
+
+    RealtimeConfigTest() {
+        when(gate.accepts(any(Actor.User.class))).thenReturn(true);
+    }
 
     @Test
     void acceptsOperatorToken() {
@@ -52,6 +59,18 @@ class RealtimeConfigTest {
             @Override
             public void call() throws Throwable {
                 config.authenticate("Bearer not-a-jwt", null);
+            }
+        }).isInstanceOf(MessageDeliveryException.class);
+    }
+
+    @Test
+    void rejectsTokenOfEndedSession() {
+        String staff = jwt.issue(UUID.randomUUID(), "a@b.c", List.of(Role.STAFF));
+        when(gate.accepts(any(Actor.User.class))).thenReturn(false);
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                config.authenticate("Bearer " + staff, null);
             }
         }).isInstanceOf(MessageDeliveryException.class);
     }

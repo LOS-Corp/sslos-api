@@ -12,6 +12,8 @@ import com.laundry.user.UserDtos.CreateUser;
 import com.laundry.user.UserDtos.UserView;
 import com.laundry.wallet.WalletService;
 import lombok.RequiredArgsConstructor;
+import com.laundry.security.SessionsEndedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -37,6 +39,7 @@ public class UserService {
     private final WalletService wallets;
     private final AuditService audit;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     public User get(UUID id) {
         Optional<User> found = users.findById(id);
@@ -108,6 +111,10 @@ public class UserService {
         Set<Role> before = u.roleSet();
         u.getRoles().clear();
         u.getRoles().addAll(roles);
+        if (!before.equals(u.roleSet())) {
+            // Quyền mới có hiệu lực ngay: token cũ còn mang vai trò cũ.
+            endSessions(u);
+        }
         if (roles.contains(Role.CUSTOMER)) {
             wallets.open(u.getId());
         }
@@ -139,7 +146,7 @@ public class UserService {
     public void adminResetPassword(UUID id, String password, String reason) {
         User u = get(id);
         u.setPasswordHash(passwordEncoder.encode(password));
-        refreshTokens.revokeAll(id, clock.instant());
+        endSessions(u);
         audit.user("USER_PASSWORD_RESET", "user", id.toString(), Reasons.require(reason), null, null);
     }
 
@@ -225,10 +232,21 @@ public class UserService {
         User.Status before = u.getStatus();
         u.setStatus(status);
         if (status != User.Status.ACTIVE) {
-            refreshTokens.revokeAll(id, clock.instant());
+            endSessions(u);
         }
         audit.user("USER_STATUS_CHANGED", "user", id.toString(), Reasons.require(reason),
                 Map.of("status", before), Map.of("status", status));
         return UserView.of(u);
+    }
+
+    /**
+     * Đăng xuất tài khoản ở mọi nơi, có hiệu lực ngay: thu hồi mọi refresh token, tăng phiên bản token để mọi access
+     * token đã cấp bị từ chối (TokenGate), đóng kết nối realtime đang mở (sau khi transaction commit).
+     */
+    @Transactional
+    public void endSessions(User u) {
+        refreshTokens.revokeAll(u.getId(), clock.instant());
+        u.bumpTokenVersion();
+        events.publishEvent(new SessionsEndedEvent(u.getId()));
     }
 }

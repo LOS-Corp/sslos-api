@@ -134,9 +134,10 @@ public class AuthService {
         return next;
     }
 
+    /** Đăng xuất mọi thiết bị: refresh token bị thu hồi, access token đang dùng bị từ chối ngay. */
     @Transactional
     public void logout(UUID userId) {
-        refreshTokens.revokeAll(userId, clock.instant());
+        userService.endSessions(userService.get(userId));
     }
 
     /** Luôn trả lời giống nhau, không cho biết email có tồn tại hay không. */
@@ -180,17 +181,22 @@ public class AuthService {
         User user = foundUser.get();
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         t.setUsedAt(now);
-        refreshTokens.revokeAll(user.getId(), now);
+        userService.endSessions(user);
     }
 
+    /**
+     * Đổi mật khẩu: mọi phiên khác (thiết bị khác, token cũ) bị đăng xuất ngay; thiết bị vừa đổi nhận cặp token mới để
+     * không phải đăng nhập lại.
+     */
     @Transactional
-    public void changePassword(UUID userId, String current, String next) {
+    public AuthTokens changePassword(UUID userId, String current, String next, String userAgent, String ip) {
         User user = userService.get(userId);
         if (!passwordEncoder.matches(current, user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.WRONG_PASSWORD);
         }
         user.setPasswordHash(passwordEncoder.encode(next));
-        refreshTokens.revokeAll(userId, clock.instant());
+        userService.endSessions(user);
+        return issue(user, UUID.randomUUID(), userAgent, ip);
     }
 
     private AuthTokens issue(User user, UUID familyId, String userAgent, String ip) {
@@ -203,7 +209,7 @@ public class AuthService {
         token.setUserAgent(userAgent == null ? null : userAgent.substring(0, Math.min(255, userAgent.length())));
         token.setIpAddress(ip);
         refreshTokens.save(token);
-        String access = jwt.issue(user.getId(), user.getEmail(), user.roleSet());
+        String access = jwt.issue(user.getId(), user.getEmail(), user.roleSet(), user.getTokenVersion());
         return new AuthTokens(access, raw, jwt.expirationSeconds(), "Bearer", UserView.of(user));
     }
 }

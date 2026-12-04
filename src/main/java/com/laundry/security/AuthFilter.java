@@ -32,6 +32,7 @@ public class AuthFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final KioskAuthService kioskAuth;
+    private final TokenGate tokenGate;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -40,7 +41,8 @@ public class AuthFilter extends OncePerRequestFilter {
         String kioskKey = request.getHeader(KIOSK_HEADER);
         if (header != null && header.startsWith("Bearer ")) {
             Actor.User user = jwtService.parse(header.substring(7).trim());
-            if (user != null) {
+            // Tài khoản bị khóa, hoặc token cấp trước lần đổi mật khẩu / đăng xuất / đổi vai trò: coi như chưa đăng nhập.
+            if (user != null && tokenGate.accepts(user)) {
                 List<SimpleGrantedAuthority> authorities = new ArrayList<>();
                 for (Role role : user.getRoles()) {
                     authorities.add(new SimpleGrantedAuthority(role.authority()));

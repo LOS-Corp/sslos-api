@@ -21,11 +21,18 @@ public interface Actor {
         private final UUID id;
         private final String email;
         private final Set<Role> roles;
+        /** Claim ver của access token; TokenGate so với users.token_version. */
+        private final int tokenVersion;
 
         public User(UUID id, String email, Set<Role> roles) {
+            this(id, email, roles, 0);
+        }
+
+        public User(UUID id, String email, Set<Role> roles, int tokenVersion) {
             this.id = id;
             this.email = email;
             this.roles = roles;
+            this.tokenVersion = tokenVersion;
         }
 
         public boolean has(Role role) {
