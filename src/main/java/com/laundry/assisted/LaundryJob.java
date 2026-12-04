@@ -71,7 +71,10 @@ public class LaundryJob extends AssignedIdEntity<UUID> {
     private BigDecimal measuredWeightKg;
     private BigDecimal billableWeightKg;
     private long pricePerKg;
+    /** % phụ phí giặt nhanh của đơn đặt trước khi đổi sang phụ phí cố định (đơn mới: 0). */
     private int expressSurchargePercent;
+    /** Phụ phí giặt nhanh cố định chụp lúc đặt (0 nếu không giặt nhanh). */
+    private long expressFeeAmount;
     private long minimumAmount;
     private Long quotedAmount;
     private Instant quotedAt;

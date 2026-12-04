@@ -164,6 +164,8 @@ public class LaundryViews {
         private final BigDecimal billableWeightKg;
         private final long pricePerKg;
         private final int expressSurchargePercent;
+        /** Phụ phí giặt nhanh cố định của đơn (đơn cũ tính theo %: 0, xem expressSurchargePercent). */
+        private final long expressFeeAmount;
         private final long minimumAmount;
         private final Long quotedAmount;
         private final Instant dueAt;
@@ -181,7 +183,7 @@ public class LaundryViews {
         private final List<PhotoView> photos;
         private final List<MachineRunView> machineRuns;
 
-        public LaundryView(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, String customerNote, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, BigDecimal measuredWeightKg, BigDecimal billableWeightKg, long pricePerKg, int expressSurchargePercent, long minimumAmount, Long quotedAmount, Instant dueAt, Instant readyAt, Instant freeStorageUntil, long storageFeeAmount, Instant pickedUpAt, Instant complaintDeadlineAt, String staffNote, String conditionNote, Instant acceptedAt, String acceptedByName, List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos, List<MachineRunView> machineRuns) {
+        public LaundryView(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, String customerNote, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, BigDecimal measuredWeightKg, BigDecimal billableWeightKg, long pricePerKg, int expressSurchargePercent, long expressFeeAmount, long minimumAmount, Long quotedAmount, Instant dueAt, Instant readyAt, Instant freeStorageUntil, long storageFeeAmount, Instant pickedUpAt, Instant complaintDeadlineAt, String staffNote, String conditionNote, Instant acceptedAt, String acceptedByName, List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos, List<MachineRunView> machineRuns) {
             this.stage = stage;
             this.processingStep = processingStep;
             this.express = express;
@@ -194,6 +196,7 @@ public class LaundryViews {
             this.billableWeightKg = billableWeightKg;
             this.pricePerKg = pricePerKg;
             this.expressSurchargePercent = expressSurchargePercent;
+            this.expressFeeAmount = expressFeeAmount;
             this.minimumAmount = minimumAmount;
             this.quotedAmount = quotedAmount;
             this.dueAt = dueAt;
@@ -254,7 +257,7 @@ public class LaundryViews {
         }
         return new LaundryView(j.getStage(), j.getProcessingStep(), j.isExpress(), j.isIroningRequested(),
                 j.getCustomerNote(), j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(),
-                j.getMeasuredWeightKg(), j.getBillableWeightKg(), j.getPricePerKg(), j.getExpressSurchargePercent(),
+                j.getMeasuredWeightKg(), j.getBillableWeightKg(), j.getPricePerKg(), j.getExpressSurchargePercent(), j.getExpressFeeAmount(),
                 j.getMinimumAmount(), j.getQuotedAmount(), j.getDueAt(), j.getReadyAt(), j.getFreeStorageUntil(),
                 j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
                 withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),

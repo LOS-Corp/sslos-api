@@ -13,10 +13,11 @@ import lombok.ToString;
 /**
  * Tính tiền giặt hộ (§4.2), thuần, không cần DB.
  * <ul>
- *   <li>Khối lượng tính tiền = khối lượng cân được làm tròn LÊN theo bước (0,5 kg), không dưới mức tối thiểu (3 kg).</li>
- *   <li>Lúc đặt khách trả trước giá của mức tối thiểu (kèm phụ phí giặt nhanh nếu chọn).</li>
- *   <li>Sau khi cân: tiền theo kg + món đặc biệt / ủi theo món + phụ phí giặt nhanh (% trên phần trước, làm tròn lên
- *       1.000 đ). Giá cuối không thấp hơn số đã trả lúc đặt.</li>
+ *   <li>Bảng giá theo nhóm đồ: nhóm theo kg (mỗi nhóm một giá), theo chiếc, theo bộ; ủi tính theo món.</li>
+ *   <li>Mỗi nhóm theo kg cân riêng, làm tròn LÊN theo bước cân (0,5 kg).</li>
+ *   <li>Lúc đặt khách trả trước giá của mức tối thiểu theo giá cơ bản, cộng phụ phí giặt nhanh nếu chọn.</li>
+ *   <li>Giặt nhanh: phụ phí cố định mỗi đơn. Đơn đặt trước khi đổi cách tính giữ % đã chụp lúc đặt.</li>
+ *   <li>Giá cuối không thấp hơn số đã trả lúc đặt.</li>
  * </ul>
  */
 public final class LaundryPricing {
@@ -80,12 +81,11 @@ public final class LaundryPricing {
         }
     }
 
-    /** Khối lượng tính tiền: làm tròn lên theo {@code step}, không dưới {@code minimum}. */
-    public static BigDecimal billableWeight(BigDecimal measured, BigDecimal minimum, BigDecimal step) {
-        if (measured == null || measured.signum() < 0) throw new IllegalArgumentException("Khối lượng không hợp lệ");
+    /** Khối lượng tính tiền của một nhóm theo kg: làm tròn lên theo {@code step}. */
+    public static BigDecimal billableWeight(BigDecimal measured, BigDecimal step) {
+        if (measured == null || measured.signum() <= 0) throw new IllegalArgumentException("Khối lượng phải lớn hơn 0");
         BigDecimal steps = measured.divide(step, 0, RoundingMode.CEILING);
-        BigDecimal rounded = steps.multiply(step).setScale(1, RoundingMode.UNNECESSARY);
-        return rounded.max(minimum.setScale(1, RoundingMode.CEILING));
+        return steps.multiply(step).setScale(1, RoundingMode.UNNECESSARY);
     }
 
     /** Tiền theo kg, làm tròn lên tới đồng. */
@@ -93,43 +93,72 @@ public final class LaundryPricing {
         return kg.multiply(BigDecimal.valueOf(pricePerKg)).setScale(0, RoundingMode.CEILING).longValueExact();
     }
 
-    /** Phụ phí giặt nhanh. */
+    /** Phụ phí giặt nhanh theo % (chỉ còn cho đơn đặt trước khi đổi sang phụ phí cố định). */
     public static long expressSurcharge(long subtotal, int percent) {
         return percent <= 0 ? 0 : Money.percentRoundedUp(subtotal, percent, SURCHARGE_ROUNDING_VND);
     }
 
-    /** Khoản trả trước lúc đặt: giá mức tối thiểu, cộng phụ phí giặt nhanh nếu chọn. */
-    public static long minimumAmount(BigDecimal minimumKg, long pricePerKg, int expressPercent) {
-        long base = weightAmount(minimumKg, pricePerKg);
-        return base + expressSurcharge(base, expressPercent);
+    /** Khoản trả trước lúc đặt: mức tối thiểu theo giá cơ bản, cộng phụ phí giặt nhanh (0 nếu không chọn). */
+    public static long minimumAmount(BigDecimal minimumKg, long basePricePerKg, long expressFee) {
+        long base = weightAmount(minimumKg, basePricePerKg);
+        return base + expressFee;
     }
 
     /**
-     * Báo giá cuối sau khi cân. {@code expressPercent} = 0 nếu không giặt nhanh. Tổng không thấp hơn {@code minimumAmount}
-     * (khách đã trả trước khoản đó).
+     * Báo giá cuối sau khi phân loại. Dòng WEIGHT: {@code quantity} là số kg cân được của nhóm. Dòng theo chiếc / bộ /
+     * ủi: số món nguyên. Phụ phí giặt nhanh: {@code expressFee} nếu lớn hơn 0, không thì {@code legacyExpressPercent}
+     * trên tiền giặt. Tổng không thấp hơn {@code minimumAmount} (khách đã trả trước khoản đó).
      */
-    public static Quote quote(BigDecimal measuredKg, BigDecimal minimumKg, BigDecimal stepKg, long pricePerKg,
-                              int expressPercent, long minimumAmount, List<ItemInput> items) {
-        BigDecimal billable = billableWeight(measuredKg, minimumKg, stepKg);
+    public static Quote quote(BigDecimal stepKg, long expressFee, int legacyExpressPercent, long minimumAmount,
+                              List<ItemInput> items) {
         List<Line> lines = new ArrayList<>();
-        long weight = weightAmount(billable, pricePerKg);
-        lines.add(new Line(LineType.WEIGHT, "Giặt sấy " + billable.stripTrailingZeros().toPlainString() + " kg",
-                billable, pricePerKg, weight));
-        long subtotal = weight;
+        BigDecimal billableKg = BigDecimal.ZERO.setScale(1);
+        long subtotal = 0;
+        boolean washed = false;
         for (ItemInput i : items) {
-            if (i.getQuantity() == null || i.getQuantity().signum() <= 0) throw new IllegalArgumentException("Số lượng phải lớn hơn 0");
-            long amount = i.getType() == LineType.REJECTED_ITEM ? 0
-                    : i.getQuantity().multiply(BigDecimal.valueOf(i.getUnitPrice())).setScale(0, RoundingMode.CEILING).longValueExact();
-            lines.add(new Line(i.getType(), i.getDescription(), i.getQuantity(), i.getType() == LineType.REJECTED_ITEM ? 0 : i.getUnitPrice(),
-                    amount));
-            subtotal += amount;
+            Line line = line(i, stepKg);
+            if (i.getType() == LineType.WEIGHT) {
+                billableKg = billableKg.add(line.getQuantity());
+            }
+            if (i.getType() == LineType.WEIGHT || i.getType() == LineType.SPECIAL_ITEM) {
+                washed = true;
+            }
+            lines.add(line);
+            subtotal += line.getAmount();
         }
-        long surcharge = expressSurcharge(subtotal, expressPercent);
+        if (!washed) throw new IllegalArgumentException("Chưa có nhóm đồ nào để giặt");
+        long surcharge;
+        String surchargeText;
+        if (expressFee > 0) {
+            surcharge = expressFee;
+            surchargeText = "Phụ phí giặt nhanh";
+        } else {
+            surcharge = expressSurcharge(subtotal, legacyExpressPercent);
+            surchargeText = "Phụ phí giặt nhanh " + legacyExpressPercent + "%";
+        }
         if (surcharge > 0) {
-            lines.add(new Line(LineType.EXPRESS_SURCHARGE, "Phụ phí giặt nhanh " + expressPercent + "%", BigDecimal.ONE,
-                    surcharge, surcharge));
+            lines.add(new Line(LineType.EXPRESS_SURCHARGE, surchargeText, BigDecimal.ONE, surcharge, surcharge));
         }
-        return new Quote(billable, lines, Math.max(minimumAmount, subtotal + surcharge));
+        return new Quote(billableKg, lines, Math.max(minimumAmount, subtotal + surcharge));
+    }
+
+    /** Một dòng báo giá: nhóm theo kg làm tròn lên theo bước; theo món phải là số nguyên; món không nhận giặt bằng 0. */
+    private static Line line(ItemInput i, BigDecimal stepKg) {
+        if (i.getQuantity() == null || i.getQuantity().signum() <= 0) throw new IllegalArgumentException("Số lượng phải lớn hơn 0");
+        if (i.getType() == LineType.WEIGHT) {
+            BigDecimal kg = billableWeight(i.getQuantity(), stepKg);
+            long amount = weightAmount(kg, i.getUnitPrice());
+            String text = i.getDescription() + " " + kg.stripTrailingZeros().toPlainString() + " kg";
+            return new Line(LineType.WEIGHT, text, kg, i.getUnitPrice(), amount);
+        }
+        if (i.getType() == LineType.REJECTED_ITEM) {
+            return new Line(LineType.REJECTED_ITEM, i.getDescription(), i.getQuantity(), 0, 0);
+        }
+        if (i.getQuantity().stripTrailingZeros().scale() > 0) {
+            throw new IllegalArgumentException("Số chiếc / bộ phải là số nguyên: " + i.getDescription());
+        }
+        long amount = i.getQuantity().multiply(BigDecimal.valueOf(i.getUnitPrice())).longValueExact();
+        return new Line(i.getType(), i.getDescription(), i.getQuantity(), i.getUnitPrice(), amount);
     }
 
     /** Phí lưu tủ: mỗi ngày (làm tròn lên) quá thời gian lưu miễn phí. */

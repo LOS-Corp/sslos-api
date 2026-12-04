@@ -12,7 +12,10 @@ public interface LaundryPriceItemRepository extends JpaRepository<LaundryPriceIt
 
     List<LaundryPriceItem> findByActiveTrueOrderByCategoryAscDisplayOrderAscNameAsc();
 
-    Optional<LaundryPriceItem> findFirstByCategoryAndActiveTrue(LaundryPriceItem.Category category);
+    /** Nhóm theo kg đang dùng, giá cơ bản trước (dùng khi chưa đánh dấu giá cơ bản: lấy mục đầu tiên). */
+    List<LaundryPriceItem> findByCategoryAndActiveTrueOrderByBaseDescDisplayOrderAscNameAsc(LaundryPriceItem.Category category);
+
+    List<LaundryPriceItem> findByBaseTrue();
 
     boolean existsByCode(String code);
 }

@@ -65,7 +65,8 @@ public class StoreSettings {
     private BigDecimal laundryWeightStepKg;
     private int laundryStandardHours;
     private int laundryExpressHours;
-    private int laundryExpressSurchargePercent;
+    /** Phụ phí giặt nhanh cố định mỗi đơn (đ). */
+    private long laundryExpressFeeVnd;
     private int laundryFreeStorageHours;
     private long laundryStorageFeePerDay;
     private int laundryCompensationMultiplier;

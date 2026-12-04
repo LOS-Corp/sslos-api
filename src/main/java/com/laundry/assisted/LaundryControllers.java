@@ -103,8 +103,10 @@ public final class LaundryControllers {
             private final long unitPrice;
             private final boolean active;
             private final int displayOrder;
+            /** Giá cơ bản: tính khoản trả trước lúc đặt. */
+            private final boolean base;
 
-            public PriceItemView(UUID id, String code, String name, LaundryPriceItem.Category category, long unitPrice, boolean active, int displayOrder) {
+            public PriceItemView(UUID id, String code, String name, LaundryPriceItem.Category category, long unitPrice, boolean active, int displayOrder, boolean base) {
                 this.id = id;
                 this.code = code;
                 this.name = name;
@@ -112,11 +114,12 @@ public final class LaundryControllers {
                 this.unitPrice = unitPrice;
                 this.active = active;
                 this.displayOrder = displayOrder;
+                this.base = base;
             }
 
             static PriceItemView of(LaundryPriceItem p) {
                 return new PriceItemView(p.getId(), p.getCode(), p.getName(), p.getCategory(), p.getUnitPrice(),
-                        p.isActive(), p.getDisplayOrder());
+                        p.isActive(), p.getDisplayOrder(), p.isBase());
             }
         }
 
@@ -131,14 +134,15 @@ public final class LaundryControllers {
             private final Long minimumAmount;
             private final int standardHours;
             private final int expressHours;
-            private final int expressSurchargePercent;
+            /** Phụ phí giặt nhanh cố định mỗi đơn (đ). */
+            private final long expressFeeVnd;
             private final int dropOffWindowMinutes;
             private final int freeStorageHours;
             private final long storageFeePerDay;
             private final int freeCompartments;
             private final List<PriceItemView> items;
 
-            public LaundryInfo(boolean enabled, BigDecimal minWeightKg, BigDecimal weightStepKg, Long pricePerKg, Long minimumAmount, int standardHours, int expressHours, int expressSurchargePercent, int dropOffWindowMinutes, int freeStorageHours, long storageFeePerDay, int freeCompartments, List<PriceItemView> items) {
+            public LaundryInfo(boolean enabled, BigDecimal minWeightKg, BigDecimal weightStepKg, Long pricePerKg, Long minimumAmount, int standardHours, int expressHours, long expressFeeVnd, int dropOffWindowMinutes, int freeStorageHours, long storageFeePerDay, int freeCompartments, List<PriceItemView> items) {
                 this.enabled = enabled;
                 this.minWeightKg = minWeightKg;
                 this.weightStepKg = weightStepKg;
@@ -146,7 +150,7 @@ public final class LaundryControllers {
                 this.minimumAmount = minimumAmount;
                 this.standardHours = standardHours;
                 this.expressHours = expressHours;
-                this.expressSurchargePercent = expressSurchargePercent;
+                this.expressFeeVnd = expressFeeVnd;
                 this.dropOffWindowMinutes = dropOffWindowMinutes;
                 this.freeStorageHours = freeStorageHours;
                 this.storageFeePerDay = storageFeePerDay;
@@ -160,14 +164,9 @@ public final class LaundryControllers {
         public LaundryInfo info() {
             StoreSettings s = store.settings();
             List<LaundryPriceItem> active = priceItems.findByActiveTrueOrderByCategoryAscDisplayOrderAscNameAsc();
-            // Giá theo kg: mục PER_KG đầu tiên đang dùng.
-            Long perKg = null;
-            for (LaundryPriceItem p : active) {
-                if (p.getCategory() == LaundryPriceItem.Category.PER_KG) {
-                    perKg = p.getUnitPrice();
-                    break;
-                }
-            }
+            // Giá theo kg hiển thị và khoản trả trước: giá cơ bản.
+            LaundryPriceItem base = laundry.basePrice();
+            Long perKg = base == null ? null : base.getUnitPrice();
             List<PriceItemView> itemViews = new ArrayList<>();
             for (LaundryPriceItem p : active) {
                 itemViews.add(PriceItemView.of(p));
@@ -175,7 +174,7 @@ public final class LaundryControllers {
             return new LaundryInfo(s.isLaundryServiceEnabled() && perKg != null, s.getLaundryMinWeightKg(),
                     s.getLaundryWeightStepKg(), perKg,
                     perKg == null ? null : LaundryPricing.minimumAmount(s.getLaundryMinWeightKg(), perKg, 0),
-                    s.getLaundryStandardHours(), s.getLaundryExpressHours(), s.getLaundryExpressSurchargePercent(),
+                    s.getLaundryStandardHours(), s.getLaundryExpressHours(), s.getLaundryExpressFeeVnd(),
                     s.getLaundryDropOffWindowMinutes(), s.getLaundryFreeStorageHours(), s.getLaundryStorageFeePerDay(),
                     allocator.freeCount(), itemViews);
         }
@@ -370,7 +369,7 @@ public final class LaundryControllers {
         @EqualsAndHashCode
         @ToString
         public static final class QuoteBody {
-            @NotNull
+            /** Tổng khối lượng cân được (ghi nhận); bỏ trống thì lấy tổng các nhóm theo kg. */
             @DecimalMin("0.1")
             private final BigDecimal measuredWeightKg;
             private final List<@Valid QuoteItemBody> items;
@@ -593,7 +592,7 @@ public final class LaundryControllers {
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/quote")
-        @Operation(summary = "Cân đồ, thêm món đặc biệt / ủi / món không nhận giặt; báo giá cuối cho khách")
+        @Operation(summary = "Phân loại và cân từng nhóm (theo kg / chiếc / bộ), ủi, món không nhận giặt; báo giá cuối cho khách")
         public JobView quote(@PathVariable UUID orderId, @Valid @RequestBody QuoteBody body) {
             List<LaundryService.QuoteItem> items;
             if (body.getItems() == null) {
@@ -777,15 +776,18 @@ public final class LaundryControllers {
             @Min(0)
             @Max(999)
             private final int displayOrder;
+            /** Đặt làm giá cơ bản (chỉ nhóm theo kg); mục cơ bản cũ tự bỏ đánh dấu. */
+            private final boolean base;
             @NotBlank
             private final String reason;
 
-            public CreateBody(String code, String name, LaundryPriceItem.Category category, long unitPrice, int displayOrder, String reason) {
+            public CreateBody(String code, String name, LaundryPriceItem.Category category, long unitPrice, int displayOrder, boolean base, String reason) {
                 this.code = code;
                 this.name = name;
                 this.category = category;
                 this.unitPrice = unitPrice;
                 this.displayOrder = displayOrder;
+                this.base = base;
                 this.reason = reason;
             }
         }
@@ -802,14 +804,17 @@ public final class LaundryControllers {
             @Min(0)
             @Max(999)
             private final Integer displayOrder;
+            /** true: đặt làm giá cơ bản (chỉ nhóm theo kg). */
+            private final Boolean base;
             @NotBlank
             private final String reason;
 
-            public UpdateBody(String name, Long unitPrice, Boolean active, Integer displayOrder, String reason) {
+            public UpdateBody(String name, Long unitPrice, Boolean active, Integer displayOrder, Boolean base, String reason) {
                 this.name = name;
                 this.unitPrice = unitPrice;
                 this.active = active;
                 this.displayOrder = displayOrder;
+                this.base = base;
                 this.reason = reason;
             }
         }
@@ -826,18 +831,22 @@ public final class LaundryControllers {
 
         @PostMapping("/api/owner/laundry/price-items")
         @ResponseStatus(HttpStatus.CREATED)
-        @Operation(summary = "Thêm mục giá: PER_KG (giá theo kg, chỉ một mục đang dùng: mục cũ tự ngừng), SPECIAL_ITEM, IRONING")
+        @Operation(summary = "Thêm mục giá: PER_KG (theo kg), SPECIAL_ITEM (theo chiếc), PER_SET (theo bộ), IRONING (ủi)")
         @Transactional
         public CustomerLaundryController.PriceItemView create(@Valid @RequestBody CreateBody body) {
             String reason = Reasons.require(body.getReason());
             if (priceItems.existsByCode(body.getCode())) throw new BusinessException(ErrorCode.CONFLICT, "Mã đã tồn tại");
-            if (body.getCategory() == LaundryPriceItem.Category.PER_KG) deactivateOtherPerKg(null);
+            if (body.isBase() && body.getCategory() != LaundryPriceItem.Category.PER_KG) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chỉ nhóm tính theo kg mới làm giá cơ bản được");
+            }
+            if (body.isBase()) clearBase(null);
             LaundryPriceItem p = new LaundryPriceItem();
             p.setCode(body.getCode());
             p.setName(body.getName().strip());
             p.setCategory(body.getCategory());
             p.setUnitPrice(body.getUnitPrice());
             p.setDisplayOrder(body.getDisplayOrder());
+            p.setBase(body.isBase());
             priceItems.saveAndFlush(p);
             audit.user("LAUNDRY_PRICE_CREATED", "laundry_price_item", p.getId().toString(), reason, null,
                     Map.of("code", p.getCode(), "category", p.getCategory(), "unitPrice", p.getUnitPrice()));
@@ -854,26 +863,30 @@ public final class LaundryControllers {
                 throw BusinessException.notFound("mục bảng giá");
             }
             LaundryPriceItem p = found.get();
-            Map<String, Object> before = Map.of("name", p.getName(), "unitPrice", p.getUnitPrice(), "active", p.isActive());
-            if (Boolean.TRUE.equals(body.getActive()) && !p.isActive() && p.getCategory() == LaundryPriceItem.Category.PER_KG) {
-                deactivateOtherPerKg(p.getId());
+            Map<String, Object> before = Map.of("name", p.getName(), "unitPrice", p.getUnitPrice(), "active", p.isActive(),
+                    "base", p.isBase());
+            boolean makeBase = Boolean.TRUE.equals(body.getBase()) && !p.isBase();
+            if (makeBase && p.getCategory() != LaundryPriceItem.Category.PER_KG) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chỉ nhóm tính theo kg mới làm giá cơ bản được");
             }
+            if (makeBase) clearBase(p.getId());
             if (body.getName() != null && !body.getName().isBlank()) p.setName(body.getName().strip());
             if (body.getUnitPrice() != null) p.setUnitPrice(body.getUnitPrice());
             if (body.getActive() != null) p.setActive(body.getActive());
             if (body.getDisplayOrder() != null) p.setDisplayOrder(body.getDisplayOrder());
+            if (makeBase) p.setBase(true);
             priceItems.saveAndFlush(p);
             audit.user("LAUNDRY_PRICE_CHANGED", "laundry_price_item", id.toString(), reason, before,
-                    Map.of("name", p.getName(), "unitPrice", p.getUnitPrice(), "active", p.isActive()));
+                    Map.of("name", p.getName(), "unitPrice", p.getUnitPrice(), "active", p.isActive(), "base", p.isBase()));
             return CustomerLaundryController.PriceItemView.of(p);
         }
 
-        private void deactivateOtherPerKg(UUID keep) {
-            List<LaundryPriceItem> all = priceItems.findAllByOrderByCategoryAscDisplayOrderAscNameAsc();
-            for (LaundryPriceItem x : all) {
-                if (x.getCategory() == LaundryPriceItem.Category.PER_KG && x.isActive()
-                        && !x.getId().equals(keep)) {
-                    x.setActive(false);
+        /** Bỏ đánh dấu giá cơ bản của mục khác {@code keep} (chỉ một giá cơ bản). */
+        private void clearBase(UUID keep) {
+            List<LaundryPriceItem> bases = priceItems.findByBaseTrue();
+            for (LaundryPriceItem x : bases) {
+                if (!x.getId().equals(keep)) {
+                    x.setBase(false);
                     priceItems.saveAndFlush(x);
                 }
             }

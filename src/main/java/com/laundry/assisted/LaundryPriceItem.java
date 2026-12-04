@@ -14,14 +14,17 @@ import org.hibernate.annotations.UpdateTimestamp;
 import java.time.Instant;
 import java.util.UUID;
 
-/** Bảng giá giặt hộ: PER_KG (đúng một dòng đang dùng), SPECIAL_ITEM (chăn, mền... theo món), IRONING (ủi theo món). */
+/**
+ * Bảng giá giặt hộ theo nhóm đồ: PER_KG (theo kg, mỗi nhóm một giá), SPECIAL_ITEM (theo chiếc), PER_SET (theo bộ),
+ * IRONING (ủi theo món). Một nhóm theo kg là giá cơ bản ({@code base}): tính khoản trả trước lúc đặt.
+ */
 @Entity
 @Table(name = "laundry_price_items")
 @Getter
 @Setter
 public class LaundryPriceItem extends AssignedIdEntity<UUID> {
 
-    public enum Category { PER_KG, SPECIAL_ITEM, IRONING }
+    public enum Category { PER_KG, SPECIAL_ITEM, PER_SET, IRONING }
 
     @Id
     private UUID id = UUID.randomUUID();
@@ -32,6 +35,8 @@ public class LaundryPriceItem extends AssignedIdEntity<UUID> {
     private long unitPrice;
     private boolean active = true;
     private int displayOrder;
+    /** Giá cơ bản (chỉ nhóm theo kg, tối đa một mục). */
+    private boolean base;
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp

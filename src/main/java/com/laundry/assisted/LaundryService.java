@@ -166,6 +166,19 @@ public class LaundryService {
         return new KioskBooking(o, intent, compartment);
     }
 
+    /**
+     * Giá cơ bản: nhóm theo kg đang dùng được đánh dấu cơ bản; chưa đánh dấu thì nhóm theo kg đầu tiên. Null khi chưa có
+     * nhóm theo kg nào đang dùng (chưa nhận giặt hộ).
+     */
+    public LaundryPriceItem basePrice() {
+        List<LaundryPriceItem> perKg = priceItems.findByCategoryAndActiveTrueOrderByBaseDescDisplayOrderAscNameAsc(
+                LaundryPriceItem.Category.PER_KG);
+        if (perKg.isEmpty()) {
+            return null;
+        }
+        return perKg.get(0);
+    }
+
     /** {@code kioskId} khác null: đơn đặt ngay tại kiosk (khách vãng lai, {@code guestPhone}). */
     private Order book(UUID customerId, UUID kioskId, String guestPhone, Instant dropOffAt, boolean express,
                        boolean ironingRequested, String note) {
@@ -190,13 +203,12 @@ public class LaundryService {
                         Map.of("until", u.getBookingBannedUntil().toString()));
             }
         }
-        Optional<LaundryPriceItem> perKgItem = priceItems.findFirstByCategoryAndActiveTrue(LaundryPriceItem.Category.PER_KG);
-        if (!perKgItem.isPresent()) {
+        LaundryPriceItem perKg = basePrice();
+        if (perKg == null) {
             throw new BusinessException(ErrorCode.SERVICE_DISABLED, "Cửa hàng chưa đặt giá giặt hộ theo kg");
         }
-        LaundryPriceItem perKg = perKgItem.get();
-        int expressPercent = express ? s.getLaundryExpressSurchargePercent() : 0;
-        long minimum = LaundryPricing.minimumAmount(s.getLaundryMinWeightKg(), perKg.getUnitPrice(), expressPercent);
+        long expressFee = express ? s.getLaundryExpressFeeVnd() : 0;
+        long minimum = LaundryPricing.minimumAmount(s.getLaundryMinWeightKg(), perKg.getUnitPrice(), expressFee);
         Instant deadline = t.plus(Duration.ofMinutes(s.getLaundryDropOffWindowMinutes()));
 
         Order o = new Order();
@@ -227,7 +239,8 @@ public class LaundryService {
         j.setCustomerNote(note == null || note.isBlank() ? null : note.strip());
         j.setDropOffDeadlineAt(deadline);
         j.setPricePerKg(perKg.getUnitPrice());
-        j.setExpressSurchargePercent(expressPercent);
+        j.setExpressSurchargePercent(0);
+        j.setExpressFeeAmount(expressFee);
         j.setMinimumAmount(minimum);
         jobs.saveAndFlush(j);
         LockerAssignment a = allocator.assign(o.getId(), LockerAssignment.Purpose.DROP_OFF, t, t, deadline);
@@ -804,7 +817,11 @@ public class LaundryService {
         }
     }
 
-    /** Cân đồ và báo giá cuối: tiền theo kg + món đặc biệt / ủi + phụ phí giặt nhanh. Báo khách số còn phải trả. */
+    /**
+     * Phân loại, cân từng nhóm và báo giá cuối: nhóm theo kg (số kg cân được), theo chiếc / bộ, ủi theo món, món không
+     * nhận giặt, phụ phí giặt nhanh. {@code measuredWeightKg}: tổng khối lượng cân được để ghi nhận; null thì lấy tổng các
+     * nhóm theo kg. Báo khách số còn phải trả.
+     */
     @Transactional
     public LaundryJob quote(UUID orderId, BigDecimal measuredWeightKg, List<QuoteItem> items, List<String> rejectedItems,
                             String note) {
@@ -813,36 +830,58 @@ public class LaundryService {
         if (j.getStage() != LaundryJob.Stage.RECEIVED && j.getStage() != LaundryJob.Stage.QUOTED) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ báo giá sau khi đã lấy đồ và trước khi giặt");
         }
-        if (measuredWeightKg == null || measuredWeightKg.signum() <= 0 || measuredWeightKg.compareTo(new BigDecimal("999")) > 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khối lượng cân được không hợp lệ");
-        }
         StoreSettings s = store.settings();
         List<LaundryPricing.ItemInput> inputs = new ArrayList<>();
         List<UUID> itemIds = new ArrayList<>();
-        for (QuoteItem qi : items == null ? List.<QuoteItem>of() : items) {
+        BigDecimal weighedKg = BigDecimal.ZERO;
+        List<QuoteItem> lines = items == null ? new ArrayList<QuoteItem>() : items;
+        for (QuoteItem qi : lines) {
             Optional<LaundryPriceItem> foundItem = priceItems.findById(qi.getPriceItemId());
             if (!foundItem.isPresent() || !foundItem.get().isActive()) {
                 throw BusinessException.notFound("mục bảng giá");
             }
             LaundryPriceItem p = foundItem.get();
-            if (p.getCategory() == LaundryPriceItem.Category.PER_KG) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giá theo kg đã tính theo khối lượng cân");
+            LaundryPricing.LineType type;
+            switch (p.getCategory()) {
+                case PER_KG:
+                    type = LaundryPricing.LineType.WEIGHT;
+                    if (qi.getQuantity() != null) {
+                        weighedKg = weighedKg.add(qi.getQuantity());
+                    }
+                    break;
+                case IRONING:
+                    type = LaundryPricing.LineType.IRONING;
+                    break;
+                default:
+                    // Theo chiếc và theo bộ: cùng loại dòng "món" (tên mục giá đã nói đơn vị).
+                    type = LaundryPricing.LineType.SPECIAL_ITEM;
+                    break;
             }
-            inputs.add(new LaundryPricing.ItemInput(p.getCategory() == LaundryPriceItem.Category.IRONING
-                    ? LaundryPricing.LineType.IRONING : LaundryPricing.LineType.SPECIAL_ITEM, p.getName(),
-                    qi.getQuantity(), p.getUnitPrice()));
+            inputs.add(new LaundryPricing.ItemInput(type, p.getName(), qi.getQuantity(), p.getUnitPrice()));
             itemIds.add(p.getId());
         }
-        for (String r : rejectedItems == null ? List.<String>of() : rejectedItems) {
+        if (lines.isEmpty() && measuredWeightKg != null) {
+            // Báo giá kiểu cũ (chỉ tổng số kg, không chia nhóm): cả đơn tính theo giá cơ bản đã chụp lúc đặt.
+            inputs.add(new LaundryPricing.ItemInput(LaundryPricing.LineType.WEIGHT, "Giặt sấy", measuredWeightKg,
+                    j.getPricePerKg()));
+            itemIds.add(null);
+            weighedKg = measuredWeightKg;
+        }
+        List<String> rejected = rejectedItems == null ? new ArrayList<String>() : rejectedItems;
+        for (String r : rejected) {
             if (r == null || r.isBlank()) continue;
             inputs.add(new LaundryPricing.ItemInput(LaundryPricing.LineType.REJECTED_ITEM, "Không nhận giặt: " + r.strip(),
                     BigDecimal.ONE, 0));
             itemIds.add(null);
         }
+        BigDecimal measured = measuredWeightKg != null ? measuredWeightKg : weighedKg;
+        if (measured.signum() < 0 || measured.compareTo(new BigDecimal("999")) > 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khối lượng cân được không hợp lệ");
+        }
         LaundryPricing.Quote q;
         try {
-            q = LaundryPricing.quote(measuredWeightKg, s.getLaundryMinWeightKg(), s.getLaundryWeightStepKg(),
-                    j.getPricePerKg(), j.getExpressSurchargePercent(), j.getMinimumAmount(), inputs);
+            q = LaundryPricing.quote(s.getLaundryWeightStepKg(), j.getExpressFeeAmount(), j.getExpressSurchargePercent(),
+                    j.getMinimumAmount(), inputs);
         } catch (IllegalArgumentException ex) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, ex.getMessage());
         }
@@ -850,8 +889,9 @@ public class LaundryService {
         jdbc.update("delete from laundry_job_items where order_id = ?", orderId);
         int itemIndex = 0;
         for (LaundryPricing.Line line : q.getLines()) {
+            // Dòng phụ phí giặt nhanh (cuối danh sách) không gắn mục giá; các dòng khác theo đúng thứ tự đã nhập.
             UUID priceItemId = null;
-            if (line.getType() != LaundryPricing.LineType.WEIGHT && line.getType() != LaundryPricing.LineType.EXPRESS_SURCHARGE) {
+            if (line.getType() != LaundryPricing.LineType.EXPRESS_SURCHARGE) {
                 priceItemId = itemIds.get(itemIndex++);
             }
             String insertSql = "insert into laundry_job_items (order_id, line_type, price_item_id, description, quantity, unit_price,\n"
@@ -861,7 +901,7 @@ public class LaundryService {
                     line.getUnitPrice(), line.getAmount(), by);
         }
         Instant now = clock.instant();
-        j.setMeasuredWeightKg(measuredWeightKg);
+        j.setMeasuredWeightKg(measured);
         j.setBillableWeightKg(q.getBillableWeightKg());
         j.setQuotedAmount(q.getAmount());
         j.setQuotedAt(now);
@@ -869,15 +909,23 @@ public class LaundryService {
         if (note != null && !note.isBlank()) j.setStaffNote(note.strip());
         j.setStage(LaundryJob.Stage.QUOTED);
         o.setTotalAmount(j.amountDue());
-        events.record(o.getId(), "LAUNDRY_QUOTED", o.getStatus(), o.getStatus(), Map.of("weightKg", measuredWeightKg,
+        events.record(o.getId(), "LAUNDRY_QUOTED", o.getStatus(), o.getStatus(), Map.of("weightKg", measured,
                 "billableKg", q.getBillableWeightKg(), "amount", q.getAmount()));
         long remaining = o.remainingAmount();
         notifications.enqueue(Notification.Type.LAUNDRY_QUOTED, o.getId(), o.getCustomerId(), o.getGuestPhone(),
-                "Đã cân đồ giặt hộ", "Đơn " + o.getCode() + ": " + q.getBillableWeightKg().stripTrailingZeros().toPlainString()
-                        + " kg, tổng " + Money.format(q.getAmount())
+                "Đã cân đồ giặt hộ", "Đơn " + o.getCode() + ": " + weightText(q.getBillableWeightKg())
+                        + "tổng " + Money.format(q.getAmount())
                         + (remaining > 0 ? ". Còn phải trả " + Money.format(remaining) + " trước khi nhận đồ." : "."),
                 null, "laundry-quote:" + o.getId() + ":" + now.getEpochSecond());
         return j;
+    }
+
+    /** "3.5 kg, " cho tin báo giá; đơn chỉ có đồ theo chiếc / bộ thì bỏ phần kg. */
+    private static String weightText(BigDecimal billableKg) {
+        if (billableKg == null || billableKg.signum() == 0) {
+            return "";
+        }
+        return billableKg.stripTrailingZeros().toPlainString() + " kg, ";
     }
 
     /** Cập nhật bước đang làm: giặt, sấy, gấp. */
