@@ -49,6 +49,8 @@ public class OrderViews {
         private final Machine.Type machineType;
         private final UUID machineId;
         private final String machineCode;
+        /** Tên khách thấy của máy (vd. "Máy giặt số 1"); null = chưa đặt, hiện số hiệu. */
+        private final String machineName;
         private final long priceAmount;
         private final int cycleMinutes;
         private final BigDecimal capacityKg;
@@ -64,12 +66,13 @@ public class OrderViews {
         private final /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
                           Instant unloadDeadlineAt;
 
-        public LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, long priceAmount, int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt, Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, int extraMinutes, String interruptionReason, /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
+        public LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, String machineName, long priceAmount, int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt, Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, int extraMinutes, String interruptionReason, /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
                           Instant unloadDeadlineAt) {
             this.legNo = legNo;
             this.machineType = machineType;
             this.machineId = machineId;
             this.machineCode = machineCode;
+            this.machineName = machineName;
             this.priceAmount = priceAmount;
             this.cycleMinutes = cycleMinutes;
             this.capacityKg = capacityKg;
@@ -341,8 +344,10 @@ public class OrderViews {
             machineIds.add(l.getMachineId());
         }
         Map<UUID, String> codes = new HashMap<>();
+        Map<UUID, String> names = new HashMap<>();
         for (Machine m : machines.findAllById(machineIds)) {
             codes.put(m.getId(), m.getCode());
+            names.put(m.getId(), m.getDisplayName());
         }
         int unloadMinutes = support.policy(o).getUnloadMinutes();
         // Phiếu thu đang chờ trả: lấy phiếu cuối cùng trong danh sách.
@@ -357,7 +362,7 @@ public class OrderViews {
         List<LegView> legViews = new ArrayList<>();
         for (OrderLeg l : ls) {
             legViews.add(new LegView(l.getLegNo(), l.getMachineType(), l.getMachineId(),
-                    codes.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
+                    codes.get(l.getMachineId()), names.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
                     l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
                     l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
                     l.getInterruptionReason(), unloadDeadline(l, unloadMinutes)));

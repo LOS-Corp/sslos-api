@@ -54,6 +54,8 @@ public class AvailabilityService {
     public static final class Option {
         private final UUID machineId;
         private final String code;
+        /** Tên khách thấy (vd. "Máy giặt số 1"); null = chưa đặt, hiện số hiệu. */
+        private final String displayName;
         private final Machine.Type type;
         private final BigDecimal capacityKg;
         private final int cycleMinutes;
@@ -63,9 +65,10 @@ public class AvailabilityService {
         private final Instant availableAt;
         private final boolean availableNow;
 
-        public Option(UUID machineId, String code, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow) {
+        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow) {
             this.machineId = machineId;
             this.code = code;
+            this.displayName = displayName;
             this.type = type;
             this.capacityKg = capacityKg;
             this.cycleMinutes = cycleMinutes;
@@ -390,7 +393,7 @@ public class AvailabilityService {
             String reason = o.getReason() != null && !o.isAvailable() && o.getReason().startsWith("Chỉ đặt") ? o.getReason()
                     : service == Order.Service.WASH_DRY ? "Không còn máy giặt + máy sấy trống trong khoảng giờ này"
                     : "Không còn trống trong khoảng giờ này";
-            out.add(new MachineSlot(new Option(o.getMachineId(), o.getCode(), o.getType(), o.getCapacityKg(), o.getCycleMinutes(),
+            out.add(new MachineSlot(new Option(o.getMachineId(), o.getCode(), o.getDisplayName(), o.getType(), o.getCapacityKg(), o.getCycleMinutes(),
                     o.getPriceVnd(), false, reason, null, false), null));
         }
         return out;
@@ -505,7 +508,7 @@ public class AvailabilityService {
         List<Option> out = new ArrayList<>();
         for (Machine m : sellable) {
             if (!devices.isOnline(m.getId())) {
-                out.add(new Option(m.getId(), m.getCode(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
+                out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
                         m.getPriceVnd(), false, "Máy đang mất kết nối", null, false));
                 continue;
             }
@@ -523,7 +526,7 @@ public class AvailabilityService {
                 startAt = at;
                 startsNow = !at.isAfter(now.plusSeconds(30));
             }
-            out.add(new Option(m.getId(), m.getCode(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
+            out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
                     m.getPriceVnd(), ok, reason, startAt, startsNow));
         }
         return out;
@@ -559,7 +562,7 @@ public class AvailabilityService {
             int busy = snap.advanceBusyMachines(idsOf(sameType), win.getStart(), win.getEnd(), ignoreOrderId);
             if (busy >= cap) reason = "Đã hết chỗ đặt trước khung giờ này (dành cho khách tại cửa hàng)";
         }
-        return new Option(m.getId(), m.getCode(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
+        return new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
                 m.getPriceVnd(), reason == null, reason, reason == null ? win.getStart() : null, false);
     }
 

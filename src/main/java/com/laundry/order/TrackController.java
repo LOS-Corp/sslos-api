@@ -50,6 +50,8 @@ public class TrackController {
         private final int legNo;
         private final Machine.Type machineType;
         private final String machineCode;
+        /** Tên khách thấy của máy; null = chưa đặt, hiện số hiệu. */
+        private final String machineName;
         private final OrderLeg.Status status;
         private final int cycleMinutes;
         private final Instant activationExpiresAt;
@@ -58,10 +60,11 @@ public class TrackController {
         private final Instant finishedAt;
         private final Instant unloadDeadlineAt;
 
-        public TrackLeg(int legNo, Machine.Type machineType, String machineCode, OrderLeg.Status status, int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, Instant unloadDeadlineAt) {
+        public TrackLeg(int legNo, Machine.Type machineType, String machineCode, String machineName, OrderLeg.Status status, int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, Instant unloadDeadlineAt) {
             this.legNo = legNo;
             this.machineType = machineType;
             this.machineCode = machineCode;
+            this.machineName = machineName;
             this.status = status;
             this.cycleMinutes = cycleMinutes;
             this.activationExpiresAt = activationExpiresAt;
@@ -127,13 +130,15 @@ public class TrackController {
             machineIds.add(l.getMachineId());
         }
         Map<UUID, String> codes = new HashMap<>();
+        Map<UUID, String> names = new HashMap<>();
         for (Machine m : machines.findAllById(machineIds)) {
             codes.put(m.getId(), m.getCode());
+            names.put(m.getId(), m.getDisplayName());
         }
         int unloadMinutes = support.policy(o).getUnloadMinutes();
         List<TrackLeg> trackLegs = new ArrayList<>();
         for (OrderLeg l : ls) {
-            trackLegs.add(new TrackLeg(l.getLegNo(), l.getMachineType(), codes.get(l.getMachineId()), l.getStatus(),
+            trackLegs.add(new TrackLeg(l.getLegNo(), l.getMachineType(), codes.get(l.getMachineId()), names.get(l.getMachineId()), l.getStatus(),
                     l.getCycleMinutes() + l.getExtraMinutes(), l.getActivationExpiresAt(), l.getStartedAt(),
                     l.getExpectedEndAt(), l.getFinishedAt(), OrderViews.unloadDeadline(l, unloadMinutes)));
         }
