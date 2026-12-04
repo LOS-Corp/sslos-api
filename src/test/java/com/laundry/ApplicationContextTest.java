@@ -1,6 +1,7 @@
 package com.laundry;
 
 import com.laundry.common.error.BusinessException;
+import com.laundry.order.PromotionService;
 import com.laundry.security.Actor;
 import com.laundry.security.Role;
 import com.laundry.store.StoreDtos;
@@ -37,6 +38,8 @@ class ApplicationContextTest {
     StoreService store;
     @Autowired
     ObjectMapper mapper;
+    @Autowired
+    PromotionService promotions;
 
     @AfterEach
     void clearLogin() {
@@ -77,6 +80,37 @@ class ApplicationContextTest {
         }
     }
 
+    /** Mã khuyến mãi: đọc JSON của trang quản lý (điều kiện lồng trong "terms"), tạo, sửa, tạm dừng; lưu theo giờ cửa hàng. */
+    @Test
+    void promotionsCreateUpdateAndPauseFromJson() {
+        loginAsNewUser();
+        PromotionService.CreateBody create = mapper.readValue("{\"code\":\"khai-truong\",\"reason\":\"mở cửa hàng\","
+                + "\"terms\":{\"name\":\"Khai trương\",\"type\":\"PERCENT\",\"percent\":20,\"maxDiscountVnd\":10000,"
+                + "\"minOrderVnd\":20000,\"startDate\":\"2026-12-01\",\"endDate\":\"2099-12-31\",\"maxUses\":100,"
+                + "\"perCustomerLimit\":1}}", PromotionService.CreateBody.class);
+        PromotionService.PromotionView created = promotions.create(create);
+        assertThat(created.getCode()).isEqualTo("KHAITRUONG");
+        assertThat(created.getStartDate()).hasToString("2026-12-01");
+        assertThat(created.getEndDate()).hasToString("2099-12-31");
+        assertThat(created.getState()).isEqualTo(PromotionService.State.RUNNING);
+
+        PromotionService.UpdateBody update = mapper.readValue("{\"reason\":\"đổi ưu đãi\",\"terms\":{\"name\":\"Khai trương\","
+                + "\"type\":\"AMOUNT\",\"amountVnd\":15000,\"minOrderVnd\":0,\"startDate\":\"2026-12-01\","
+                + "\"endDate\":\"2099-12-31\",\"maxUses\":null,\"perCustomerLimit\":2}}", PromotionService.UpdateBody.class);
+        PromotionService.PromotionView updated = promotions.update(created.getId(), update);
+        assertThat(updated.getAmountVnd()).isEqualTo(15000L);
+        assertThat(updated.getPercent()).isNull();
+        assertThat(updated.getMaxUses()).isNull();
+
+        PromotionService.PromotionView paused = promotions.setActive(created.getId(),
+                mapper.readValue("{\"active\":false,\"reason\":\"tạm ngưng\"}", PromotionService.ActiveBody.class));
+        assertThat(paused.getState()).isEqualTo(PromotionService.State.PAUSED);
+        assertThat(promotions.list()).extracting("code").contains("KHAITRUONG");
+        // Đếm lượt mỗi khách với tài khoản null (khách vãng lai) không lỗi kiểu tham số.
+        assertThat(jdbc.queryForObject("select count(*) from promotion_redemptions where promotion_id = ? and"
+                + " (customer_id = ? or phone = ?)", Long.class, created.getId(), null, "+84900000001")).isZero();
+    }
+
     private StoreDtos.UpdateSettings read(String json) {
         return mapper.readValue(json, StoreDtos.UpdateSettings.class);
     }
@@ -85,7 +119,8 @@ class ApplicationContextTest {
     private void loginAsNewUser() {
         UUID userId = UUID.randomUUID();
         jdbc.update("insert into users (id, email, phone, password_hash, full_name, status) values (?, ?, ?, 'x', 'Kiểm thử', 'ACTIVE')",
-                userId, "context-" + userId + "@test.local", "+84900000001");
+                userId, "context-" + userId + "@test.local",
+                String.format("+849%08d", Math.floorMod(userId.getLeastSignificantBits(), 100_000_000L)));
         Actor.User user = new Actor.User(userId, "context@test.local", Set.of(Role.ADMIN));
         List<SimpleGrantedAuthority> authorities = new ArrayList<>();
         authorities.add(new SimpleGrantedAuthority(Role.ADMIN.authority()));

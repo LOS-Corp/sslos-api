@@ -69,6 +69,7 @@ import java.util.function.Function;
  *   <li>Nhân viên ghi nhận đồ bỏ quên của đơn đã nhận mã: mã chưa dùng bị thu hồi ({@link #revokeForFoundItem}).</li>
  *   <li>Mã in sẵn trên hoá đơn kiosk ({@link #pendingForReceipt}): PENDING tới khi khách check-out thì có hiệu lực;
  *       đơn kết thúc mà không check-out thì mã bị thu hồi ({@link Jobs}).</li>
+ *   <li>Cùng ô nhập nhận cả mã khuyến mãi chủ cửa hàng tạo ({@link PromotionService}); mỗi đơn chỉ một mã.</li>
  * </ul>
  */
 @Service
@@ -93,6 +94,7 @@ public class VoucherService {
     private final NotificationService notifications;
     private final OrderEventLog events;
     private final BookingSupport support;
+    private final PromotionService promotions;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
@@ -405,19 +407,18 @@ public class VoucherService {
      * (số tiền đã đổi); người gọi tạo phiếu mới nếu cần.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Voucher apply(Order o, String rawCode) {
+    public void apply(Order o, String rawCode) {
         String code = normalize(rawCode);
         if (code.isEmpty()) throw invalid("Nhập mã giảm giá");
         requireEditable(o);
-        if (o.getVoucherId() != null) {
-            Optional<Voucher> currentFound = vouchers.findById(o.getVoucherId());
-            Voucher current = currentFound.isPresent() ? currentFound.get() : null;
-            if (current != null && current.getCode().equals(code)) return current;
+        if (o.getVoucherId() != null || o.getPromotionId() != null) {
+            if (code.equals(normalize(codeOf(o)))) return;
             throw invalid("Đơn đã dùng một mã giảm giá; bỏ mã đó trước khi nhập mã khác");
         }
         Optional<Voucher> byCode = vouchers.lockByCode(code);
         if (!byCode.isPresent()) {
-            throw invalid("Mã giảm giá không đúng");
+            applyPromotion(o, code);
+            return;
         }
         Voucher v = byCode.get();
         StoreSettings s = store.settings();
@@ -457,12 +458,41 @@ public class VoucherService {
         vouchers.saveAndFlush(v);
         events.record(o.getId(), "VOUCHER_APPLIED", o.getStatus(), o.getStatus(),
                 Map.of("voucher", display(code), "discount", discount));
-        return v;
+    }
+
+    /** Mã không phải mã thưởng check-out: thử mã khuyến mãi của chủ cửa hàng. */
+    private void applyPromotion(Order o, String code) {
+        Promotion p = promotions.lockByCode(code);
+        if (p == null) throw invalid("Mã giảm giá không đúng");
+        long discount = Math.min(promotions.discountFor(o, p), o.getTotalAmount() - MIN_PAYABLE_VND);
+        if (discount <= 0) throw invalid("Đơn quá nhỏ để dùng mã giảm giá");
+        payments.cancelPending(o.getId());
+        promotions.redeem(o, p, discount);
+        o.setDiscountAmount(discount);
+        o.setPromotionId(p.getId());
+        setTotal(o, o.getTotalAmount() - discount);
+        orders.saveAndFlush(o);
+        events.record(o.getId(), "PROMOTION_APPLIED", o.getStatus(), o.getStatus(),
+                Map.of("promotion", code, "discount", discount));
     }
 
     /** Bỏ mã khỏi đơn đang giữ chỗ, chưa trả: trả mã về cho người khác / lần khác dùng. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void remove(Order o) {
+        if (o.getPromotionId() != null) {
+            requireEditable(o);
+            payments.cancelPending(o.getId());
+            long discount = o.getDiscountAmount();
+            String code = promotions.codeOf(o.getPromotionId());
+            promotions.release(o);
+            o.setPromotionId(null);
+            o.setDiscountAmount(0);
+            setTotal(o, o.getTotalAmount() + discount);
+            orders.saveAndFlush(o);
+            events.record(o.getId(), "PROMOTION_REMOVED", o.getStatus(), o.getStatus(),
+                    Map.of("promotion", code == null ? "?" : code, "discount", discount));
+            return;
+        }
         if (o.getVoucherId() == null) return;
         requireEditable(o);
         payments.cancelPending(o.getId());
@@ -484,13 +514,21 @@ public class VoucherService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void releaseOnClose(Order o) {
-        if (o.getVoucherId() == null || o.getCancellationKind() == null
+        if ((o.getVoucherId() == null && o.getPromotionId() == null) || o.getCancellationKind() == null
                 || !RETURNS_VOUCHER.contains(o.getCancellationKind())) return;
         for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
             if (l.getStartedAt() != null) {
                 // Máy đã chạy: mã mất
                 return;
             }
+        }
+        if (o.getPromotionId() != null) {
+            // Mã khuyến mãi: trả lại lượt dùng
+            if (promotions.release(o)) {
+                events.record(o.getId(), "PROMOTION_RETURNED", o.getStatus(), o.getStatus(),
+                        Map.of("promotion", String.valueOf(promotions.codeOf(o.getPromotionId()))));
+            }
+            return;
         }
         Optional<Voucher> locked = vouchers.lock(o.getVoucherId());
         if (!locked.isPresent()) {
@@ -599,9 +637,11 @@ public class VoucherService {
         return view(v, orderCodes(List.of(v)), clock.instant());
     }
 
-    /** Mã hiển thị của đơn (null nếu đơn không dùng mã). */
+    /** Mã hiển thị của đơn: mã thưởng check-out hoặc mã khuyến mãi (null nếu đơn không dùng mã). */
     @Transactional(readOnly = true)
-    public String codeOf(UUID voucherId) {
+    public String codeOf(Order o) {
+        if (o.getPromotionId() != null) return promotions.codeOf(o.getPromotionId());
+        UUID voucherId = o.getVoucherId();
         if (voucherId == null) {
             return null;
         }

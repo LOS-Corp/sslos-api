@@ -1,5 +1,6 @@
 package com.laundry.order;
 
+import com.laundry.audit.AuditService;
 import com.laundry.common.error.BusinessException;
 import com.laundry.notification.NotificationService;
 import com.laundry.payment.PaymentService;
@@ -44,6 +45,9 @@ class VoucherServiceTest {
     final PaymentService payments = mock(PaymentService.class);
     final NotificationService notifications = mock(NotificationService.class);
     final BookingSupport support = mock(BookingSupport.class);
+    final PromotionRepository promotionRepo = mock(PromotionRepository.class);
+    final PromotionRedemptionRepository redemptions = mock(PromotionRedemptionRepository.class);
+    final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     final StoreSettings settings = new StoreSettings();
     VoucherService service;
 
@@ -68,9 +72,11 @@ class VoucherServiceTest {
             }
         });
         when(support.policy(any())).thenReturn(BusinessRulesTest.P);   // tiền giữ chỗ 20%, làm tròn 1.000
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        PromotionService promotions = new PromotionService(promotionRepo, redemptions, mock(UserRepository.class), store,
+                mock(AuditService.class), jdbc, clock);
         service = new VoucherService(vouchers, orders, legs, foundItems, mock(UserRepository.class), store, payments,
-                notifications, mock(OrderEventLog.class), support, mock(JdbcTemplate.class),
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                notifications, mock(OrderEventLog.class), support, promotions, jdbc, clock);
     }
 
     static Order order(Order.Channel channel, long total) {
@@ -401,5 +407,137 @@ class VoucherServiceTest {
         assertThat(v.getStatus()).isEqualTo(Voucher.Status.REVOKED);
         assertThat(v.getRevokeReason()).contains("WM001").doesNotContain("xác nhận lồng sạch");
         assertThat(service.pendingForReceipt(o)).isNull();   // in lại: không còn mã
+    }
+
+    // ---------------------------------------------------------------- mã khuyến mãi (chủ cửa hàng tạo)
+
+    Promotion promotion(String code) {
+        Promotion p = new Promotion();
+        p.setCode(code);
+        p.setName("Khai trương");
+        p.setDiscountType(Promotion.DiscountType.PERCENT);
+        p.setPercent(20);
+        p.setStartsAt(NOW.minus(Duration.ofDays(1)));
+        p.setEndsAt(NOW.plus(Duration.ofDays(6)));
+        p.setMaxUses(100);
+        p.setPerCustomerLimit(1);
+        when(promotionRepo.lockByCode(code)).thenReturn(Optional.of(p));
+        when(promotionRepo.findById(p.getId())).thenReturn(Optional.of(p));
+        return p;
+    }
+
+    static Order walkIn(long total) {
+        Order o = order(Order.Channel.KIOSK, total);
+        o.setGuestPhone("+84901234567");
+        return o;
+    }
+
+    @Test
+    void promotionCodeGivesAPercentOffAndTakesOneUse() {
+        Promotion p = promotion("KHAITRUONG");
+        Order o = walkIn(30_000);
+        service.apply(o, "khai truong");
+        assertThat(o.getDiscountAmount()).isEqualTo(6000);   // 20% của 30.000
+        assertThat(o.getTotalAmount()).isEqualTo(24_000);
+        assertThat(o.getPromotionId()).isEqualTo(p.getId());
+        assertThat(o.getVoucherId()).isNull();
+        assertThat(service.codeOf(o)).isEqualTo("KHAITRUONG");
+        verify(redemptions).saveAndFlush(any(PromotionRedemption.class));
+        verify(payments).cancelPending(o.getId());
+    }
+
+    @Test
+    void percentRoundsDownToHundredsAndRespectsTheCap() {
+        Promotion p = promotion("GIAM15");
+        p.setPercent(15);
+        assertThat(PromotionService.rawDiscount(p, 25_500)).isEqualTo(3800);   // 3.825 → 3.800
+        p.setMaxDiscountVnd(3000L);
+        assertThat(PromotionService.rawDiscount(p, 25_500)).isEqualTo(3000);
+        p.setDiscountType(Promotion.DiscountType.AMOUNT);
+        p.setPercent(null);
+        p.setMaxDiscountVnd(null);
+        p.setAmountVnd(10_000L);
+        assertThat(PromotionService.rawDiscount(p, 25_500)).isEqualTo(10_000);
+    }
+
+    @Test
+    void amountPromotionNeverGoesBelowTheSmallestPayableAmount() {
+        Promotion p = promotion("TANG20K");
+        p.setDiscountType(Promotion.DiscountType.AMOUNT);
+        p.setPercent(null);
+        p.setAmountVnd(20_000L);
+        Order o = walkIn(15_000);
+        service.apply(o, "TANG20K");
+        assertThat(o.getTotalAmount()).isEqualTo(VoucherService.MIN_PAYABLE_VND);
+        assertThat(o.getDiscountAmount()).isEqualTo(15_000 - VoucherService.MIN_PAYABLE_VND);
+    }
+
+    @Test
+    void refusesPausedNotStartedEndedExhaustedUsedBySameCustomerAndSmallOrders() {
+        final Promotion p = promotion("KHAITRUONG");
+        p.setActive(false);
+        assertRefused("KHAITRUONG", "tạm dừng");
+        p.setActive(true);
+        p.setStartsAt(NOW.plus(Duration.ofDays(1)));
+        assertRefused("KHAITRUONG", "có hiệu lực từ");
+        p.setStartsAt(NOW.minus(Duration.ofDays(9)));
+        p.setEndsAt(NOW);
+        assertRefused("KHAITRUONG", "hết hạn");
+        p.setEndsAt(NOW.plus(Duration.ofDays(1)));
+        when(redemptions.countByPromotionId(p.getId())).thenReturn(100L);
+        assertRefused("KHAITRUONG", "hết lượt");
+        when(redemptions.countByPromotionId(p.getId())).thenReturn(3L);
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any())).thenReturn(1L);
+        assertRefused("KHAITRUONG", "đã dùng mã");
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any())).thenReturn(0L);
+        p.setMinOrderVnd(50_000);
+        assertRefused("KHAITRUONG", "đơn từ 50.000");
+        assertRefused("KHONGCO", "không đúng");
+    }
+
+    private void assertRefused(final String code, String message) {
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(walkIn(30_000), code);
+            }
+        }).isInstanceOf(BusinessException.class).hasMessageContaining(message);
+    }
+
+    @Test
+    void removingOrAFreeCancellationGivesThePromotionUseBack() {
+        promotion("KHAITRUONG");
+        PromotionRedemption r = new PromotionRedemption();
+        Order o = walkIn(30_000);
+        service.apply(o, "KHAITRUONG");
+        when(redemptions.findByOrderId(o.getId())).thenReturn(Optional.of(r));
+        service.remove(o);
+        assertThat(o.getTotalAmount()).isEqualTo(30_000);
+        assertThat(o.getDiscountAmount()).isZero();
+        assertThat(o.getPromotionId()).isNull();
+        verify(redemptions).delete(r);
+
+        Order cancelled = walkIn(30_000);
+        service.apply(cancelled, "KHAITRUONG");
+        cancelled.setCancellationKind(Order.CancellationKind.FREE);
+        when(redemptions.findByOrderId(cancelled.getId())).thenReturn(Optional.of(r));
+        service.releaseOnClose(cancelled);
+        verify(redemptions, org.mockito.Mockito.times(2)).delete(r);
+    }
+
+    @Test
+    void anOrderKeepsOneCodeOnly() {
+        promotion("KHAITRUONG");
+        voucher("SACH7K3Q9X");
+        final Order o = walkIn(30_000);
+        service.apply(o, "KHAITRUONG");
+        assertThatThrownBy(new ThrowingCallable() {
+            @Override
+            public void call() throws Throwable {
+                service.apply(o, "SACH7K3Q9X");
+            }
+        }).hasMessageContaining("đã dùng một mã");
+        service.apply(o, "KHAITRUONG");   // nhập lại đúng mã đang dùng: không đổi gì
+        assertThat(o.getDiscountAmount()).isEqualTo(6000);
     }
 }

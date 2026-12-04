@@ -382,7 +382,7 @@ public class OrderViews {
         } else {
             found = foundItems.ofOrder(o.getId());
         }
-        String voucherCode = vouchers.codeOf(o.getVoucherId());
+        String voucherCode = vouchers.codeOf(o);
         return new OrderView(o.getId(), o.getCode(), qrToken, o.getChannel(),
                 o.getService(), o.getStatus(), o.getScheduledStartAt(), o.getHoldExpiresAt(), o.getCheckinOpensAt(),
                 o.getCheckinDeadlineAt(), o.getTotalAmount(), o.getDepositAmount(), o.getPaidAmount(),
