@@ -4,6 +4,7 @@ import com.laundry.common.Money;
 import com.laundry.order.Order;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
@@ -44,6 +45,15 @@ public class NotificationService {
     private final ObjectMapper mapper;
     private final Clock clock;
     private final EmailSender email;
+
+    /** Địa chỉ web khách cho nút trong email; trống thì email không có nút. */
+    private String customerWebUrl = "";
+
+    @Value("${app.customer-web-url:}")
+    void setCustomerWebUrl(String url) {
+        String u = url == null ? "" : url.trim();
+        customerWebUrl = u.endsWith("/") ? u.substring(0, u.length() - 1) : u;
+    }
 
     /** Xếp một thông báo (trong app + email) cho khách có tài khoản; trùng dedupeKey thì bỏ qua; không có tài khoản thì thôi. */
     @Transactional
@@ -145,6 +155,20 @@ public class NotificationService {
         return due.size();
     }
 
+    /** Nút trong email: nhãn và đường dẫn trên web khách theo loại thông báo. */
+    private static String[] action(Notification.Type type) {
+        switch (type) {
+            case WITHDRAWAL_UPDATED:
+                return new String[]{"Mở ví", "/wallet"};
+            case VOUCHER_ISSUED:
+                return new String[]{"Xem mã giảm giá", "/vouchers"};
+            case ISSUE_UPDATED:
+                return new String[]{"Xem báo lỗi", "/issues"};
+            default:
+                return new String[]{"Xem đơn", "/orders"};
+        }
+    }
+
     private void sendEmail(Notification n, Instant now) {
         List<String[]> found = jdbc.query("select email, full_name from users where id = ? and status = 'ACTIVE'",
                 new RowMapper<String[]>() {
@@ -163,9 +187,9 @@ public class NotificationService {
         JsonNode payload = mapper.readTree(n.getPayload());
         String title = payload.path("title").asString("");
         String body = payload.path("body").asString("");
-        boolean sent = email.send(to, "LaundryOS - " + title, "Chào " + name + ",\n\n" + body
-                + "\n\nXem chi tiết trong mục Thông báo của tài khoản LaundryOS.\n"
-                + "Email này được gửi tự động, vui lòng không trả lời.");
+        String[] action = action(n.getType());
+        boolean sent = email.send(to, EmailTemplates.notification(name, title, body, action[0],
+                customerWebUrl.isEmpty() ? null : customerWebUrl + action[1]));
         if (sent) {
             n.setStatus(Notification.Status.SENT);
             n.setSentAt(now);

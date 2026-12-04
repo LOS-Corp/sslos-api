@@ -1,15 +1,20 @@
 package com.laundry.notification;
 
+import jakarta.mail.MessagingException;
+import jakarta.mail.internet.MimeMessage;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 
-/** Gửi email; EMAIL_ENABLED=false thì chỉ ghi log (môi trường dev). */
+/**
+ * Gửi email qua SMTP: mỗi thư có bản HTML và bản chữ thường ({@link EmailContent}, mẫu ở {@link EmailTemplates}).
+ * EMAIL_ENABLED=false thì chỉ ghi log bản chữ thường (môi trường dev).
+ */
 @Component
 @RequiredArgsConstructor
 @Slf4j
@@ -23,9 +28,9 @@ public class EmailSender {
     private String from;
 
     /** true khi đã gửi (hoặc đã ghi log ở chế độ dev). */
-    public boolean send(String to, String subject, String body) {
+    public boolean send(String to, EmailContent email) {
         if (!enabled) {
-            log.info("[EMAIL disabled] to={} subject={}\n{}", to, subject, body);
+            log.info("[EMAIL disabled] to={} subject={}\n{}", to, email.getSubject(), email.getText());
             return true;
         }
         JavaMailSender sender = mailSender.getIfAvailable();
@@ -34,21 +39,22 @@ public class EmailSender {
             return false;
         }
         try {
-            SimpleMailMessage message = new SimpleMailMessage();
-            message.setFrom(from);
-            message.setTo(to);
-            message.setSubject(subject);
-            message.setText(body);
+            MimeMessage message = sender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, MimeMessageHelper.MULTIPART_MODE_MIXED_RELATED, "UTF-8");
+            helper.setFrom(from, EmailTemplates.BRAND);
+            helper.setTo(to);
+            helper.setSubject(email.getSubject());
+            helper.setText(email.getText(), email.getHtml());
             sender.send(message);
             return true;
-        } catch (RuntimeException e) {
+        } catch (MessagingException | java.io.UnsupportedEncodingException | RuntimeException e) {
             log.warn("Cannot send email to {}: {}", to, e.getMessage());
             return false;
         }
     }
 
     @Async
-    public void sendAsync(String to, String subject, String body) {
-        send(to, subject, body);
+    public void sendAsync(String to, EmailContent email) {
+        send(to, email);
     }
 }

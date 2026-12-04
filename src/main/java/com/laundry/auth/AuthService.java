@@ -4,6 +4,7 @@ import com.laundry.common.Tokens;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.notification.EmailSender;
+import com.laundry.notification.EmailTemplates;
 import com.laundry.security.JwtService;
 import com.laundry.security.Role;
 import com.laundry.user.User;
@@ -22,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.EnumSet;
 import java.util.Optional;
 import java.util.UUID;
@@ -156,10 +158,8 @@ public class AuthService {
         t.setTokenHash(Tokens.sha256Hex(raw));
         t.setExpiresAt(now.plusSeconds(resetSeconds));
         resetTokens.save(t);
-        email.sendAsync(user.getEmail(), "LaundryOS - Đặt lại mật khẩu",
-                "Chào " + user.getFullName() + ",\n\nMở liên kết sau để đặt lại mật khẩu (hết hạn sau "
-                        + resetSeconds / 60 + " phút):\n" + resetUrl + "?token=" + raw
-                        + "\n\nNếu bạn không yêu cầu, hãy bỏ qua email này.");
+        email.sendAsync(user.getEmail(), EmailTemplates.passwordReset(user.getFullName(), resetUrl + "?token=" + raw,
+                t.getExpiresAt(), ZoneId.of("Asia/Ho_Chi_Minh")));
     }
 
     @Transactional

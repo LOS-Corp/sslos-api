@@ -1,6 +1,7 @@
 package com.laundry.notification;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -59,11 +60,14 @@ class NotificationServiceTest {
         when(repository.due(NOW)).thenReturn(Collections.singletonList(n));
         when(jdbc.query(anyString(), any(RowMapper.class), eq(n.getUserId())))
                 .thenReturn(Collections.singletonList(new String[]{"a@example.com", "An"}));
-        when(email.send(eq("a@example.com"), eq("LaundryOS - Máy đã xong"), anyString())).thenReturn(true);
+        when(email.send(eq("a@example.com"), any(EmailContent.class))).thenReturn(true);
 
         service.deliverDue();
 
-        verify(email).send(eq("a@example.com"), eq("LaundryOS - Máy đã xong"), anyString());
+        ArgumentCaptor<EmailContent> sentEmail = ArgumentCaptor.forClass(EmailContent.class);
+        verify(email).send(eq("a@example.com"), sentEmail.capture());
+        assertThat(sentEmail.getValue().getSubject()).isEqualTo("LaundryOS - Máy đã xong");
+        assertThat(sentEmail.getValue().getHtml()).contains("Chào An,").contains("Mời bạn lấy đồ");
         assertThat(n.getStatus()).isEqualTo(Notification.Status.SENT);
         assertThat(n.getSentAt()).isEqualTo(NOW);
     }
@@ -75,7 +79,7 @@ class NotificationServiceTest {
         when(repository.due(any(Instant.class))).thenReturn(Collections.singletonList(n));
         when(jdbc.query(anyString(), any(RowMapper.class), eq(n.getUserId())))
                 .thenReturn(Collections.singletonList(new String[]{"a@example.com", "An"}));
-        when(email.send(anyString(), anyString(), anyString())).thenReturn(false);
+        when(email.send(anyString(), any(EmailContent.class))).thenReturn(false);
 
         service.deliverDue();
         assertThat(n.getStatus()).isEqualTo(Notification.Status.PENDING);
@@ -85,7 +89,7 @@ class NotificationServiceTest {
         service.deliverDue();
         assertThat(n.getAttempts()).isEqualTo(NotificationService.MAX_EMAIL_ATTEMPTS);
         assertThat(n.getStatus()).isEqualTo(Notification.Status.FAILED);
-        verify(email, times(3)).send(anyString(), anyString(), anyString());
+        verify(email, times(3)).send(anyString(), any(EmailContent.class));
     }
 
     @Test
@@ -97,7 +101,7 @@ class NotificationServiceTest {
 
         service.deliverDue();
 
-        verify(email, never()).send(anyString(), anyString(), anyString());
+        verify(email, never()).send(anyString(), any(EmailContent.class));
         assertThat(n.getStatus()).isEqualTo(Notification.Status.CANCELLED);
     }
 
