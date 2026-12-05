@@ -9,6 +9,7 @@
 #
 # Người dùng vào web qua Cloudflare Tunnel (HTTPS), máy chủ không mở cổng 80/443.
 # Mỗi web là nginx phục vụ bản build và chuyển /api, /ws tới backend, nên trình duyệt chỉ gọi cùng origin.
+# App mobile gọi thẳng backend qua một hostname API riêng của tunnel (vd api.laundryos.store -> http://backend:8080).
 # Bo mạch không đi qua tunnel: MQTT TLS (8883) và đăng ký bo (HTTP 8080) nối thẳng vào máy chủ.
 
 name: sslos
@@ -112,7 +113,8 @@ services:
       MQTT_PORT: 1883
       # Địa chỉ công khai qua tunnel: liên kết trong email, trang sau thanh toán, CORS và origin của WebSocket /ws
       CUSTOMER_WEB_URL: ${PUBLIC_CUSTOMER_URL}
-      CORS_ALLOWED_ORIGINS: ${PUBLIC_CUSTOMER_URL},${PUBLIC_MANAGEMENT_URL},${PUBLIC_KIOSK_URL}
+      # CORS_EXTRA_ORIGINS: origin thêm, vd http://localhost:[*] cho Flutter web khi phát triển (app Android không cần)
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_CUSTOMER_URL},${PUBLIC_MANAGEMENT_URL},${PUBLIC_KIOSK_URL},${CORS_EXTRA_ORIGINS:-}
       # Sau Cloudflare và nginx: lấy IP thật của người dùng từ X-Forwarded-For (nhật ký đăng nhập, audit)
       SERVER_FORWARD_HEADERS_STRATEGY: native
       TZ: Asia/Ho_Chi_Minh
@@ -157,6 +159,7 @@ services:
   #   PUBLIC_CUSTOMER_URL   -> http://customer-web:80
   #   PUBLIC_MANAGEMENT_URL -> http://management-web:80
   #   PUBLIC_KIOSK_URL      -> http://kiosk:80
+  #   api.<tên miền>        -> http://backend:8080   (app mobile, vd https://api.laundryos.store)
   cloudflared:
     image: cloudflare/cloudflared:2025.11.1
     restart: unless-stopped

@@ -13,7 +13,8 @@
 | `cloudflared` | Nối máy chủ với Cloudflare | Kết nối ra ngoài, không cần mở cổng vào |
 
 Mỗi web là một nginx: phục vụ bản build và chuyển `/api`, `/ws` tới `backend:8080` trong mạng Docker.
-Trình duyệt chỉ gọi cùng origin nên không cần tên miền riêng cho API.
+Trình duyệt chỉ gọi cùng origin nên ba web không cần tên miền API. App mobile (`sslos-mobile`) thì gọi thẳng backend
+qua một hostname API riêng, vd `api.laundryos.store`.
 
 Bo mạch (máy giặt, tủ locker) **không** đi qua tunnel. Tunnel chỉ chở HTTP(S), còn bo mạch cần:
 - MQTT TLS cổng **8883** tới EMQX,
@@ -51,8 +52,20 @@ Checkout đúng nhánh cần triển khai cho từng repo trước khi build. Hi
 | `app.example.com` | `http://customer-web:80` |
 | `admin.example.com` | `http://management-web:80` |
 | `kiosk.example.com` | `http://kiosk:80` |
+| `api.laundryos.store` | `http://backend:8080` (cho app mobile) |
 
-Tên `customer-web`, `management-web`, `kiosk` là tên service trong mạng Docker, `cloudflared` gọi được trực tiếp.
+Tên `customer-web`, `management-web`, `kiosk`, `backend` là tên service trong mạng Docker, `cloudflared` gọi được trực tiếp.
+Các hostname phải thuộc **cùng một tunnel** với token đặt trong `deploy/tunnel.env`.
+
+App mobile build với địa chỉ này:
+
+```bash
+flutter run --dart-define=API_BASE_URL=https://api.laundryos.store
+flutter build apk --release --dart-define=API_BASE_URL=https://api.laundryos.store
+```
+
+Lỗi Cloudflare **1033** khi mở một hostname nghĩa là tunnel chưa có connector nào đang chạy
+(container `cloudflared` chưa lên, hoặc token thuộc tunnel khác).
 Cloudflare tự tạo bản ghi DNS và chứng chỉ HTTPS. WebSocket (`/ws`) đi qua tunnel mà không cần cấu hình thêm.
 
 ## 3. Cấu hình
