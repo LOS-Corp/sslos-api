@@ -1,0 +1,92 @@
+package com.laundry.wallet;
+
+import com.laundry.attachment.AttachmentService;
+import com.laundry.audit.AuditService;
+import com.laundry.common.error.BusinessException;
+import com.laundry.common.error.ErrorCode;
+import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Rút ví (§15.2, NFR-17): yêu cầu rút giữ tiền ngay, số dư không bao giờ âm; hủy yêu cầu trả lại đúng số đã giữ.
+ * Dùng WalletService thật trên kho dữ liệu giả để kiểm tra cả phép tính số dư lẫn dòng sổ cái.
+ */
+class WithdrawalBalanceTest {
+
+    final UUID userId = UUID.randomUUID();
+    final Wallet wallet = new Wallet();
+    final WalletRepository walletRepo = mock(WalletRepository.class);
+    final WalletTransactionRepository ledger = mock(WalletTransactionRepository.class);
+    final WalletWithdrawalRepository withdrawals = mock(WalletWithdrawalRepository.class);
+    final WithdrawalService service = new WithdrawalService(withdrawals, new WalletService(walletRepo, ledger),
+            mock(AttachmentService.class), mock(AuditService.class),
+            Clock.fixed(Instant.parse("2026-12-05T03:00:00Z"), ZoneOffset.UTC));
+
+    WithdrawalBalanceTest() {
+        wallet.setUserId(userId);
+        wallet.setBalance(20_000);
+        when(walletRepo.lock(userId)).thenReturn(Optional.of(wallet));
+        when(ledger.findByIdempotencyKey(anyString())).thenReturn(Optional.empty());
+        when(ledger.save(any(WalletTransaction.class))).thenAnswer(i -> i.getArgument(0));
+    }
+
+    private WithdrawalService.Request req(long amount) {
+        return new WithdrawalService.Request(amount, "970436", "Vietcombank", "0123 456 789", "nguyen van a");
+    }
+
+    /** Rút nhiều hơn số dư: báo thiếu số dư, số dư và tiền giữ không đổi. */
+    @Test
+    void withdrawingMoreThanTheBalanceIsRejectedAndNothingIsHeld() {
+        assertThatThrownBy(() -> service.request(userId, req(30_000)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.INSUFFICIENT_BALANCE);
+        assertThat(wallet.getBalance()).isEqualTo(20_000);
+        assertThat(wallet.getHeldBalance()).isZero();
+        verify(ledger, never()).save(any());
+    }
+
+    /** Rút đúng bằng số dư: số dư về 0 (không âm), toàn bộ chuyển sang tiền giữ. */
+    @Test
+    void withdrawingTheWholeBalanceHoldsItAndLeavesZero() {
+        WalletWithdrawal w = service.request(userId, req(20_000));
+        assertThat(wallet.getBalance()).isZero();
+        assertThat(wallet.getHeldBalance()).isEqualTo(20_000);
+        assertThat(w.getStatus()).isEqualTo(WalletWithdrawal.Status.PENDING);
+        assertThat(w.getBankAccountNumber()).isEqualTo("0123456789");
+        assertThat(w.getBankAccountName()).isEqualTo("NGUYEN VAN A");
+    }
+
+    /** Dưới mức tối thiểu 10.000 đ bị từ chối trước khi đụng tới ví. */
+    @Test
+    void amountBelowTheMinimumIsRejectedBeforeTouchingTheWallet() {
+        assertThatThrownBy(() -> service.request(userId, req(9_999)))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        verify(walletRepo, never()).lock(any());
+    }
+
+    /** Khách hủy yêu cầu đang chờ: tiền giữ trả lại số dư. */
+    @Test
+    void cancellingAPendingWithdrawalReleasesTheHeldMoney() {
+        WalletWithdrawal w = service.request(userId, req(15_000));
+        when(withdrawals.lock(w.getId())).thenReturn(Optional.of(w));
+        service.cancel(userId, w.getId());
+        assertThat(w.getStatus()).isEqualTo(WalletWithdrawal.Status.CANCELLED);
+        assertThat(wallet.getBalance()).isEqualTo(20_000);
+        assertThat(wallet.getHeldBalance()).isZero();
+    }
+}
