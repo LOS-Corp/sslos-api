@@ -341,7 +341,10 @@ public class ReportController {
                         LocalTime open = rs.getObject(2, LocalTime.class);
                         LocalTime close = rs.getObject(3, LocalTime.class);
                         Integer dayOfWeek = rs.getInt(1);
-                        long minutes = Duration.between(open, close).toMinutes();
+                        // Khung đóng 23:59 là mở tới nửa đêm (StoreCalendar): 00:00–23:59 = 1440 phút.
+                        long minutes = close.isBefore(LocalTime.of(23, 59))
+                                ? Duration.between(open, close).toMinutes()
+                                : Duration.between(open, LocalTime.MAX).toMinutes() + 1;
                         // Cộng dồn số phút của các khung OPEN trong cùng một thứ.
                         Long current = perDay.get(dayOfWeek);
                         if (current == null) {

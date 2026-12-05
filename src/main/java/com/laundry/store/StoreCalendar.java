@@ -16,7 +16,9 @@ import lombok.ToString;
 
 /**
  * Bản chụp lịch của cửa hàng (giờ mở cửa, giờ có nhân viên, ngày nghỉ) để tính nhanh, không chạm DB.
- * Khung giờ không qua đêm (CHECK closes_at > opens_at).
+ * Mỗi khung nằm trong một ngày (CHECK closes_at > opens_at). Khung đóng lúc 23:59 nghĩa là mở tới nửa đêm,
+ * và nếu ngày hôm sau có khung mở lúc 00:00 thì hai khung nối liền: bảy ngày 00:00–23:59 là mở liên tục 24/7,
+ * ca giặt được phép chạy qua nửa đêm.
  */
 public final class StoreCalendar {
 
@@ -46,6 +48,11 @@ public final class StoreCalendar {
         }
     }
 
+    /** Khung đóng từ giờ này trở đi được hiểu là đóng lúc nửa đêm (24:00). */
+    static final LocalTime MIDNIGHT_CLOSE = LocalTime.of(23, 59);
+    /** Số ngày tối đa nối khung liền nhau qua nửa đêm (đủ một tuần 24/7). */
+    private static final int MAX_CHAINED_DAYS = 7;
+
     private final ZoneId zone;
     private final Map<DayOfWeek, List<Window>> open;
     private final Map<DayOfWeek, List<Window>> staffed;
@@ -72,7 +79,7 @@ public final class StoreCalendar {
     }
 
     /**
-     * Khoảng [start, end) nằm trọn trong một khung mở cửa của cùng một ngày và không chạm ngày nghỉ.
+     * Khoảng [start, end) nằm trọn trong khung mở cửa chứa start (kể cả phần nối qua nửa đêm) và không chạm ngày nghỉ.
      * Dùng với end = lúc xong phần lấy đồ (§6.3).
      */
     public boolean fitsOpen(Instant start, Instant end) {
@@ -112,13 +119,15 @@ public final class StoreCalendar {
         return false;
     }
 
-    /** Các khung mở cửa của một ngày (theo giờ cửa hàng), đã trừ ngày nghỉ ở mức "cả khung". */
+    /**
+     * Các khung mở cửa của riêng một ngày (theo giờ cửa hàng), không nối sang ngày sau.
+     * Khung đóng 23:59 kết thúc lúc nửa đêm. Ngày nghỉ không trừ ở đây.
+     */
     public List<Instant[]> openWindows(LocalDate day) {
         List<Instant[]> out = new ArrayList<>();
         for (Window w : open.getOrDefault(day.getDayOfWeek(), List.of())) {
             Instant from = day.atTime(w.getOpens()).atZone(zone).toInstant();
-            Instant to = day.atTime(w.getCloses()).atZone(zone).toInstant();
-            out.add(new Instant[]{from, to});
+            out.add(new Instant[]{from, closeOf(day, w)});
         }
         return out;
     }
@@ -132,19 +141,57 @@ public final class StoreCalendar {
         return false;
     }
 
-    /** Khung giờ mở cửa chứa t: [mở, đóng]; null nếu t nằm ngoài giờ mở cửa. */
+    /**
+     * Khung giờ mở cửa chứa t: [mở, đóng]; null nếu t nằm ngoài giờ mở cửa.
+     * Khung mở tới nửa đêm được nối với khung 00:00 của ngày hôm sau (tối đa {@link #MAX_CHAINED_DAYS} ngày).
+     */
     private Instant[] windowContaining(Instant t) {
         ZonedDateTime local = t.atZone(zone);
         LocalTime time = local.toLocalTime();
+        LocalDate d = local.toLocalDate();
         for (Window w : open.getOrDefault(local.getDayOfWeek(), List.of())) {
-            if (!time.isBefore(w.getOpens()) && time.isBefore(w.getCloses())) {
-                LocalDate d = local.toLocalDate();
+            if (!time.isBefore(w.getOpens()) && (untilMidnight(w) || time.isBefore(w.getCloses()))) {
                 Instant opens = d.atTime(w.getOpens()).atZone(zone).toInstant();
-                Instant closes = d.atTime(w.getCloses()).atZone(zone).toInstant();
-                return new Instant[]{opens, closes};
+                return new Instant[]{opens, chainedClose(d, w)};
             }
         }
         return null;
+    }
+
+    /** Giờ đóng của khung, nối tiếp qua các ngày có khung mở lúc 00:00. */
+    private Instant chainedClose(LocalDate day, Window w) {
+        LocalDate d = day;
+        Window current = w;
+        for (int i = 0; i < MAX_CHAINED_DAYS && untilMidnight(current); i++) {
+            Window next = opensAtMidnight(d.plusDays(1));
+            if (next == null) {
+                break;
+            }
+            d = d.plusDays(1);
+            current = next;
+        }
+        return closeOf(d, current);
+    }
+
+    private Window opensAtMidnight(LocalDate day) {
+        for (Window w : open.getOrDefault(day.getDayOfWeek(), List.of())) {
+            if (w.getOpens().equals(LocalTime.MIDNIGHT)) {
+                return w;
+            }
+        }
+        return null;
+    }
+
+    /** Giờ đóng thật của khung trong ngày {@code day}: 23:59 trở đi là nửa đêm (đầu ngày hôm sau). */
+    private Instant closeOf(LocalDate day, Window w) {
+        if (untilMidnight(w)) {
+            return day.plusDays(1).atStartOfDay(zone).toInstant();
+        }
+        return day.atTime(w.getCloses()).atZone(zone).toInstant();
+    }
+
+    static boolean untilMidnight(Window w) {
+        return !w.getCloses().isBefore(MIDNIGHT_CLOSE);
     }
 
     private static Map<DayOfWeek, List<Window>> group(List<StoreHour> hours, StoreHour.Kind kind) {
