@@ -144,7 +144,7 @@ public final class SePayControllers {
     }
 
     /**
-     * Hỏi SePay trạng thái các phiếu SePay đang chờ (mỗi 15 giây): bù IPN bị lỡ và cho chạy thử trên localhost, nơi SePay
+     * Hỏi SePay trạng thái các phiếu SePay đang chờ (mỗi 5 giây): bù IPN bị lỡ và cho chạy thử trên localhost, nơi SePay
      * không gọi IPN tới được. Cùng mã đơn chỉ ghi một lần (provider_reference = order_invoice_number).
      */
     @Component
@@ -160,7 +160,7 @@ public final class SePayControllers {
         private final SePayGateway sepay;
         private final JdbcTemplate jdbc;
 
-        @Scheduled(fixedDelay = 15_000, initialDelay = 30_000)
+        @Scheduled(fixedDelay = 5_000, initialDelay = 30_000)
         public void sync() {
             if (gateways.simulated() || !sepay.configured()) return;
             List<Map<String, Object>> pending = jdbc.queryForList("select payos_order_code, gateway_amount, created_at from payment_intents\n"
