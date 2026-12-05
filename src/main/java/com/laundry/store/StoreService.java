@@ -460,7 +460,7 @@ public class StoreService {
     private static void validateSlots(List<HourSlot> slots) {
         for (HourSlot slot : slots) {
             if (!slot.getClosesAt().isAfter(slot.getOpensAt())) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ đóng cửa phải sau giờ mở cửa (không qua đêm)");
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ đóng cửa phải sau giờ mở cửa. Muốn mở tới nửa đêm, chọn 23:59");
             }
         }
         for (int i = 0; i < slots.size(); i++) {

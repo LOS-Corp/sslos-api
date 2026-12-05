@@ -112,7 +112,7 @@ services:
       MQTT_PORT: 1883
       # Địa chỉ công khai qua tunnel: liên kết trong email, trang sau thanh toán, CORS và origin của WebSocket /ws
       CUSTOMER_WEB_URL: ${PUBLIC_CUSTOMER_URL}
-      CORS_ALLOWED_ORIGINS: ${PUBLIC_CUSTOMER_URL},${PUBLIC_MANAGEMENT_URL},${PUBLIC_KIOSK_URL}
+CORS_ALLOWED_ORIGINS: ${PUBLIC_CUSTOMER_URL},${PUBLIC_MANAGEMENT_URL},${PUBLIC_KIOSK_URL},http://localhost:5173,http://localhost:5174,http://localhost:5175
       # Sau Cloudflare và nginx: lấy IP thật của người dùng từ X-Forwarded-For (nhật ký đăng nhập, audit)
       SERVER_FORWARD_HEADERS_STRATEGY: native
       TZ: Asia/Ho_Chi_Minh
@@ -151,6 +151,9 @@ services:
         # QR "Ghép kiosk" mở web quản lý; QR theo dõi đơn mở web khách (cả hai phải mở được trên điện thoại)
         VITE_MANAGEMENT_URL: ${PUBLIC_MANAGEMENT_URL}
         VITE_CUSTOMER_URL: ${PUBLIC_CUSTOMER_URL}
+
+    ports:
+        - "5175:80"
     image: sslos-kiosk:deploy
 
   # Cloudflare Tunnel (cấu hình hostname trên Cloudflare Zero Trust, xem deploy/README.md):

@@ -3,6 +3,7 @@ target/
 .mvn/wrapper/maven-wrapper.jar
 .env
 .env.*
+tunnel.env
 !.env.example
 !**/src/main/**/target/
 !**/src/test/**/target/
