@@ -1,0 +1,177 @@
+# LaundryOS · triển khai lên máy chủ: backend + PostgreSQL + EMQX + 3 web (khách, quản lý, kiosk) + Cloudflare Tunnel
+#
+#   docker compose -f docker-compose.deploy.yml up -d --build
+#
+# Cần (xem deploy/README.md):
+#   - 4 repository đặt cạnh nhau: sslos-api, sslos-customer-web, sslos-management-web, sslos-kiosk
+#   - sslos-api/.env (copy từ .env.example) có thêm PUBLIC_CUSTOMER_URL, PUBLIC_MANAGEMENT_URL, PUBLIC_KIOSK_URL
+#   - sslos-api/deploy/tunnel.env (copy từ deploy/tunnel.env.example) chứa TUNNEL_TOKEN
+#
+# Người dùng vào web qua Cloudflare Tunnel (HTTPS), máy chủ không mở cổng 80/443.
+# Mỗi web là nginx phục vụ bản build và chuyển /api, /ws tới backend, nên trình duyệt chỉ gọi cùng origin.
+# Bo mạch không đi qua tunnel: MQTT TLS (8883) và đăng ký bo (HTTP 8080) nối thẳng vào máy chủ.
+
+name: sslos
+
+# Ba web dùng chung deploy/web/Dockerfile (build Vite rồi phục vụ bằng nginx, nginx.conf chuyển /api và /ws tới backend).
+# Mã nguồn của từng web đưa vào bản build dưới tên "app" (additional_contexts, cần Docker Compose 2.17 trở lên).
+x-web: &web
+  restart: unless-stopped
+  depends_on:
+    - backend
+  environment:
+    TZ: Asia/Ho_Chi_Minh
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      EMQX_AUTH_DB_PASSWORD: ${EMQX_AUTH_DB_PASSWORD}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    # Không mở cổng ra ngoài; sao lưu bằng: docker compose -f docker-compose.deploy.yml exec postgres pg_dump ...
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Chứng chỉ TLS tự ký của broker, sinh một lần. Bo mạch ghim SHA-256 của chứng chỉ này:
+  # mất volume emqx_certs thì mọi bo phải cài lại Wi-Fi.
+  emqx-certs:
+    image: alpine:3.20
+    environment:
+      EMQX_TLS_SAN: ${EMQX_TLS_SAN}
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        if [ -s /certs/cert.pem ] && [ -s /certs/key.pem ]; then echo "certificate exists"; exit 0; fi
+        apk add --no-cache openssl >/dev/null
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+          -subj "/CN=LaundryOS store broker" -addext "subjectAltName=$${EMQX_TLS_SAN}" \
+          -keyout /certs/key.pem -out /certs/cert.pem
+        chmod 644 /certs/cert.pem /certs/key.pem
+        openssl x509 -in /certs/cert.pem -noout -fingerprint -sha256
+    volumes:
+      - emqx_certs:/certs
+
+  emqx:
+    image: emqx/emqx:5.8.6
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      emqx-certs:
+        condition: service_completed_successfully
+    environment:
+      EMQX_NODE__COOKIE: ${EMQX_NODE_COOKIE}
+      EMQX_AUTHENTICATION__1__SERVER: postgres:5432
+      EMQX_AUTHENTICATION__1__DATABASE: ${POSTGRES_DB}
+      EMQX_AUTHENTICATION__1__PASSWORD: '"${EMQX_AUTH_DB_PASSWORD}"'
+      EMQX_DASHBOARD__DEFAULT_USERNAME: admin
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: '"${EMQX_DASHBOARD_PASSWORD}"'
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - ./docker/emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+      - ./docker/emqx/acl.conf:/opt/emqx/etc/acl.conf:ro
+      - emqx_certs:/opt/emqx/etc/certs/store:ro
+      - emqx_data:/opt/emqx/data
+      - emqx_log:/opt/emqx/log
+    ports:
+      - "${MQTT_DEVICE_TLS_PORT:-8883}:8883"   # bo mạch, MQTT over TLS (tunnel không chở được TCP này)
+      - "127.0.0.1:18083:18083"                 # dashboard EMQX, xem qua SSH tunnel
+    healthcheck:
+      test: ["CMD", "/opt/emqx/bin/emqx", "ctl", "status"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  backend:
+    build: .
+    image: ghcr.io/los-corp/sslos-api:deploy
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      emqx:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      DB_USERNAME: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      MQTT_HOST: emqx
+      MQTT_PORT: 1883
+      # Địa chỉ công khai qua tunnel: liên kết trong email, trang sau thanh toán, CORS và origin của WebSocket /ws
+      CUSTOMER_WEB_URL: ${PUBLIC_CUSTOMER_URL}
+      CORS_ALLOWED_ORIGINS: ${PUBLIC_CUSTOMER_URL},${PUBLIC_MANAGEMENT_URL},${PUBLIC_KIOSK_URL}
+      # Sau Cloudflare và nginx: lấy IP thật của người dùng từ X-Forwarded-For (nhật ký đăng nhập, audit)
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      # Ảnh giặt hộ, biên lai... khi STORAGE_TYPE=local (APP_UPLOAD_DIR mặc định ./data/uploads, WORKDIR /app)
+      - backend_uploads:/app/data/uploads
+    ports:
+      # Bo mạch đăng ký qua HTTP 8080. Máy chủ ở cửa hàng: để 0.0.0.0 (chỉ LAN thấy được).
+      # Máy chủ là VPS ngoài Internet: đặt BOARD_HTTP_BIND=127.0.0.1 hoặc chặn 8080 bằng tường lửa
+      # (nếu không, API lộ ra Internet bằng HTTP thường, đi vòng qua Cloudflare).
+      - "${BOARD_HTTP_BIND:-0.0.0.0}:${BACKEND_HOST_PORT:-8080}:8080"
+
+  customer-web:
+    <<: *web
+    build:
+      context: ./deploy/web
+      additional_contexts:
+        app: ${CUSTOMER_WEB_DIR:-../sslos-customer-web}
+    image: sslos-customer-web:deploy
+
+  management-web:
+    <<: *web
+    build:
+      context: ./deploy/web
+      additional_contexts:
+        app: ${MANAGEMENT_WEB_DIR:-../sslos-management-web}
+    image: sslos-management-web:deploy
+
+  kiosk:
+    <<: *web
+    build:
+      context: ./deploy/web
+      additional_contexts:
+        app: ${KIOSK_DIR:-../sslos-kiosk}
+      args:
+        # QR "Ghép kiosk" mở web quản lý; QR theo dõi đơn mở web khách (cả hai phải mở được trên điện thoại)
+        VITE_MANAGEMENT_URL: ${PUBLIC_MANAGEMENT_URL}
+        VITE_CUSTOMER_URL: ${PUBLIC_CUSTOMER_URL}
+      ports:
+        - "5175:80"
+    image: sslos-kiosk:deploy
+
+  # Cloudflare Tunnel (cấu hình hostname trên Cloudflare Zero Trust, xem deploy/README.md):
+  #   PUBLIC_CUSTOMER_URL   -> http://customer-web:80
+  #   PUBLIC_MANAGEMENT_URL -> http://management-web:80
+  #   PUBLIC_KIOSK_URL      -> http://kiosk:80
+  cloudflared:
+    image: cloudflare/cloudflared:2025.11.1
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    env_file: ./deploy/tunnel.env
+    depends_on:
+      - customer-web
+      - management-web
+      - kiosk
+
+volumes:
+  postgres_data:
+  emqx_certs:
+  emqx_data:
+  emqx_log:
+  backend_uploads:
