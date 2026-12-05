@@ -1,6 +1,7 @@
 package com.laundry.payment;
 
 import com.laundry.common.Tokens;
+import com.laundry.order.Order;
 import com.laundry.order.OrderRepository;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -24,8 +25,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /** Cổng thanh toán SePay: trang chuyển sang SePay, IPN, và job hỏi trạng thái đơn (chạy được trên localhost). */
 public final class SePayControllers {
@@ -54,27 +57,37 @@ public final class SePayControllers {
         @GetMapping(value = "/api/payments/sepay/checkout/{code}", produces = MediaType.TEXT_HTML_VALUE)
         @Operation(summary = "Chuyển khách sang trang thanh toán SePay (form POST có chữ ký)")
         public ResponseEntity<String> checkout(@PathVariable long code) {
-            PaymentIntent intent = intents.findByPayosOrderCode(code)
-                    .filter(i -> i.getGateway() == PaymentIntent.Gateway.SEPAY).orElse(null);
+            PaymentIntent intent = null;
+            Optional<PaymentIntent> found = intents.findByPayosOrderCode(code);
+            if (found.isPresent() && found.get().getGateway() == PaymentIntent.Gateway.SEPAY) {
+                intent = found.get();
+            }
             if (intent == null) return page(HttpStatus.NOT_FOUND, "Không tìm thấy phiếu thanh toán.");
             if (intent.getStatus() == PaymentIntent.Status.PAID) return page(HttpStatus.OK, "Phiếu này đã được thanh toán.");
             if (intent.getStatus() != PaymentIntent.Status.PENDING || clock.instant().isAfter(intent.getExpiresAt())) {
                 return page(HttpStatus.GONE, "Phiếu thanh toán đã hết hạn. Quay lại ứng dụng / kiosk để tạo phiếu mới.");
             }
             if (!sepay.configured()) return page(HttpStatus.SERVICE_UNAVAILABLE, "Cửa hàng chưa cấu hình SePay.");
-            String orderCode = orders.findById(intent.getOrderId()).map(o -> o.getCode()).orElse("");
+            String orderCode = "";
+            Optional<Order> order = orders.findById(intent.getOrderId());
+            if (order.isPresent() && order.get().getCode() != null) {
+                orderCode = order.get().getCode();
+            }
             Map<String, String> form = sepay.checkoutForm(code, intent.getGatewayAmount(), "Thanh toan don " + orderCode);
             StringBuilder inputs = new StringBuilder();
-            form.forEach((k, v) -> inputs.append("<input type=\"hidden\" name=\"").append(HtmlUtils.htmlEscape(k))
-                    .append("\" value=\"").append(HtmlUtils.htmlEscape(v)).append("\">"));
-            String html = """
-                    <!doctype html><html lang="vi"><head><meta charset="utf-8">
-                    <meta name="viewport" content="width=device-width,initial-scale=1"><title>Đang chuyển sang SePay…</title></head>
-                    <body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;color:#334155">
-                    <form id="f" method="POST" action="%s">%s
-                    <p>Đang chuyển sang trang thanh toán SePay…</p><button type="submit">Tiếp tục</button></form>
-                    <script>document.getElementById('f').submit()</script></body></html>
-                    """.formatted(HtmlUtils.htmlEscape(sepay.checkoutAction()), inputs);
+            for (Map.Entry<String, String> field : form.entrySet()) {
+                inputs.append("<input type=\"hidden\" name=\"").append(HtmlUtils.htmlEscape(field.getKey()))
+                        .append("\" value=\"").append(HtmlUtils.htmlEscape(field.getValue())).append("\">");
+            }
+            String template = "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">\n"
+                    + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                    + "<title>Đang chuyển sang SePay…</title></head>\n"
+                    + "<body style=\"font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;"
+                    + "color:#334155\">\n"
+                    + "<form id=\"f\" method=\"POST\" action=\"%s\">%s\n"
+                    + "<p>Đang chuyển sang trang thanh toán SePay…</p><button type=\"submit\">Tiếp tục</button></form>\n"
+                    + "<script>document.getElementById('f').submit()</script></body></html>\n";
+            String html = template.formatted(HtmlUtils.htmlEscape(sepay.checkoutAction()), inputs);
             return ResponseEntity.ok().contentType(new MediaType(MediaType.TEXT_HTML, java.nio.charset.StandardCharsets.UTF_8))
                     .header("Cache-Control", "no-store").body(html);
         }
@@ -87,16 +100,15 @@ public final class SePayControllers {
         @Operation(summary = "SePay báo đơn đã thanh toán (IPN)")
         public ResponseEntity<Map<String, Object>> ipn(@RequestHeader(value = "X-Secret-Key", required = false) String key,
                                                        @RequestBody JsonNode body) {
-            boolean valid = SePayProperties.notBlank(props.ipnSecretKey()) && key != null
-                    && Tokens.constantTimeEquals(props.ipnSecretKey().trim(), key.trim());
+            boolean valid = SePayProperties.notBlank(props.getIpnSecretKey()) && key != null
+                    && Tokens.constantTimeEquals(props.getIpnSecretKey().trim(), key.trim());
             JsonNode order = body.path("order");
             String invoice = order.path("order_invoice_number").asString("");
             String type = body.path("notification_type").asString("");
             String eventKey = "sepay:" + type + ":" + invoice + ":" + body.path("transaction").path("transaction_id").asString("");
-            List<Long> ids = jdbc.queryForList("""
-                    insert into payment_webhook_events (provider, event_key, signature_valid, payload)
-                    values ('SEPAY', ?, ?, cast(? as jsonb)) on conflict (provider, event_key) do nothing returning id
-                    """, Long.class, eventKey, valid, mapper.writeValueAsString(body));
+            List<Long> ids = jdbc.queryForList("insert into payment_webhook_events (provider, event_key, signature_valid, payload)\n"
+                    + "values ('SEPAY', ?, ?, cast(? as jsonb)) on conflict (provider, event_key) do nothing returning id\n",
+                    Long.class, eventKey, valid, mapper.writeValueAsString(body));
             if (ids.isEmpty()) return ResponseEntity.ok(Map.of("success", true, "duplicate", true));
             long eventId = ids.get(0);
             if (!valid) {
@@ -105,7 +117,7 @@ public final class SePayControllers {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("success", false));
             }
             try {
-                Long code = SePayGateway.codeOf(invoice);
+                Long code = sepay.codeOf(invoice);
                 if ("ORDER_PAID".equals(type) && "CAPTURED".equalsIgnoreCase(order.path("order_status").asString(""))
                         && code != null) {
                     long amount = (long) Double.parseDouble(order.path("order_amount").asString("0"));
@@ -140,6 +152,9 @@ public final class SePayControllers {
     @RequiredArgsConstructor
     @Slf4j
     public static class SePaySync {
+        /** Chênh giờ chấp nhận được giữa máy chủ SePay và máy chủ này khi so thời điểm tạo hóa đơn. */
+        static final java.time.Duration CLOCK_SKEW = java.time.Duration.ofMinutes(5);
+
         private final PaymentService payments;
         private final PaymentGateways gateways;
         private final SePayGateway sepay;
@@ -148,23 +163,32 @@ public final class SePayControllers {
         @Scheduled(fixedDelay = 15_000, initialDelay = 30_000)
         public void sync() {
             if (gateways.simulated() || !sepay.configured()) return;
-            List<Map<String, Object>> pending = jdbc.queryForList("""
-                    select payos_order_code, gateway_amount from payment_intents
-                    where status = 'PENDING' and gateway = 'SEPAY' and payos_order_code is not null
-                      and expires_at > now() - interval '2 minutes'
-                    """);
+            List<Map<String, Object>> pending = jdbc.queryForList("select payos_order_code, gateway_amount, created_at from payment_intents\n"
+                    + "where status = 'PENDING' and gateway = 'SEPAY' and payos_order_code is not null\n"
+                    + "  and expires_at > now() - interval '2 minutes'\n");
             for (Map<String, Object> row : pending) {
                 long code = ((Number) row.get("payos_order_code")).longValue();
                 long expected = ((Number) row.get("gateway_amount")).longValue();
-                sepay.status(code).filter(SePayGateway.OrderStatus::paid).ifPresent(s -> {
-                    try {
-                        payments.onGatewayPaid(Payment.Method.SEPAY, code, s.amount() > 0 ? s.amount() : expected,
-                                SePayGateway.invoice(code), null, null, null, null);
-                        log.info("SePay sync: {} paid", SePayGateway.invoice(code));
-                    } catch (RuntimeException e) {
-                        log.warn("SePay sync {} failed: {}", SePayGateway.invoice(code), e.getMessage());
-                    }
-                });
+                SePayGateway.OrderStatus s = sepay.status(code);
+                if (s == null || !s.isPaid()) {
+                    continue;
+                }
+                // Hóa đơn SePay tạo trước phiếu thu: số hóa đơn trùng với một hóa đơn cũ (môi trường khác dùng chung
+                // merchant, hoặc DB được tạo lại), không phải tiền của phiếu này.
+                Instant intentCreated = ((java.sql.Timestamp) row.get("created_at")).toInstant();
+                if (s.getCreatedAt() != null && s.getCreatedAt().isBefore(intentCreated.minus(CLOCK_SKEW))) {
+                    log.warn("SePay sync: {} was created at {} before intent ({}), skipped", sepay.invoice(code),
+                            s.getCreatedAt(), intentCreated);
+                    continue;
+                }
+                try {
+                    long paidAmount = s.getAmount() > 0 ? s.getAmount() : expected;
+                    payments.onGatewayPaid(Payment.Method.SEPAY, code, paidAmount,
+                            sepay.invoice(code), null, null, null, null);
+                    log.info("SePay sync: {} paid", sepay.invoice(code));
+                } catch (RuntimeException e) {
+                    log.warn("SePay sync {} failed: {}", sepay.invoice(code), e.getMessage());
+                }
             }
         }
     }

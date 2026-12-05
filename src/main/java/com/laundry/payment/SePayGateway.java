@@ -1,5 +1,8 @@
 package com.laundry.payment;
 
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -18,11 +21,11 @@ import javax.crypto.spec.SecretKeySpec;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Cổng thanh toán SePay. Không có API trả link: trình duyệt phải POST một form có chữ ký tới /v1/checkout/init, SePay
@@ -38,8 +41,29 @@ public class SePayGateway {
             "order_description", "order_invoice_number", "customer_id", "payment_method", "success_url", "error_url",
             "cancel_url");
 
-    /** Kết quả tra cứu một đơn ở SePay. {@code paid}: SePay đã ghi nhận thanh toán (CAPTURED). */
-    public record OrderStatus(boolean paid, long amount, String transactionId) {
+    /**
+     * Kết quả tra cứu một đơn ở SePay. {@code paid}: SePay đã ghi nhận thanh toán (CAPTURED). {@code amount} 0 và
+     * {@code createdAt} null khi SePay không trả trường đó.
+     */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class OrderStatus {
+        private final boolean paid;
+        private final long amount;
+        private final String transactionId;
+        private final Instant createdAt;
+
+        public OrderStatus(boolean paid, long amount, String transactionId) {
+            this(paid, amount, transactionId, null);
+        }
+
+        public OrderStatus(boolean paid, long amount, String transactionId, Instant createdAt) {
+            this.paid = paid;
+            this.amount = amount;
+            this.transactionId = transactionId;
+            this.createdAt = createdAt;
+        }
     }
 
     private final SePayProperties props;
@@ -51,6 +75,7 @@ public class SePayGateway {
 
     public SePayGateway(SePayProperties props, ObjectMapper mapper) {
         this.props = props;
+        props.invoicePrefix();   // tiền tố sai thì dừng ngay lúc khởi động
         this.mapper = mapper;
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5)).build());
@@ -62,19 +87,24 @@ public class SePayGateway {
         return props.configured();
     }
 
-    /** Mã đơn bên SePay (order_invoice_number) của phiếu có mã {@code code}: duy nhất, khớp IPN với phiếu. */
-    public static String invoice(long code) {
-        return "SSLOS" + code;
+    /**
+     * Mã đơn bên SePay (order_invoice_number) của phiếu có mã {@code code}: tiền tố của môi trường này + mã phiếu,
+     * khớp IPN với phiếu.
+     */
+    public String invoice(long code) {
+        return props.invoicePrefix() + code;
     }
 
-    /** Mã phiếu từ order_invoice_number, hoặc null nếu không phải đơn của hệ thống. */
-    public static Long codeOf(String invoice) {
-        if (invoice == null || !invoice.startsWith("SSLOS")) return null;
-        try {
-            return Long.parseLong(invoice.substring(5));
-        } catch (NumberFormatException e) {
-            return null;
-        }
+    /**
+     * Mã phiếu từ order_invoice_number; null nếu không phải hóa đơn của môi trường này (khác tiền tố, hoặc phần sau
+     * tiền tố không phải toàn số, vd "SSLOSDEV12" khi tiền tố là "SSLOS").
+     */
+    public Long codeOf(String invoice) {
+        String prefix = props.invoicePrefix();
+        if (invoice == null || !invoice.startsWith(prefix)) return null;
+        String digits = invoice.substring(prefix.length());
+        if (digits.isEmpty() || digits.length() > 18 || !digits.chars().allMatch(Character::isDigit)) return null;
+        return Long.parseLong(digits);
     }
 
     /** Link backend mà khách mở để sang trang thanh toán SePay. */
@@ -91,15 +121,15 @@ public class SePayGateway {
     public Map<String, String> checkoutForm(long code, long amount, String description) {
         Map<String, String> f = new LinkedHashMap<>();
         f.put("order_amount", Long.toString(amount));
-        f.put("merchant", props.merchantId().trim());
+        f.put("merchant", props.getMerchantId().trim());
         f.put("currency", "VND");
         f.put("operation", "PURCHASE");
         f.put("order_description", description);
         f.put("order_invoice_number", invoice(code));
-        if (SePayProperties.notBlank(props.successUrl())) f.put("success_url", props.successUrl().trim());
-        if (SePayProperties.notBlank(props.errorUrl())) f.put("error_url", props.errorUrl().trim());
-        if (SePayProperties.notBlank(props.cancelUrl())) f.put("cancel_url", props.cancelUrl().trim());
-        f.put("signature", sign(f, props.secretKey().trim()));
+        if (SePayProperties.notBlank(props.getSuccessUrl())) f.put("success_url", props.getSuccessUrl().trim());
+        if (SePayProperties.notBlank(props.getErrorUrl())) f.put("error_url", props.getErrorUrl().trim());
+        if (SePayProperties.notBlank(props.getCancelUrl())) f.put("cancel_url", props.getCancelUrl().trim());
+        f.put("signature", sign(f, props.getSecretKey().trim()));
         return f;
     }
 
@@ -132,16 +162,21 @@ public class SePayGateway {
     public String initCheckout(long code, long amount, String description) {
         if (!props.configured()) return null;
         StringBuilder body = new StringBuilder();
-        checkoutForm(code, amount, description).forEach((k, v) -> {
+        Map<String, String> form = checkoutForm(code, amount, description);
+        for (Map.Entry<String, String> field : form.entrySet()) {
             if (!body.isEmpty()) body.append('&');
-            body.append(URLEncoder.encode(k, StandardCharsets.UTF_8)).append('=').append(URLEncoder.encode(v, StandardCharsets.UTF_8));
-        });
+            String encodedName = URLEncoder.encode(field.getKey(), StandardCharsets.UTF_8);
+            String encodedValue = URLEncoder.encode(field.getValue(), StandardCharsets.UTF_8);
+            body.append(encodedName).append('=').append(encodedValue);
+        }
         try {
             HttpResponse<Void> res = browser.send(HttpRequest.newBuilder(URI.create(props.checkoutUrl()))
                     .timeout(Duration.ofSeconds(10))
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(), HttpResponse.BodyHandlers.discarding());
-            String location = res.headers().firstValue("Location").orElse(null);
+            // Giá trị đầu tiên của header Location (nếu có).
+            List<String> locations = res.headers().allValues("Location");
+            String location = locations.isEmpty() ? null : locations.get(0);
             if (res.statusCode() / 100 == 3 && location != null && location.contains("/v1/checkout")) {
                 URI target = URI.create(props.checkoutUrl()).resolve(location);
                 if ("https".equals(target.getScheme()) && target.getHost() != null && target.getHost().endsWith("sepay.vn")) {
@@ -162,8 +197,11 @@ public class SePayGateway {
      * cấu trúc trả về, nên đọc mềm: tìm order_status / order_amount / transaction_id ở bất kỳ đâu trong JSON.
      * Chưa có đơn (khách chưa mở trang SePay) hoặc lỗi: empty.
      */
-    public Optional<OrderStatus> status(long code) {
-        if (!props.configured()) return Optional.empty();
+    /** Trạng thái đơn ở SePay; null nếu chưa cấu hình hoặc không đọc được. */
+    public OrderStatus status(long code) {
+        if (!props.configured()) {
+            return null;
+        }
         try {
             String body = http.get().uri("/v1/order/detail/{invoice}", invoice(code))
                     .header("Authorization", basicAuth()).accept(MediaType.APPLICATION_JSON)
@@ -171,11 +209,16 @@ public class SePayGateway {
             JsonNode json = mapper.readTree(body);
             String status = text(json.findValue("order_status"));
             String amount = text(json.findValue("order_amount"));
-            return Optional.of(new OrderStatus("CAPTURED".equalsIgnoreCase(status),
-                    amount == null ? 0 : (long) Double.parseDouble(amount), text(json.findValue("transaction_id"))));
+            boolean captured = "CAPTURED".equalsIgnoreCase(status);
+            long paidAmount = 0;
+            if (amount != null) {
+                paidAmount = (long) Double.parseDouble(amount);
+            }
+            return new OrderStatus(captured, paidAmount, text(json.findValue("transaction_id")),
+                    instant(text(json.findValue("created_at"))));
         } catch (RuntimeException e) {
             log.debug("SePay order {} not available: {}", invoice(code), e.getMessage());
-            return Optional.empty();
+            return null;
         }
     }
 
@@ -192,8 +235,25 @@ public class SePayGateway {
         }
     }
 
+    /** Thời điểm SePay ghi (ISO, hoặc "yyyy-MM-dd HH:mm:ss" giờ Việt Nam); null nếu không đọc được. */
+    static Instant instant(String value) {
+        if (value == null || value.isBlank()) return null;
+        String v = value.trim();
+        try {
+            return Instant.parse(v);
+        } catch (java.time.format.DateTimeParseException ignored) {
+            // thử dạng không có múi giờ
+        }
+        try {
+            return java.time.LocalDateTime.parse(v.replace(' ', 'T')).atZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
+                    .toInstant();
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
     private String basicAuth() {
-        String raw = props.merchantId().trim() + ":" + props.secretKey().trim();
+        String raw = props.getMerchantId().trim() + ":" + props.getSecretKey().trim();
         return "Basic " + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
     }
 

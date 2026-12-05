@@ -34,7 +34,8 @@ public class Order extends AssignedIdEntity<UUID> {
 
     public enum Status { HOLD, CONFIRMED, IN_PROGRESS, COMPLETED, CANCELLED, NO_SHOW, EXPIRED }
 
-    public enum CancellationKind { FREE, LATE, NO_SHOW, STORE_FAULT, UNPAID }
+    /** CUSTOMER: khách hủy; UNPAID: hủy / hết giờ khi chưa trả; NO_SHOW: không đến (tính vi phạm); STORE_FAULT: lỗi cửa hàng. */
+    public enum CancellationKind { CUSTOMER, NO_SHOW, STORE_FAULT, UNPAID }
 
     @Id
     private UUID id = UUID.randomUUID();
@@ -60,8 +61,12 @@ public class Order extends AssignedIdEntity<UUID> {
     private long totalAmount;
     private long depositAmount;
     private long paidAmount;
-    private long refundedAmount;
-    private long forfeitedAmount;
+    /** Tiền giảm nhờ mã giảm giá ({@link #voucherId} hoặc {@link #promotionId}); totalAmount đã trừ khoản này. */
+    private long discountAmount;
+    /** Mã thưởng check-out đơn đang dùng. */
+    private UUID voucherId;
+    /** Mã khuyến mãi đơn đang dùng (V32); một đơn chỉ một trong hai. */
+    private UUID promotionId;
     private int rescheduleCount;
     private Instant checkedInAt;
     private Instant completedAt;

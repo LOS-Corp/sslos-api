@@ -1,13 +1,19 @@
 package com.laundry.auth;
 
 import com.laundry.common.PageResponse;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
@@ -24,13 +30,50 @@ import java.util.UUID;
 @Slf4j
 public class LoginEventService {
 
-    public enum Failure { UNKNOWN_EMAIL, WRONG_PASSWORD, ACCOUNT_LOCKED }
+    public enum Failure { UNKNOWN_EMAIL, WRONG_PASSWORD, ACCOUNT_LOCKED, EMAIL_NOT_VERIFIED }
 
-    public record LoginEventView(long id, Instant occurredAt, UUID userId, String fullName, String email,
-                                 boolean success, String failureReason, String ipAddress, String userAgent) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LoginEventView {
+        private final long id;
+        private final Instant occurredAt;
+        private final UUID userId;
+        private final String fullName;
+        private final String email;
+        private final boolean success;
+        private final String failureReason;
+        private final String ipAddress;
+        private final String userAgent;
+
+        public LoginEventView(long id, Instant occurredAt, UUID userId, String fullName, String email, boolean success, String failureReason, String ipAddress, String userAgent) {
+            this.id = id;
+            this.occurredAt = occurredAt;
+            this.userId = userId;
+            this.fullName = fullName;
+            this.email = email;
+            this.success = success;
+            this.failureReason = failureReason;
+            this.ipAddress = ipAddress;
+            this.userAgent = userAgent;
+        }
     }
 
-    public record LoginStats(long success24h, long failed24h, long distinctUsers24h, long suspiciousIps24h) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LoginStats {
+        private final long success24h;
+        private final long failed24h;
+        private final long distinctUsers24h;
+        private final long suspiciousIps24h;
+
+        public LoginStats(long success24h, long failed24h, long distinctUsers24h, long suspiciousIps24h) {
+            this.success24h = success24h;
+            this.failed24h = failed24h;
+            this.distinctUsers24h = distinctUsers24h;
+            this.suspiciousIps24h = suspiciousIps24h;
+        }
     }
 
     private final JdbcTemplate jdbc;
@@ -39,10 +82,9 @@ public class LoginEventService {
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void record(UUID userId, String email, Failure failure, String ip, String userAgent) {
         try {
-            jdbc.update("""
-                    insert into login_events (user_id, email, success, failure_reason, ip_address, user_agent, occurred_at)
-                    values (?, ?, ?, ?, ?, ?, ?)
-                    """, userId, truncate(email.trim().toLowerCase(), 254), failure == null,
+            jdbc.update("insert into login_events (user_id, email, success, failure_reason, ip_address, user_agent, occurred_at)\n"
+                    + "values (?, ?, ?, ?, ?, ?, ?)\n",
+                    userId, truncate(email.trim().toLowerCase(), 254), failure == null,
                     failure == null ? null : failure.name(), truncate(ip, 45), truncate(userAgent, 255),
                     Timestamp.from(clock.instant()));
         } catch (RuntimeException e) {
@@ -77,12 +119,16 @@ public class LoginEventService {
         List<Object> pageArgs = new ArrayList<>(args);
         pageArgs.add(limit);
         pageArgs.add(offset);
-        List<LoginEventView> items = jdbc.query("""
-                select e.id, e.occurred_at, e.user_id, u.full_name, e.email, e.success, e.failure_reason,
-                       e.ip_address, e.user_agent""" + from + where + " order by e.id desc limit ? offset ?",
-                (rs, i) -> new LoginEventView(rs.getLong(1), rs.getTimestamp(2).toInstant(),
-                        rs.getObject(3, UUID.class), rs.getString(4), rs.getString(5), rs.getBoolean(6),
-                        rs.getString(7), rs.getString(8), rs.getString(9)), pageArgs.toArray());
+        List<LoginEventView> items = jdbc.query("select e.id, e.occurred_at, e.user_id, u.full_name, e.email, e.success, e.failure_reason,\n"
+                + "       e.ip_address, e.user_agent" + from + where + " order by e.id desc limit ? offset ?",
+                new RowMapper<LoginEventView>() {
+                    @Override
+                    public LoginEventView mapRow(ResultSet rs, int rowNum) throws SQLException {
+                        return new LoginEventView(rs.getLong(1), rs.getTimestamp(2).toInstant(),
+                                rs.getObject(3, UUID.class), rs.getString(4), rs.getString(5), rs.getBoolean(6),
+                                rs.getString(7), rs.getString(8), rs.getString(9));
+                    }
+                }, pageArgs.toArray());
         long totalItems = total == null ? 0 : total;
         return new PageResponse<>(items, Math.max(page, 0), limit, totalItems, (int) Math.ceil(totalItems / (double) limit));
     }
@@ -91,15 +137,18 @@ public class LoginEventService {
     @Transactional(readOnly = true)
     public LoginStats stats() {
         Timestamp since = Timestamp.from(clock.instant().minusSeconds(86_400));
-        return jdbc.queryForObject("""
-                select count(*) filter (where success),
-                       count(*) filter (where not success),
-                       count(distinct user_id) filter (where success),
-                       (select count(*) from (select ip_address from login_events
-                                              where not success and occurred_at >= ? and ip_address is not null
-                                              group by ip_address having count(*) >= 5) s)
-                from login_events where occurred_at >= ?
-                """, (rs, i) -> new LoginStats(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)), since, since);
+        return jdbc.queryForObject("select count(*) filter (where success),\n"
+                + "       count(*) filter (where not success),\n"
+                + "       count(distinct user_id) filter (where success),\n"
+                + "       (select count(*) from (select ip_address from login_events\n"
+                + "                              where not success and occurred_at >= ? and ip_address is not null\n"
+                + "                              group by ip_address having count(*) >= 5) s)\n"
+                + "from login_events where occurred_at >= ?\n", new RowMapper<LoginStats>() {
+            @Override
+            public LoginStats mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return new LoginStats(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4));
+            }
+        }, since, since);
     }
 
     private static String truncate(String value, int max) {

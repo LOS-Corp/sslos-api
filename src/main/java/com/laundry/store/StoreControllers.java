@@ -7,7 +7,10 @@ import com.laundry.store.StoreDtos.ReplaceHours;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -64,7 +67,7 @@ public final class StoreControllers {
         @PutMapping("/api/owner/store/hours")
         @Operation(summary = "Thay toàn bộ khung giờ mở cửa (OPEN) hoặc giờ có nhân viên (STAFFED)")
         public List<HourView> replaceHours(@Valid @RequestBody ReplaceHours body) {
-            return service.replaceHours(body.kind(), body.slots(), body.reason());
+            return service.replaceHours(body.getKind(), body.getSlots(), body.getReason());
         }
 
         @GetMapping("/api/owner/store/closures")
@@ -75,7 +78,7 @@ public final class StoreControllers {
         @PostMapping("/api/owner/store/closures")
         @ResponseStatus(HttpStatus.CREATED)
         public ClosureView addClosure(@Valid @RequestBody AddClosure body) {
-            return service.addClosure(body.startsAt(), body.endsAt(), body.reason());
+            return service.addClosure(body.getStartsAt(), body.getEndsAt(), body.getReason());
         }
 
         @DeleteMapping("/api/owner/store/closures/{id}")
@@ -97,7 +100,7 @@ public final class StoreControllers {
     }
 
     /**
-     * Chính sách hệ thống: quy định đặt lịch, hủy đơn, tiền giữ chỗ, vi phạm, hoàn tiền chung. Quản trị viên chỉnh;
+     * Chính sách hệ thống: quy định đặt lịch, hủy đơn, tiền giữ chỗ, vi phạm. Quản trị viên chỉnh;
      * Chủ cửa hàng đọc qua GET /api/owner/store/settings (cùng bảng tham số) nhưng không đổi được các trường này.
      */
     @RestController
@@ -106,7 +109,17 @@ public final class StoreControllers {
     public static class AdminPolicyController {
         private final StoreService service;
 
-        public record PolicyView(java.util.Map<String, Object> values, java.time.Instant updatedAt) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class PolicyView {
+            private final java.util.Map<String, Object> values;
+            private final java.time.Instant updatedAt;
+
+            public PolicyView(java.util.Map<String, Object> values, java.time.Instant updatedAt) {
+                this.values = values;
+                this.updatedAt = updatedAt;
+            }
         }
 
         @GetMapping("/api/admin/policies")
@@ -125,7 +138,7 @@ public final class StoreControllers {
             java.util.Map<String, Object> values = new java.util.TreeMap<>();
             try {
                 for (String name : StoreDtos.POLICY_FIELDS) {
-                    var field = StoreSettings.class.getDeclaredField(name);
+                    java.lang.reflect.Field field = StoreSettings.class.getDeclaredField(name);
                     field.setAccessible(true);
                     values.put(name, field.get(s));
                 }

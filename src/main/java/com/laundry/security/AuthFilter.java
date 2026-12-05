@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -31,6 +32,7 @@ public class AuthFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
     private final KioskAuthService kioskAuth;
+    private final TokenGate tokenGate;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -38,16 +40,30 @@ public class AuthFilter extends OncePerRequestFilter {
         String header = request.getHeader("Authorization");
         String kioskKey = request.getHeader(KIOSK_HEADER);
         if (header != null && header.startsWith("Bearer ")) {
-            jwtService.parse(header.substring(7).trim()).ifPresent(user -> {
-                List<SimpleGrantedAuthority> authorities = user.roles().stream()
-                        .map(r -> new SimpleGrantedAuthority(r.authority())).toList();
+            Actor.User user = jwtService.parse(header.substring(7).trim());
+            // Tài khoản bị khóa, hoặc token cấp trước lần đổi mật khẩu / đăng xuất / đổi vai trò: coi như chưa đăng nhập.
+            if (user != null && tokenGate.accepts(user)) {
+                List<SimpleGrantedAuthority> authorities = new ArrayList<>();
+                for (Role role : user.getRoles()) {
+                    authorities.add(new SimpleGrantedAuthority(role.authority()));
+                }
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(user, null, authorities));
-            });
-        } else if (kioskKey != null && !kioskKey.isBlank()) {
-            kioskAuth.authenticate(kioskKey.trim()).ifPresent(kiosk -> SecurityContextHolder.getContext()
-                    .setAuthentication(new UsernamePasswordAuthenticationToken(kiosk, null,
-                            List.of(new SimpleGrantedAuthority("ROLE_KIOSK")))));
+            }
+        } else {
+            // Có khóa thì dùng khóa; không khóa (hoặc khóa cũ) mà đang tắt chế độ bắt buộc khóa: kiosk dùng chung.
+            Actor.Kiosk kiosk = null;
+            if (kioskKey != null && !kioskKey.isBlank()) {
+                kiosk = kioskAuth.authenticate(kioskKey.trim());
+            }
+            if (kiosk == null && request.getRequestURI().startsWith("/api/kiosk/")) {
+                kiosk = kioskAuth.openKiosk();
+            }
+            if (kiosk != null) {
+                List<SimpleGrantedAuthority> authorities = List.of(new SimpleGrantedAuthority("ROLE_KIOSK"));
+                SecurityContextHolder.getContext().setAuthentication(
+                        new UsernamePasswordAuthenticationToken(kiosk, null, authorities));
+            }
         }
         chain.doFilter(request, response);
     }

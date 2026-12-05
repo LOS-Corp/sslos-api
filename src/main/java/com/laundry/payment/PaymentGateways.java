@@ -1,5 +1,8 @@
 package com.laundry.payment;
 
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -20,7 +23,21 @@ import java.util.Locale;
 public class PaymentGateways {
 
     /** Kết quả tạo phiếu ở cổng: link trang thanh toán và (payOS) chuỗi VietQR. */
-    public record Created(PaymentIntent.Gateway gateway, String checkoutUrl, String qrCode, String paymentLinkId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Created {
+        private final PaymentIntent.Gateway gateway;
+        private final String checkoutUrl;
+        private final String qrCode;
+        private final String paymentLinkId;
+
+        public Created(PaymentIntent.Gateway gateway, String checkoutUrl, String qrCode, String paymentLinkId) {
+            this.gateway = gateway;
+            this.checkoutUrl = checkoutUrl;
+            this.qrCode = qrCode;
+            this.paymentLinkId = paymentLinkId;
+        }
     }
 
     private final PayOsGateway payos;
@@ -97,7 +114,7 @@ public class PaymentGateways {
             return new Created(g, url != null ? url : sepay.checkoutLink(code), null, null);
         }
         PayOsGateway.Link link = payos.create(code, amount, description, expiresAt);
-        return new Created(g, link.checkoutUrl(), link.qrCode(), link.paymentLinkId());
+        return new Created(g, link.getCheckoutUrl(), link.getQrCode(), link.getPaymentLinkId());
     }
 
     /** Hủy phần thanh toán ở cổng khi phiếu hết hạn / bị thay; lỗi chỉ ghi log. */

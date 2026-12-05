@@ -17,6 +17,23 @@ if (-not (Test-Path -LiteralPath $mavenWrapper)) {
     throw "Không tìm thấy Maven Wrapper: $mavenWrapper"
 }
 
+# Biến đặt ở lần chạy trước trong cùng cửa sổ PowerShell vẫn còn: dòng đã xóa khỏi .env (vd SEPAY_SUCCESS_URL cũ trỏ
+# localhost) sẽ đè lên giá trị mặc định. Xóa hết các biến lần trước đã nạp rồi mới nạp lại .env.
+$loadedKeysVar = 'SSLOS_DOTENV_KEYS'
+$previousKeys = [Environment]::GetEnvironmentVariable($loadedKeysVar, 'Process')
+# Các URL nay mặc định theo CUSTOMER_WEB_URL: xóa cả khi còn sót từ bản script cũ (chưa ghi danh sách biến).
+$defaultedKeys = 'PAYOS_RETURN_URL,PAYOS_CANCEL_URL,SEPAY_SUCCESS_URL,SEPAY_ERROR_URL,SEPAY_CANCEL_URL,' +
+    'SEPAY_PUBLIC_BASE_URL,PASSWORD_RESET_URL,EMAIL_VERIFY_URL'
+$previousKeys = if ($previousKeys) { "$previousKeys,$defaultedKeys" } else { $defaultedKeys }
+if ($previousKeys) {
+    foreach ($key in $previousKeys.Split(',')) {
+        if ($key) {
+            [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+        }
+    }
+}
+$loadedKeys = New-Object System.Collections.Generic.List[string]
+
 Get-Content -LiteralPath $envPath | ForEach-Object {
     $line = $_.Trim()
 
@@ -38,7 +55,9 @@ Get-Content -LiteralPath $envPath | ForEach-Object {
     }
 
     [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+    $loadedKeys.Add($name)
 }
+[Environment]::SetEnvironmentVariable($loadedKeysVar, ($loadedKeys -join ','), 'Process')
 
 Push-Location $projectRoot
 try {

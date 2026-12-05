@@ -19,15 +19,18 @@ public enum ErrorCode {
     // Tài khoản
     INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "Email hoặc mật khẩu không đúng"),
     ACCOUNT_LOCKED(HttpStatus.FORBIDDEN, "Tài khoản đã bị khóa"),
+    EMAIL_NOT_VERIFIED(HttpStatus.FORBIDDEN, "Email chưa được xác thực"),
     INVALID_TOKEN(HttpStatus.UNAUTHORIZED, "Mã xác thực không hợp lệ hoặc đã hết hạn"),
     EMAIL_TAKEN(HttpStatus.CONFLICT, "Email đã được sử dụng"),
     PHONE_TAKEN(HttpStatus.CONFLICT, "Số điện thoại đã được sử dụng"),
     WRONG_PASSWORD(HttpStatus.BAD_REQUEST, "Mật khẩu hiện tại không đúng"),
+    BOOKING_BANNED(HttpStatus.FORBIDDEN, "Tài khoản đang bị tạm khóa quyền đặt lịch do vi phạm"),
 
     // Cửa hàng / máy
     STORE_NOT_READY(HttpStatus.CONFLICT, "Cửa hàng chưa sẵn sàng nhận đặt"),
     STORE_CLOSED(HttpStatus.CONFLICT, "Ngoài giờ mở cửa"),
     SERVICE_DISABLED(HttpStatus.CONFLICT, "Dịch vụ đang tạm ngừng"),
+    SERVICE_IN_USE(HttpStatus.CONFLICT, "Đang có khách dùng dịch vụ này, chưa tắt được"),
     CONFIG_BREAKS_ORDERS(HttpStatus.CONFLICT, "Thay đổi làm một số đơn đã xác nhận không chạy được"),
     MACHINE_NOT_SELLABLE(HttpStatus.CONFLICT, "Máy chưa có giá hoặc đang không bán"),
     MACHINE_UNAVAILABLE(HttpStatus.CONFLICT, "Máy không còn trống trong khoảng thời gian này"),
@@ -51,7 +54,6 @@ public enum ErrorCode {
     PAYMENT_EXPIRED(HttpStatus.CONFLICT, "Mã thanh toán đã hết hạn"),
     PAYMENT_GATEWAY(HttpStatus.BAD_GATEWAY, "Không tạo được mã thanh toán, vui lòng thử lại"),
     INSUFFICIENT_BALANCE(HttpStatus.CONFLICT, "Số dư ví không đủ"),
-    REFUND_EXCEEDS_PAID(HttpStatus.CONFLICT, "Số tiền hoàn vượt số khách đã trả"),
     APPROVAL_REQUIRED(HttpStatus.FORBIDDEN, "Khoản này cần chủ cửa hàng duyệt");
 
     private final HttpStatus status;

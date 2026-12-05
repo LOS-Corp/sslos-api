@@ -21,11 +21,9 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     boolean existsByPhone(String phone);
 
-    @Query("""
-            select distinct u from User u left join u.roles r
-            where (:role is null or r = :role)
-              and (:q is null or lower(u.fullName) like lower(concat('%', :q, '%'))
-                   or lower(u.email) like lower(concat('%', :q, '%')) or u.phone like concat('%', :q, '%'))
-            """)
+    @Query("select distinct u from User u left join u.roles r\n"
+            + "where (:role is null or r = :role)\n"
+            + "  and (:q is null or lower(u.fullName) like lower(concat('%', :q, '%'))\n"
+            + "       or lower(u.email) like lower(concat('%', :q, '%')) or u.phone like concat('%', :q, '%'))\n")
     Page<User> search(Role role, String q, Pageable pageable);
 }

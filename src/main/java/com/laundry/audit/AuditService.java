@@ -9,6 +9,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import tools.jackson.databind.ObjectMapper;
@@ -31,13 +32,15 @@ public class AuditService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void user(String action, String entityType, String entityId, String reason, Object before, Object after) {
         AuditLog log = base(action, entityType, entityId, reason, before, after);
-        Actor actor = Actor.current().orElse(null);
-        if (actor instanceof Actor.User u) {
+        Actor actor = Actor.current();
+        if (actor instanceof Actor.User) {
+            Actor.User u = (Actor.User) actor;
             log.setActorType("USER");
-            log.setActorUserId(u.id());
-        } else if (actor instanceof Actor.Kiosk k) {
+            log.setActorUserId(u.getId());
+        } else if (actor instanceof Actor.Kiosk) {
+            Actor.Kiosk k = (Actor.Kiosk) actor;
             log.setActorType("KIOSK");
-            log.setActorRef(k.id().toString());
+            log.setActorRef(k.getId().toString());
         } else {
             log.setActorType("SYSTEM");
         }
@@ -79,7 +82,9 @@ public class AuditService {
         log.setReason(reason);
         log.setBeforeData(before == null ? null : mapper.writeValueAsString(before));
         log.setAfterData(after == null ? null : mapper.writeValueAsString(after));
-        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+        RequestAttributes requestAttributes = RequestContextHolder.getRequestAttributes();
+        if (requestAttributes instanceof ServletRequestAttributes) {
+            ServletRequestAttributes attrs = (ServletRequestAttributes) requestAttributes;
             HttpServletRequest request = attrs.getRequest();
             log.setIpAddress(request.getRemoteAddr());
             String agent = request.getHeader("User-Agent");

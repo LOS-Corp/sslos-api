@@ -1,6 +1,10 @@
 package com.laundry.audit;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -31,12 +35,26 @@ class AuditNames {
             "kiosk", "select id::text as id, coalesce(name, code) as label from kiosks where id in (:ids)",
             "user", "select id::text as id, full_name as label from users where id in (:ids)",
             "order", "select id::text as id, code as label from orders where id in (:ids)",
-            "refund", "select r.id::text as id, 'Đơn ' || o.code as label from refunds r join orders o on o.id = r.order_id where r.id in (:ids)",
             "payment", "select p.id::text as id, 'Đơn ' || o.code as label from payment_intents p join orders o on o.id = p.order_id where p.id in (:ids)",
             "machine_brand", "select id::text as id, name as label from machine_brands where id in (:ids)",
             "machine_model", "select id::text as id, name as label from machine_models where id in (:ids)");
 
-    record Names(Map<UUID, String> users, Map<String, String> kiosks, Map<String, Map<String, String>> entities) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    static final class Names {
+        private final Map<UUID, String> users;
+        private final Map<String, String> kiosks;
+        private final Map<String, Map<String, String>> entities;
+
+        /** Jackson đọc JSON qua constructor này (như record trước đây). */
+        @JsonCreator
+        Names(Map<UUID, String> users, Map<String, String> kiosks, Map<String, Map<String, String>> entities) {
+            this.users = users;
+            this.kiosks = kiosks;
+            this.entities = entities;
+        }
+
         String actor(AuditLog l) {
             if (l.getActorUserId() != null) return users.get(l.getActorUserId());
             if ("KIOSK".equals(l.getActorType()) && l.getActorRef() != null) return kiosks.get(l.getActorRef());
@@ -55,15 +73,34 @@ class AuditNames {
         Map<String, Set<UUID>> byType = new HashMap<>();
         for (AuditLog l : logs) {
             if (l.getActorUserId() != null) userIds.add(l.getActorUserId());
-            if ("KIOSK".equals(l.getActorType())) uuid(l.getActorRef()).ifPresent(kioskIds::add);
+            if ("KIOSK".equals(l.getActorType())) {
+                UUID kioskId = uuid(l.getActorRef());
+                if (kioskId != null) {
+                    kioskIds.add(kioskId);
+                }
+            }
             if (l.getEntityType() != null && ENTITY_SQL.containsKey(l.getEntityType())) {
-                uuid(l.getEntityId()).ifPresent(id -> byType.computeIfAbsent(l.getEntityType(), k -> new HashSet<>()).add(id));
+                UUID entityId = uuid(l.getEntityId());
+                if (entityId != null) {
+                    Set<UUID> ids = byType.get(l.getEntityType());
+                    if (ids == null) {
+                        ids = new HashSet<>();
+                        byType.put(l.getEntityType(), ids);
+                    }
+                    ids.add(entityId);
+                }
             }
         }
         Map<UUID, String> users = new HashMap<>();
-        lookup(ENTITY_SQL.get("user"), userIds).forEach((id, name) -> users.put(UUID.fromString(id), name));
+        Map<String, String> userNames = lookup(ENTITY_SQL.get("user"), userIds);
+        for (Map.Entry<String, String> e : userNames.entrySet()) {
+            users.put(UUID.fromString(e.getKey()), e.getValue());
+        }
         Map<String, Map<String, String>> entities = new HashMap<>();
-        byType.forEach((type, ids) -> entities.put(type, lookup(ENTITY_SQL.get(type), ids)));
+        for (Map.Entry<String, Set<UUID>> e : byType.entrySet()) {
+            String type = e.getKey();
+            entities.put(type, lookup(ENTITY_SQL.get(type), e.getValue()));
+        }
         return new Names(users, lookup(ENTITY_SQL.get("kiosk"), kioskIds), entities);
     }
 
@@ -78,12 +115,15 @@ class AuditNames {
         return out;
     }
 
-    private static java.util.Optional<UUID> uuid(String value) {
-        if (value == null) return java.util.Optional.empty();
+    /** UUID từ chuỗi; null nếu chuỗi trống hoặc không phải UUID. */
+    private static UUID uuid(String value) {
+        if (value == null) {
+            return null;
+        }
         try {
-            return java.util.Optional.of(UUID.fromString(value));
+            return UUID.fromString(value);
         } catch (IllegalArgumentException e) {
-            return java.util.Optional.empty();
+            return null;
         }
     }
 }

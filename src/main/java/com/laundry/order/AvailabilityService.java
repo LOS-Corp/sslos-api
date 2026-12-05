@@ -8,7 +8,10 @@ import com.laundry.machine.MachineRepository;
 import com.laundry.store.StoreCalendar;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,6 +22,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
@@ -44,61 +48,220 @@ public class AvailabilityService {
     private final DeviceCommandService devices;
     private final Clock clock;
 
-    public record Option(UUID machineId, String code, Machine.Type type, BigDecimal capacityKg, int cycleMinutes,
-                         Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Option {
+        private final UUID machineId;
+        private final String code;
+        /** Tên khách thấy (vd. "Máy giặt số 1"); null = chưa đặt, hiện số hiệu. */
+        private final String displayName;
+        private final Machine.Type type;
+        private final BigDecimal capacityKg;
+        private final int cycleMinutes;
+        private final Long priceVnd;
+        private final boolean available;
+        private final String reason;
+        private final Instant availableAt;
+        private final boolean availableNow;
+
+        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow) {
+            this.machineId = machineId;
+            this.code = code;
+            this.displayName = displayName;
+            this.type = type;
+            this.capacityKg = capacityKg;
+            this.cycleMinutes = cycleMinutes;
+            this.priceVnd = priceVnd;
+            this.available = available;
+            this.reason = reason;
+            this.availableAt = availableAt;
+            this.availableNow = availableNow;
+        }
     }
 
-    public record AdvanceResult(Instant start, List<Option> washers, List<Option> dryers) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AdvanceResult {
+        private final Instant start;
+        private final List<Option> washers;
+        private final List<Option> dryers;
+
+        public AdvanceResult(Instant start, List<Option> washers, List<Option> dryers) {
+            this.start = start;
+            this.washers = washers;
+            this.dryers = dryers;
+        }
     }
 
-    public record Slot(Instant start, int washers, int dryers, boolean bookable) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Slot {
+        private final Instant start;
+        private final int washers;
+        private final int dryers;
+        private final boolean bookable;
+
+        public Slot(Instant start, int washers, int dryers, boolean bookable) {
+            this.start = start;
+            this.washers = washers;
+            this.dryers = dryers;
+            this.bookable = bookable;
+        }
     }
 
     /** Một giờ bắt đầu đặt được cùng máy đề xuất (combo: máy sấy tính theo đúng máy giặt đó). */
-    public record Suggestion(Instant start, Option washer, Option dryer, long totalVnd) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Suggestion {
+        private final Instant start;
+        private final Option washer;
+        private final Option dryer;
+        private final long totalVnd;
+
+        public Suggestion(Instant start, Option washer, Option dryer, long totalVnd) {
+            this.start = start;
+            this.washer = washer;
+            this.dryer = dryer;
+            this.totalVnd = totalVnd;
+        }
     }
 
-    public record SuggestResult(Instant from, Instant to, List<Suggestion> suggestions, String message) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class SuggestResult {
+        private final Instant from;
+        private final Instant to;
+        private final List<Suggestion> suggestions;
+        private final String message;
+
+        public SuggestResult(Instant from, Instant to, List<Suggestion> suggestions, String message) {
+            this.from = from;
+            this.to = to;
+            this.suggestions = suggestions;
+            this.message = message;
+        }
     }
 
     /** Một máy và giờ sớm nhất nó còn trống trong khoảng khách chọn; {@code start} null = không còn (lý do ở {@code machine.reason}). */
-    public record MachineSlot(Option machine, Instant start) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class MachineSlot {
+        private final Option machine;
+        private final Instant start;
+
+        public MachineSlot(Option machine, Instant start) {
+            this.machine = machine;
+            this.start = start;
+        }
     }
 
     /** Khoảng giờ khách chọn tối đa 24 giờ (quét từng mốc 15 phút như {@link #slots}). */
     static final int MAX_SUGGEST_HOURS = 24;
 
     /** Máy tốt nhất ở cùng giờ: rẻ nhất, rồi chạy nhanh nhất, rồi theo số hiệu. */
-    private static final Comparator<Option> BEST = Comparator
-            .comparing((Option o) -> o.priceVnd() == null ? Long.MAX_VALUE : o.priceVnd())
-            .thenComparingInt(Option::cycleMinutes)
-            .thenComparing(Option::code);
+    private static final Comparator<Option> BEST = new Comparator<Option>() {
+        @Override
+        public int compare(Option a, Option b) {
+            // Giá: máy chưa có giá xếp cuối
+            Long priceA = a.getPriceVnd() == null ? Long.MAX_VALUE : a.getPriceVnd();
+            Long priceB = b.getPriceVnd() == null ? Long.MAX_VALUE : b.getPriceVnd();
+            int byPrice = priceA.compareTo(priceB);
+            if (byPrice != 0) {
+                return byPrice;
+            }
+            int byCycle = Integer.compare(a.getCycleMinutes(), b.getCycleMinutes());
+            if (byCycle != 0) {
+                return byCycle;
+            }
+            return a.getCode().compareTo(b.getCode());
+        }
+    };
+
+    /** Máy trong khoảng giờ: giờ trống sớm nhất, rồi tải trọng, rồi số hiệu. */
+    private static final Comparator<MachineSlot> BY_START_CAPACITY_CODE = new Comparator<MachineSlot>() {
+        @Override
+        public int compare(MachineSlot a, MachineSlot b) {
+            int byStart = a.getStart().compareTo(b.getStart());
+            if (byStart != 0) {
+                return byStart;
+            }
+            int byCapacity = a.getMachine().getCapacityKg().compareTo(b.getMachine().getCapacityKg());
+            if (byCapacity != 0) {
+                return byCapacity;
+            }
+            return a.getMachine().getCode().compareTo(b.getMachine().getCode());
+        }
+    };
 
     /** Máy cần cho dịch vụ. */
     public static boolean needs(Order.Service service, Machine.Type type) {
-        return switch (service) {
-            case WASH -> type == Machine.Type.WASHER;
-            case DRY -> type == Machine.Type.DRYER;
-            case WASH_DRY -> true;
-            case LAUNDRY -> false;
-        };
+        switch (service) {
+            case WASH:
+                return type == Machine.Type.WASHER;
+            case DRY:
+                return type == Machine.Type.DRYER;
+            case WASH_DRY:
+                return true;
+            case LAUNDRY:
+                return false;
+            default:
+                throw new IllegalStateException("Unexpected value: " + service);
+        }
     }
 
     @Transactional(readOnly = true)
     public AdvanceResult advance(Order.Service service, Instant start, UUID washerHint, UUID ignoreOrderId) {
         StoreSettings s = store.settings();
         OrderPolicy p = OrderPolicy.from(s, s.getDepositPercent());
-        List<Machine> sellable = machines.listInService().stream().filter(Machine::sellable).toList();
-        ScheduleSnapshot snap = support.snapshot(sellable.stream().map(Machine::getId).toList(),
+        List<Machine> sellable = new ArrayList<>();
+        for (Machine m : machines.listInService()) {
+            if (m.sellable()) {
+                sellable.add(m);
+            }
+        }
+        ScheduleSnapshot snap = support.snapshot(idsOf(sellable),
                 start.minus(Duration.ofHours(1)), start.plus(Duration.ofHours(8)));
         StoreCalendar cal = store.calendar();
         String timeProblem = timeProblem(s, start);
 
-        List<Machine> washers = sellable.stream().filter(m -> m.getMachineType() == Machine.Type.WASHER).toList();
-        List<Machine> dryers = sellable.stream().filter(m -> m.getMachineType() == Machine.Type.DRYER).toList();
-        int washCycle = washers.stream().filter(m -> m.getId().equals(washerHint)).findFirst()
-                .or(() -> washers.stream().max(Comparator.comparingInt(Machine::getCycleMinutes)))
-                .map(Machine::getCycleMinutes).orElse(0);
+        List<Machine> washers = new ArrayList<>();
+        List<Machine> dryers = new ArrayList<>();
+        for (Machine m : sellable) {
+            if (m.getMachineType() == Machine.Type.WASHER) {
+                washers.add(m);
+            }
+        }
+        for (Machine m : sellable) {
+            if (m.getMachineType() == Machine.Type.DRYER) {
+                dryers.add(m);
+            }
+        }
+        // Chu kỳ giặt: của máy giặt khách gợi ý; không có thì lấy chu kỳ dài nhất; không có máy giặt nào thì 0
+        Machine hinted = null;
+        for (Machine m : washers) {
+            if (m.getId().equals(washerHint)) {
+                hinted = m;
+                break;
+            }
+        }
+        int washCycle;
+        if (hinted != null) {
+            washCycle = hinted.getCycleMinutes();
+        } else {
+            Machine longest = null;
+            for (Machine m : washers) {
+                if (longest == null || m.getCycleMinutes() > longest.getCycleMinutes()) {
+                    longest = m;
+                }
+            }
+            washCycle = longest == null ? 0 : longest.getCycleMinutes();
+        }
 
         List<Option> w = new ArrayList<>();
         List<Option> d = new ArrayList<>();
@@ -129,14 +292,25 @@ public class AvailabilityService {
             Instant t = roundUp(window[0].isBefore(now) ? now : window[0]);
             while (t.isBefore(window[1])) {
                 AdvanceResult r = advance(service, t, null, null);
-                int wc = (int) r.washers().stream().filter(Option::available).count();
-                int dc = (int) r.dryers().stream().filter(Option::available).count();
-                boolean ok = switch (service) {
-                    case WASH -> wc > 0;
-                    case DRY -> dc > 0;
-                    case WASH_DRY -> wc > 0 && dc > 0;
-                    case LAUNDRY -> false;
-                };
+                int wc = countAvailable(r.getWashers());
+                int dc = countAvailable(r.getDryers());
+                boolean ok;
+                switch (service) {
+                    case WASH:
+                        ok = wc > 0;
+                        break;
+                    case DRY:
+                        ok = dc > 0;
+                        break;
+                    case WASH_DRY:
+                        ok = wc > 0 && dc > 0;
+                        break;
+                    case LAUNDRY:
+                        ok = false;
+                        break;
+                    default:
+                        throw new IllegalStateException("Unexpected value: " + service);
+                }
                 out.add(new Slot(t, wc, dc, ok));
                 t = t.plus(Duration.ofMinutes(SLOT_MINUTES));
             }
@@ -199,56 +373,120 @@ public class AvailabilityService {
         Instant now = clock.instant();
         for (Instant t = roundUp(from.isBefore(now) ? now : from); !t.isAfter(to); t = t.plus(Duration.ofMinutes(SLOT_MINUTES))) {
             AdvanceResult r = advance(service, t, null, null);
-            List<Option> list = type == Machine.Type.DRYER ? r.dryers() : r.washers();
+            List<Option> list = type == Machine.Type.DRYER ? r.getDryers() : r.getWashers();
             for (Option o : list) {
-                if (found.containsKey(o.machineId())) continue;
-                lastSeen.put(o.machineId(), o);
-                if (!o.available()) continue;
-                if (service == Order.Service.WASH_DRY && advance(service, t, o.machineId(), null).dryers().stream()
-                        .noneMatch(Option::available)) {
+                if (found.containsKey(o.getMachineId())) continue;
+                lastSeen.put(o.getMachineId(), o);
+                if (!o.isAvailable()) continue;
+                if (service == Order.Service.WASH_DRY
+                        && !anyAvailable(advance(service, t, o.getMachineId(), null).getDryers())) {
                     continue;
                 }
-                found.put(o.machineId(), new MachineSlot(o, t));
+                found.put(o.getMachineId(), new MachineSlot(o, t));
             }
             if (!lastSeen.isEmpty() && found.size() == lastSeen.size()) break;
         }
         List<MachineSlot> out = new ArrayList<>(found.values());
-        out.sort(Comparator.comparing(MachineSlot::start).thenComparing(m -> m.machine().capacityKg())
-                .thenComparing(m -> m.machine().code()));
+        Collections.sort(out, BY_START_CAPACITY_CODE);
         for (Option o : lastSeen.values()) {
-            if (found.containsKey(o.machineId())) continue;
-            String reason = o.reason() != null && !o.available() && o.reason().startsWith("Chỉ đặt") ? o.reason()
+            if (found.containsKey(o.getMachineId())) continue;
+            String reason = o.getReason() != null && !o.isAvailable() && o.getReason().startsWith("Chỉ đặt") ? o.getReason()
                     : service == Order.Service.WASH_DRY ? "Không còn máy giặt + máy sấy trống trong khoảng giờ này"
                     : "Không còn trống trong khoảng giờ này";
-            out.add(new MachineSlot(new Option(o.machineId(), o.code(), o.type(), o.capacityKg(), o.cycleMinutes(),
-                    o.priceVnd(), false, reason, null, false), null));
+            out.add(new MachineSlot(new Option(o.getMachineId(), o.getCode(), o.getDisplayName(), o.getType(), o.getCapacityKg(), o.getCycleMinutes(),
+                    o.getPriceVnd(), false, reason, null, false), null));
         }
         return out;
     }
 
     private Suggestion bestAt(Order.Service service, Instant t, UUID washerId, UUID dryerId, UUID ignoreOrderId) {
         AdvanceResult r = advance(service, t, washerId, ignoreOrderId);
-        java.util.function.Predicate<Option> washerOk = o -> o.available() && (washerId == null || o.machineId().equals(washerId));
-        java.util.function.Predicate<Option> dryerOk = o -> o.available() && (dryerId == null || o.machineId().equals(dryerId));
-        return switch (service) {
-            case WASH -> r.washers().stream().filter(washerOk).min(BEST)
-                    .map(w -> new Suggestion(t, w, null, price(w))).orElse(null);
-            case DRY -> r.dryers().stream().filter(dryerOk).min(BEST)
-                    .map(d -> new Suggestion(t, null, d, price(d))).orElse(null);
-            case WASH_DRY -> {
-                for (Option w : r.washers().stream().filter(washerOk).sorted(BEST).toList()) {
-                    Option d = advance(service, t, w.machineId(), ignoreOrderId).dryers().stream()
-                            .filter(dryerOk).min(BEST).orElse(null);
-                    if (d != null) yield new Suggestion(t, w, d, price(w) + price(d));
+        switch (service) {
+            case WASH: {
+                Option w = bestOf(r.getWashers(), washerId);
+                if (w == null) {
+                    return null;
                 }
-                yield null;
+                return new Suggestion(t, w, null, price(w));
             }
-            case LAUNDRY -> null;
-        };
+            case DRY: {
+                Option d = bestOf(r.getDryers(), dryerId);
+                if (d == null) {
+                    return null;
+                }
+                return new Suggestion(t, null, d, price(d));
+            }
+            case WASH_DRY: {
+                // Thử từng máy giặt theo thứ tự tốt nhất; máy sấy tính theo đúng máy giặt đó
+                List<Option> washerCandidates = usable(r.getWashers(), washerId);
+                Collections.sort(washerCandidates, BEST);
+                for (Option w : washerCandidates) {
+                    List<Option> dryersForWasher = advance(service, t, w.getMachineId(), ignoreOrderId).getDryers();
+                    Option d = bestOf(dryersForWasher, dryerId);
+                    if (d != null) {
+                        return new Suggestion(t, w, d, price(w) + price(d));
+                    }
+                }
+                return null;
+            }
+            case LAUNDRY:
+                return null;
+            default:
+                throw new IllegalStateException("Unexpected value: " + service);
+        }
+    }
+
+    /** Máy còn trống và đúng máy yêu cầu (nếu có), giữ nguyên thứ tự. */
+    private static List<Option> usable(List<Option> options, UUID wantedId) {
+        List<Option> out = new ArrayList<>();
+        for (Option o : options) {
+            if (o.isAvailable() && (wantedId == null || o.getMachineId().equals(wantedId))) {
+                out.add(o);
+            }
+        }
+        return out;
+    }
+
+    /** Máy tốt nhất (theo {@link #BEST}) trong các máy dùng được; hòa thì giữ máy đứng trước; null = không có. */
+    private static Option bestOf(List<Option> options, UUID wantedId) {
+        Option best = null;
+        for (Option o : usable(options, wantedId)) {
+            if (best == null || BEST.compare(best, o) > 0) {
+                best = o;
+            }
+        }
+        return best;
+    }
+
+    private static int countAvailable(List<Option> options) {
+        int count = 0;
+        for (Option o : options) {
+            if (o.isAvailable()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static boolean anyAvailable(List<Option> options) {
+        for (Option o : options) {
+            if (o.isAvailable()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<UUID> idsOf(List<Machine> list) {
+        List<UUID> ids = new ArrayList<>();
+        for (Machine m : list) {
+            ids.add(m.getId());
+        }
+        return ids;
     }
 
     private static long price(Option o) {
-        return o.priceVnd() == null ? 0 : o.priceVnd();
+        return o.getPriceVnd() == null ? 0 : o.getPriceVnd();
     }
 
     /** Kiosk: mỗi máy rảnh ngay hay rảnh lúc nào (trong {@code kioskMaxWaitMinutes}). */
@@ -258,15 +496,19 @@ public class AvailabilityService {
         OrderPolicy p = OrderPolicy.from(s, 100);
         Instant now = clock.instant();
         Instant latest = now.plus(Duration.ofMinutes(s.getKioskMaxWaitMinutes()));
-        List<Machine> sellable = machines.listInService().stream().filter(Machine::sellable)
-                .filter(m -> needs(service, m.getMachineType())).toList();
-        ScheduleSnapshot snap = support.snapshot(sellable.stream().map(Machine::getId).toList(), now.minusSeconds(3600),
+        List<Machine> sellable = new ArrayList<>();
+        for (Machine m : machines.listInService()) {
+            if (m.sellable() && needs(service, m.getMachineType())) {
+                sellable.add(m);
+            }
+        }
+        ScheduleSnapshot snap = support.snapshot(idsOf(sellable), now.minusSeconds(3600),
                 latest.plus(Duration.ofHours(8)));
         StoreCalendar cal = store.calendar();
         List<Option> out = new ArrayList<>();
         for (Machine m : sellable) {
             if (!devices.isOnline(m.getId())) {
-                out.add(new Option(m.getId(), m.getCode(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
+                out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
                         m.getPriceVnd(), false, "Máy đang mất kết nối", null, false));
                 continue;
             }
@@ -274,20 +516,26 @@ public class AvailabilityService {
             Instant at = snap.earliestFree(m.getId(), now, latest, length);
             String reason = null;
             if (at == null) reason = "Máy bận quá " + s.getKioskMaxWaitMinutes() + " phút";
-            else if (!cal.fitsOpen(at, at.plus(length).minus(Timeline.minutes(p.cleanupMinutes())))) {
+            else if (!cal.fitsOpen(at, at.plus(length).minus(Timeline.minutes(p.getCleanupMinutes())))) {
                 reason = "Không kịp xong trước giờ đóng cửa";
             }
             boolean ok = reason == null;
-            out.add(new Option(m.getId(), m.getCode(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                    m.getPriceVnd(), ok, reason, ok ? at : null, ok && !at.isAfter(now.plusSeconds(30))));
+            Instant startAt = null;
+            boolean startsNow = false;
+            if (ok && at != null) {
+                startAt = at;
+                startsNow = !at.isAfter(now.plusSeconds(30));
+            }
+            out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
+                    m.getPriceVnd(), ok, reason, startAt, startsNow));
         }
         return out;
     }
 
     /** Đơn đặt ngay: thanh toán ≤ 5' + ân hạn + bấm START + chạy + lấy đồ + dọn. */
     public static Duration walkInLength(int cycleMinutes, OrderPolicy p) {
-        return Timeline.minutes(com.laundry.store.StoreSettings.PAYMENT_HOLD_MINUTES + p.graceMinutes()
-                + p.startWindowMinutes() + cycleMinutes + p.unloadMinutes() + p.cleanupMinutes());
+        return Timeline.minutes(com.laundry.store.StoreSettings.PAYMENT_HOLD_MINUTES + p.getGraceMinutes()
+                + p.getStartWindowMinutes() + cycleMinutes + p.getUnloadMinutes() + p.getCleanupMinutes());
     }
 
     /** Lý do giờ T không đặt trước được (quá khứ, quá xa); null = được. */
@@ -301,22 +549,21 @@ public class AvailabilityService {
     }
 
     public void requireBookable(Option o) {
-        if (!o.available()) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy " + o.code() + ": " + o.reason());
+        if (!o.isAvailable()) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy " + o.getCode() + ": " + o.getReason());
     }
 
     private Option option(Machine m, Timeline.Window win, String timeProblem, StoreCalendar cal, ScheduleSnapshot snap,
                           List<Machine> sameType, int quotaPercent, UUID ignoreOrderId) {
         String reason = timeProblem;
-        if (reason == null && !cal.fitsOpen(win.start(), win.unloadEnd())) reason = "Ngoài giờ mở cửa hoặc không kịp xong trước giờ đóng";
-        if (reason == null && !snap.free(m.getId(), win.start(), win.end(), ignoreOrderId)) reason = "Máy đã có lượt";
+        if (reason == null && !cal.fitsOpen(win.getStart(), win.getUnloadEnd())) reason = "Ngoài giờ mở cửa hoặc không kịp xong trước giờ đóng";
+        if (reason == null && !snap.free(m.getId(), win.getStart(), win.getEnd(), ignoreOrderId)) reason = "Máy đã có lượt";
         if (reason == null) {
             int cap = Math.max(1, sameType.size() * quotaPercent / 100);
-            int busy = snap.advanceBusyMachines(sameType.stream().map(Machine::getId).toList(), win.start(), win.end(),
-                    ignoreOrderId);
+            int busy = snap.advanceBusyMachines(idsOf(sameType), win.getStart(), win.getEnd(), ignoreOrderId);
             if (busy >= cap) reason = "Đã hết chỗ đặt trước khung giờ này (dành cho khách tại cửa hàng)";
         }
-        return new Option(m.getId(), m.getCode(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                m.getPriceVnd(), reason == null, reason, reason == null ? win.start() : null, false);
+        return new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
+                m.getPriceVnd(), reason == null, reason, reason == null ? win.getStart() : null, false);
     }
 
     private static Instant roundUp(Instant t) {

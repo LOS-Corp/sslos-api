@@ -13,6 +13,12 @@ import java.util.UUID;
 
 public interface OrderLegRepository extends JpaRepository<OrderLeg, UUID> {
 
+    /** Lượt hết giờ lấy đồ trên máy này mà nhân viên chưa xem lồng. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from OrderLeg l where l.machineId = :machineId and l.drumCheckDueAt is not null"
+            + " and l.drumCheckedAt is null")
+    List<OrderLeg> lockDrumChecks(UUID machineId);
+
     List<OrderLeg> findByOrderIdOrderByLegNo(UUID orderId);
 
     List<OrderLeg> findByOrderIdInOrderByLegNo(Collection<UUID> orderIds);
@@ -27,22 +33,16 @@ public interface OrderLegRepository extends JpaRepository<OrderLeg, UUID> {
     @Query("select l from OrderLeg l where l.status = :status")
     List<OrderLeg> withStatus(OrderLeg.Status status);
 
-    @Query("""
-            select l from OrderLeg l where l.status = com.laundry.order.OrderLeg.Status.ACTIVATED
-              and l.activationExpiresAt < :now
-            """)
+    @Query("select l from OrderLeg l where l.status = com.laundry.order.OrderLeg.Status.ACTIVATED\n"
+            + "  and l.activationExpiresAt < :now\n")
     List<OrderLeg> activationExpired(Instant now);
 
-    @Query("""
-            select l from OrderLeg l where l.status = com.laundry.order.OrderLeg.Status.AWAITING_UNLOAD
-              and l.finishedAt < :before
-            """)
+    @Query("select l from OrderLeg l where l.status = com.laundry.order.OrderLeg.Status.AWAITING_UNLOAD\n"
+            + "  and l.finishedAt < :before\n")
     List<OrderLeg> unloadOver(Instant before);
 
     /** Chặng sắp tới (chưa chạy) trong [from, to): dùng để chuyển máy khi máy mất kết nối. */
-    @Query("""
-            select l from OrderLeg l where l.status = com.laundry.order.OrderLeg.Status.SCHEDULED
-              and l.plannedStartAt < :to and l.plannedStartAt >= :from
-            """)
+    @Query("select l from OrderLeg l where l.status = com.laundry.order.OrderLeg.Status.SCHEDULED\n"
+            + "  and l.plannedStartAt < :to and l.plannedStartAt >= :from\n")
     List<OrderLeg> upcoming(Instant from, Instant to);
 }

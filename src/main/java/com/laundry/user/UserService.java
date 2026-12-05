@@ -12,6 +12,8 @@ import com.laundry.user.UserDtos.CreateUser;
 import com.laundry.user.UserDtos.UserView;
 import com.laundry.wallet.WalletService;
 import lombok.RequiredArgsConstructor;
+import com.laundry.security.SessionsEndedEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -23,6 +25,7 @@ import java.time.Clock;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -36,35 +39,52 @@ public class UserService {
     private final WalletService wallets;
     private final AuditService audit;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     public User get(UUID id) {
-        return users.findById(id).orElseThrow(() -> BusinessException.notFound("tài khoản"));
+        Optional<User> found = users.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("tài khoản");
+        }
+        return found.get();
     }
 
-    /** Tạo tài khoản; khách hàng có ví ngay (§15.2). */
+    /**
+     * Tạo tài khoản; khách hàng có ví ngay (§15.2). Email coi như đã xác thực (chủ cửa hàng / quản trị viên tạo);
+     * khách tự đăng ký thì AuthService.register bỏ dấu này và gửi email xác thực.
+     */
     @Transactional
     public User create(String fullName, String email, String rawPhone, String password, Set<Role> roles) {
         String phone = Phones.normalize(rawPhone);
         String normalizedEmail = email.trim().toLowerCase();
-        if (users.emailTaken(normalizedEmail)) throw new BusinessException(ErrorCode.EMAIL_TAKEN);
-        if (users.existsByPhone(phone)) throw new BusinessException(ErrorCode.PHONE_TAKEN);
+        if (users.emailTaken(normalizedEmail)) {
+            throw new BusinessException(ErrorCode.EMAIL_TAKEN);
+        }
+        if (users.existsByPhone(phone)) {
+            throw new BusinessException(ErrorCode.PHONE_TAKEN);
+        }
         User u = new User();
         u.setFullName(fullName.trim());
         u.setEmail(normalizedEmail);
         u.setPhone(phone);
         u.setPasswordHash(passwordEncoder.encode(password));
         u.setRoles(EnumSet.copyOf(roles));
+        u.setEmailVerifiedAt(clock.instant());
         users.saveAndFlush(u);
-        if (roles.contains(Role.CUSTOMER)) wallets.open(u.getId());
+        if (roles.contains(Role.CUSTOMER)) {
+            wallets.open(u.getId());
+        }
         return u;
     }
 
     @Transactional
     public UserView updateProfile(UUID id, UserDtos.UpdateProfile body) {
         User u = get(id);
-        String phone = Phones.normalize(body.phone());
-        if (!phone.equals(u.getPhone()) && users.existsByPhone(phone)) throw new BusinessException(ErrorCode.PHONE_TAKEN);
-        u.setFullName(body.fullName().trim());
+        String phone = Phones.normalize(body.getPhone());
+        if (!phone.equals(u.getPhone()) && users.existsByPhone(phone)) {
+            throw new BusinessException(ErrorCode.PHONE_TAKEN);
+        }
+        u.setFullName(body.getFullName().trim());
         u.setPhone(phone);
         return UserView.of(u);
     }
@@ -80,9 +100,9 @@ public class UserService {
 
     @Transactional
     public UserView adminCreate(CreateUser body) {
-        User u = create(body.fullName(), body.email(), body.phone(), body.password(), body.roles());
+        User u = create(body.getFullName(), body.getEmail(), body.getPhone(), body.getPassword(), body.getRoles());
         audit.user("USER_CREATED", "user", u.getId().toString(), "Tạo tài khoản " + u.getEmail(), null,
-                Map.of("roles", body.roles()));
+                Map.of("roles", body.getRoles()));
         return UserView.of(u);
     }
 
@@ -95,7 +115,13 @@ public class UserService {
         Set<Role> before = u.roleSet();
         u.getRoles().clear();
         u.getRoles().addAll(roles);
-        if (roles.contains(Role.CUSTOMER)) wallets.open(u.getId());
+        if (!before.equals(u.roleSet())) {
+            // Quyền mới có hiệu lực ngay: token cũ còn mang vai trò cũ.
+            endSessions(u);
+        }
+        if (roles.contains(Role.CUSTOMER)) {
+            wallets.open(u.getId());
+        }
         audit.user("USER_ROLES_CHANGED", "user", id.toString(), Reasons.require(reason),
                 Map.of("roles", before), Map.of("roles", roles));
         return UserView.of(u);
@@ -106,7 +132,9 @@ public class UserService {
     public UserView adminUpdateProfile(UUID id, String fullName, String rawPhone, String reason) {
         User u = get(id);
         String phone = Phones.normalize(rawPhone);
-        if (!phone.equals(u.getPhone()) && users.existsByPhone(phone)) throw new BusinessException(ErrorCode.PHONE_TAKEN);
+        if (!phone.equals(u.getPhone()) && users.existsByPhone(phone)) {
+            throw new BusinessException(ErrorCode.PHONE_TAKEN);
+        }
         Map<String, Object> before = new LinkedHashMap<>();
         before.put("fullName", u.getFullName());
         before.put("phone", u.getPhone());
@@ -122,7 +150,7 @@ public class UserService {
     public void adminResetPassword(UUID id, String password, String reason) {
         User u = get(id);
         u.setPasswordHash(passwordEncoder.encode(password));
-        refreshTokens.revokeAll(id, clock.instant());
+        endSessions(u);
         audit.user("USER_PASSWORD_RESET", "user", id.toString(), Reasons.require(reason), null, null);
     }
 
@@ -156,13 +184,17 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public java.util.List<UserView> staff() {
-        return users.search(Role.STAFF, "", PageRequest.of(0, 200, Sort.by("fullName"))).stream()
-                .map(UserView::of).toList();
+        Page<User> page = users.search(Role.STAFF, "", PageRequest.of(0, 200, Sort.by("fullName")));
+        java.util.List<UserView> views = new java.util.ArrayList<>();
+        for (User u : page) {
+            views.add(UserView.of(u));
+        }
+        return views;
     }
 
     @Transactional
     public UserView ownerCreateStaff(UserDtos.CreateStaff body) {
-        User u = create(body.fullName(), body.email(), body.phone(), body.password(), EnumSet.of(Role.STAFF));
+        User u = create(body.getFullName(), body.getEmail(), body.getPhone(), body.getPassword(), EnumSet.of(Role.STAFF));
         audit.user("STAFF_CREATED", "user", u.getId().toString(), "Tạo tài khoản nhân viên " + u.getEmail(), null,
                 Map.of("roles", u.roleSet()));
         return UserView.of(u);
@@ -198,12 +230,27 @@ public class UserService {
     @Transactional
     public UserView updateStatus(UUID id, User.Status status, String reason) {
         User u = get(id);
-        if (u.getId().equals(Actor.userId())) throw new BusinessException(ErrorCode.BAD_REQUEST, "Không thể tự khóa chính mình");
+        if (u.getId().equals(Actor.userId())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Không thể tự khóa chính mình");
+        }
         User.Status before = u.getStatus();
         u.setStatus(status);
-        if (status != User.Status.ACTIVE) refreshTokens.revokeAll(id, clock.instant());
+        if (status != User.Status.ACTIVE) {
+            endSessions(u);
+        }
         audit.user("USER_STATUS_CHANGED", "user", id.toString(), Reasons.require(reason),
                 Map.of("status", before), Map.of("status", status));
         return UserView.of(u);
+    }
+
+    /**
+     * Đăng xuất tài khoản ở mọi nơi, có hiệu lực ngay: thu hồi mọi refresh token, tăng phiên bản token để mọi access
+     * token đã cấp bị từ chối (TokenGate), đóng kết nối realtime đang mở (sau khi transaction commit).
+     */
+    @Transactional
+    public void endSessions(User u) {
+        refreshTokens.revokeAll(u.getId(), clock.instant());
+        u.bumpTokenVersion();
+        events.publishEvent(new SessionsEndedEvent(u.getId()));
     }
 }

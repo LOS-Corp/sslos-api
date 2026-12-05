@@ -15,11 +15,6 @@ public final class Money {
         return Math.min(rounded, amount);
     }
 
-    /** {@code percent}% làm tròn xuống tới đồng (hoàn 80%: phần còn lại thuộc về cửa hàng). */
-    public static long percentFloor(long amount, int percent) {
-        return Math.floorDiv(amount * percent, 100);
-    }
-
     /** 30000 -> "30.000 đ" */
     public static String format(long amount) {
         return String.format(java.util.Locale.ROOT, "%,d", amount).replace(',', '.') + " đ";
