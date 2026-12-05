@@ -1,5 +1,6 @@
 package com.laundry.device;
 
+import com.laundry.locker.LockerCompartment;
 import com.laundry.locker.LockerCompartmentRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -36,7 +37,9 @@ public class DeviceInbound {
     @Transactional
     public void route(String deviceId, String channel, String payload) {
         Optional<Device> found = devices.findById(deviceId);
-        if (found.isEmpty() || found.get().getLinkState() != Device.LinkState.BOUND) return;
+        if (!found.isPresent() || found.get().getLinkState() != Device.LinkState.BOUND) {
+            return;
+        }
         Device d = found.get();
         JsonNode body;
         try {
@@ -48,27 +51,40 @@ public class DeviceInbound {
         UUID lockerId = d.getLockerId();
         Instant now = clock.instant();
         switch (channel) {
-            case "status", "telemetry", "heartbeat" -> {
+            case "status":
+            case "telemetry":
+            case "heartbeat": {
                 devices.saveStatus(deviceId, payload, now);
-                if ("status".equals(channel)) messageLog.record(deviceId, channel, text(body, "status"), payload);
-                if (lockerId != null) updateCompartments(lockerId, body, now);
+                if ("status".equals(channel)) {
+                    messageLog.record(deviceId, channel, text(body, "status"), payload);
+                }
+                if (lockerId != null) {
+                    updateCompartments(lockerId, body, now);
+                }
                 events.publishEvent(new DeviceEvents.Snapshot(deviceId, machineId, lockerId, channel, body));
+                break;
             }
-            case "event" -> {
-                String type = upper(text(body, "type") != null ? text(body, "type") : text(body, "event"));
+            case "event": {
+                String rawType = text(body, "type") != null ? text(body, "type") : text(body, "event");
+                String type = upper(rawType);
                 messageLog.record(deviceId, channel, type, payload);
                 events.publishEvent(new DeviceEvents.Event(deviceId, machineId, lockerId, type, body));
+                break;
             }
-            case "auth" -> {
+            case "auth": {
                 String type = upper(text(body, "type"));
                 messageLog.record(deviceId, channel, type, payload);
                 events.publishEvent(new DeviceEvents.Auth(deviceId, machineId, lockerId, type, body));
+                break;
             }
-            case "command/ack" -> {
+            case "command/ack": {
                 messageLog.record(deviceId, channel, upper(text(body, "command")), payload);
                 onAck(deviceId, body, payload, now);
+                break;
             }
-            default -> log.debug("[DEVICE] {} channel {} ignored", deviceId, channel);
+            default:
+                log.debug("[DEVICE] {} channel {} ignored", deviceId, channel);
+                break;
         }
     }
 
@@ -77,26 +93,36 @@ public class DeviceInbound {
         boolean success = body.path("success").asBoolean(false);
         String reason = text(body, "reason");
         if (id != null) {
-            commands.findById(id).filter(c -> c.getDeviceId().equals(deviceId)).ifPresent(c -> {
-                c.setStatus(success ? DeviceCommand.Status.ACKED : DeviceCommand.Status.FAILED);
-                c.setAckedAt(now);
-                c.setResult(payload);
-            });
+            Optional<DeviceCommand> found = commands.findById(id);
+            if (found.isPresent()) {
+                DeviceCommand c = found.get();
+                if (c.getDeviceId().equals(deviceId)) {
+                    c.setStatus(success ? DeviceCommand.Status.ACKED : DeviceCommand.Status.FAILED);
+                    c.setAckedAt(now);
+                    c.setResult(payload);
+                }
+            }
         }
         events.publishEvent(new DeviceEvents.CommandAck(deviceId, id, upper(text(body, "command")), success, reason));
     }
 
     private void updateCompartments(UUID lockerId, JsonNode body, Instant now) {
         JsonNode list = body.path("compartments");
-        if (!list.isArray()) return;
+        if (!list.isArray()) {
+            return;
+        }
         for (JsonNode c : list) {
             int no = c.path("no").asInt(0);
-            if (no < 1) continue;
-            compartments.findByLockerIdAndCompartmentNo(lockerId, no).ifPresent(comp -> {
+            if (no < 1) {
+                continue;
+            }
+            Optional<LockerCompartment> found = compartments.findByLockerIdAndCompartmentNo(lockerId, no);
+            if (found.isPresent()) {
+                LockerCompartment comp = found.get();
                 comp.setDoorClosed(c.path("doorClosed").asBoolean(true));
                 comp.setUnlocked(c.path("unlocked").asBoolean(false));
                 comp.setStateUpdatedAt(now);
-            });
+            }
         }
     }
 

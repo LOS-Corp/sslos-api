@@ -2,6 +2,7 @@ package com.laundry.device;
 
 import com.laundry.device.link.DeviceKeys;
 import com.laundry.device.link.LinkState;
+import com.laundry.locker.Locker;
 import com.laundry.locker.LockerRepository;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
@@ -42,8 +43,10 @@ public class DeviceRegistry {
                                Integer rssi) {
         Optional<Device> found = devices.lock(deviceId);
         Device d;
-        if (found.isEmpty()) {
-            if (devices.countByLinkState(Device.LinkState.PENDING) >= MAX_PENDING) return HelloResult.TOO_MANY_PENDING;
+        if (!found.isPresent()) {
+            if (devices.countByLinkState(Device.LinkState.PENDING) >= MAX_PENDING) {
+                return HelloResult.TOO_MANY_PENDING;
+            }
             d = new Device();
             d.setId(deviceId);
             d.setDeviceType(parseType(deviceType));
@@ -81,38 +84,55 @@ public class DeviceRegistry {
 
     @Transactional(readOnly = true)
     public LinkState linkState(String deviceId) {
-        return devices.findById(deviceId).map(this::linkState)
-                .orElse(LinkState.of(LinkState.State.HELLO_REQUIRED, deviceId));
+        Optional<Device> found = devices.findById(deviceId);
+        if (!found.isPresent()) {
+            return LinkState.of(LinkState.State.HELLO_REQUIRED, deviceId);
+        }
+        return linkState(found.get());
     }
 
     LinkState linkState(Device d) {
-        return switch (d.getLinkState()) {
-            case PENDING -> LinkState.of(LinkState.State.PENDING, d.getId());
-            case VERIFIED -> LinkState.of(LinkState.State.VERIFIED, d.getId());
-            case REVOKED -> LinkState.of(LinkState.State.REVOKED, d.getId());
-            case BOUND -> {
+        switch (d.getLinkState()) {
+            case PENDING:
+                return LinkState.of(LinkState.State.PENDING, d.getId());
+            case VERIFIED:
+                return LinkState.of(LinkState.State.VERIFIED, d.getId());
+            case REVOKED:
+                return LinkState.of(LinkState.State.REVOKED, d.getId());
+            case BOUND: {
                 if (d.getMachineId() != null) {
                     Optional<Machine> m = machines.findById(d.getMachineId());
-                    yield m.map(x -> LinkState.bound(d.getId(), x.getCode(), x.getMachineType().name()))
-                            .orElse(LinkState.of(LinkState.State.VERIFIED, d.getId()));
+                    if (!m.isPresent()) {
+                        return LinkState.of(LinkState.State.VERIFIED, d.getId());
+                    }
+                    Machine machine = m.get();
+                    return LinkState.bound(d.getId(), machine.getCode(), machine.getMachineType().name());
                 }
-                yield lockers.findById(d.getLockerId())
-                        .map(l -> LinkState.bound(d.getId(), l.getCode(), "LOCKER"))
-                        .orElse(LinkState.of(LinkState.State.VERIFIED, d.getId()));
+                Optional<Locker> l = lockers.findById(d.getLockerId());
+                if (!l.isPresent()) {
+                    return LinkState.of(LinkState.State.VERIFIED, d.getId());
+                }
+                return LinkState.bound(d.getId(), l.get().getCode(), "LOCKER");
             }
-        };
+            default:
+                // Như switch expression cũ: giá trị enum lạ thì lỗi.
+                throw new IllegalStateException("Unexpected link state: " + d.getLinkState());
+        }
     }
 
     @Transactional
     public void connectivity(String deviceId, boolean online) {
-        devices.findById(deviceId).ifPresent(d -> {
-            boolean changed = d.isOnline() != online;
-            d.setOnline(online);
-            d.setLastSeenAt(clock.instant());
-            if (changed && d.getLinkState() == Device.LinkState.BOUND) {
-                events.publishEvent(new DeviceEvents.Connectivity(d.getId(), d.getMachineId(), d.getLockerId(), online));
-            }
-        });
+        Optional<Device> found = devices.findById(deviceId);
+        if (!found.isPresent()) {
+            return;
+        }
+        Device d = found.get();
+        boolean changed = d.isOnline() != online;
+        d.setOnline(online);
+        d.setLastSeenAt(clock.instant());
+        if (changed && d.getLinkState() == Device.LinkState.BOUND) {
+            events.publishEvent(new DeviceEvents.Connectivity(d.getId(), d.getMachineId(), d.getLockerId(), online));
+        }
     }
 
     @Transactional
