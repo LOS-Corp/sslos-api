@@ -11,16 +11,12 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     List<Payment> findByOrderIdOrderByReceivedAt(UUID orderId);
 
-    @Query("""
-            select p from Payment p where p.orderId = :orderId and p.paymentIntentId = :intentId
-              and p.status = com.laundry.payment.Payment.Status.CAPTURED
-            """)
+    @Query("select p from Payment p where p.orderId = :orderId and p.paymentIntentId = :intentId\n"
+            + "  and p.status = com.laundry.payment.Payment.Status.CAPTURED\n")
     List<Payment> capturedFor(UUID orderId, UUID intentId);
 
     /** Khoản chuyển khoản (payOS / SePay) gần nhất của đơn có thông tin tài khoản người chuyển (để hoàn cho khách vãng lai). */
-    @Query("""
-            select p from Payment p where p.orderId = :orderId and p.method <> com.laundry.payment.Payment.Method.WALLET
-              and p.payerAccountNumber is not null order by p.receivedAt desc limit 1
-            """)
+    @Query("select p from Payment p where p.orderId = :orderId and p.method <> com.laundry.payment.Payment.Method.WALLET\n"
+            + "  and p.payerAccountNumber is not null order by p.receivedAt desc limit 1\n")
     Optional<Payment> lastPayerAccount(UUID orderId);
 }

@@ -1,6 +1,5 @@
 package com.laundry.order;
 
-import com.laundry.device.DeviceCommandService;
 import com.laundry.payment.PaymentService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -14,7 +13,9 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -41,29 +42,83 @@ public class OrderJobs {
     @Scheduled(fixedDelay = 15_000, initialDelay = 20_000)
     public void tick() {
         Instant now = clock.instant();
-        each("hold", orders.expiredHolds(now), booking::expireHold);
-        each("intent", payments.expiredIntents(), payments::expire);
-        each("no-show", orders.pastDeadlineNotStarted(List.of(Order.Status.CONFIRMED, Order.Status.IN_PROGRESS), now),
-                booking::noShow);
-        each("activation", legs.activationExpired(now).stream().map(OrderLeg::getId).toList(), runs::expireActivation);
-        each("dryer", legs.withStatus(OrderLeg.Status.SCHEDULED).stream()
-                .filter(l -> l.getLegNo() == 2 && l.getStartDeadlineAt() != null && l.getActivationCount() == 0)
-                .map(OrderLeg::getId).toList(), runs::activateDryerIfDue);
-        each("offline", offline.candidates(now), offline::reassign);
+        each("hold", orders.expiredHolds(now), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                booking.expireHold(id);
+            }
+        });
+        each("intent", payments.expiredIntents(), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                payments.expire(id);
+            }
+        });
+        List<UUID> noShows = orders.pastDeadlineNotStarted(List.of(Order.Status.CONFIRMED, Order.Status.IN_PROGRESS),
+                now);
+        each("no-show", noShows, new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                booking.noShow(id);
+            }
+        });
+        List<UUID> expiredActivations = new ArrayList<>();
+        for (OrderLeg l : legs.activationExpired(now)) {
+            expiredActivations.add(l.getId());
+        }
+        each("activation", expiredActivations, new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                runs.expireActivation(id);
+            }
+        });
+        // Máy sấy (chặng 2) đã có hạn bắt đầu mà chưa kích hoạt lần nào.
+        List<UUID> dryers = new ArrayList<>();
+        for (OrderLeg l : legs.withStatus(OrderLeg.Status.SCHEDULED)) {
+            if (l.getLegNo() == 2 && l.getStartDeadlineAt() != null && l.getActivationCount() == 0) {
+                dryers.add(l.getId());
+            }
+        }
+        each("dryer", dryers, new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                runs.activateDryerIfDue(id);
+            }
+        });
+        each("offline", offline.candidates(now), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                offline.reassign(id);
+            }
+        });
     }
 
     /** Hết thời gian lấy đồ: chặng xong, nhắn khách chưa bấm "Đã lấy hết đồ". Theo tham số của từng đơn nên lọc lại trong service. */
     @Scheduled(fixedDelay = 30_000, initialDelay = 25_000)
     public void unload() {
         Instant now = clock.instant();
-        each("unload", legs.unloadOver(now.minus(Duration.ofMinutes(1))).stream()
-                .filter(l -> unloadDue(l, now)).map(OrderLeg::getId).toList(), runs::unloadTimedOut);
+        List<UUID> due = new ArrayList<>();
+        for (OrderLeg l : legs.unloadOver(now.minus(Duration.ofMinutes(1)))) {
+            if (unloadDue(l, now)) {
+                due.add(l.getId());
+            }
+        }
+        each("unload", due, new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                runs.unloadTimedOut(id);
+            }
+        });
     }
 
     private boolean unloadDue(OrderLeg leg, Instant now) {
-        return orders.findById(leg.getOrderId())
-                .map(o -> leg.getFinishedAt().plus(Duration.ofMinutes(support.policy(o).unloadMinutes())).isBefore(now))
-                .orElse(false);
+        Optional<Order> found = orders.findById(leg.getOrderId());
+        if (!found.isPresent()) {
+            return false;
+        }
+        Order o = found.get();
+        Duration unloadTime = Duration.ofMinutes(support.policy(o).getUnloadMinutes());
+        return leg.getFinishedAt().plus(unloadTime).isBefore(now);
     }
 
     private static void each(String job, List<UUID> ids, Consumer<UUID> action) {
@@ -85,28 +140,34 @@ public class OrderJobs {
         private final OrderLegRepository legs;
         private final ReassignmentService reassignment;
         private final BookingSupport support;
-        private final Clock clock;
 
         List<UUID> candidates(Instant now) {
-            return jdbc.queryForList("""
-                    select l.id from order_legs l
-                    join orders o on o.id = l.order_id
-                    join machine_reservations r on r.id = l.reservation_id
-                    left join devices d on d.machine_id = l.machine_id and d.link_state = 'BOUND'
-                    where l.status = 'SCHEDULED' and o.status in ('CONFIRMED', 'IN_PROGRESS')
-                      and r.starts_at < ? and r.ends_at > ?
-                      and (d.id is null or (not d.online and coalesce(d.last_seen_at, 'epoch') < ?))
-                    """, UUID.class, Timestamp.from(now.plus(REASSIGN_AHEAD)), Timestamp.from(now),
+            String sql = "select l.id from order_legs l\n"
+                    + "join orders o on o.id = l.order_id\n"
+                    + "join machine_reservations r on r.id = l.reservation_id\n"
+                    + "left join devices d on d.machine_id = l.machine_id and d.link_state = 'BOUND'\n"
+                    + "where l.status = 'SCHEDULED' and o.status in ('CONFIRMED', 'IN_PROGRESS')\n"
+                    + "  and r.starts_at < ? and r.ends_at > ?\n"
+                    + "  and (d.id is null or (not d.online and coalesce(d.last_seen_at, 'epoch') < ?))\n";
+            return jdbc.queryForList(sql, UUID.class, Timestamp.from(now.plus(REASSIGN_AHEAD)), Timestamp.from(now),
                     Timestamp.from(now.minus(OFFLINE_GRACE)));
         }
 
         @Transactional
         public void reassign(UUID legId) {
             support.lockSchedule();
-            OrderLeg leg = legs.lock(legId).orElse(null);
-            if (leg == null || leg.getStatus() != OrderLeg.Status.SCHEDULED) return;
-            Order o = orders.lock(leg.getOrderId()).orElseThrow();
-            if (o.isOpen()) reassignment.reassign(o, leg, "Máy mất kết nối");
+            Optional<OrderLeg> found = legs.lock(legId);
+            if (!found.isPresent()) {
+                return;
+            }
+            OrderLeg leg = found.get();
+            if (leg.getStatus() != OrderLeg.Status.SCHEDULED) {
+                return;
+            }
+            Order o = orders.lock(leg.getOrderId()).get();
+            if (o.isOpen()) {
+                reassignment.reassign(o, leg, "Máy mất kết nối");
+            }
         }
     }
 }

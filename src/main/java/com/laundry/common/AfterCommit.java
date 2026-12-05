@@ -9,6 +9,17 @@ public final class AfterCommit {
     private AfterCommit() {
     }
 
+    /** Chạy khi transaction kết thúc (commit hoặc rollback), để dọn tài nguyên gắn với transaction. */
+    public static void cleanup(Runnable task) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                task.run();
+            }
+        });
+    }
+
     public static void run(Runnable task) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

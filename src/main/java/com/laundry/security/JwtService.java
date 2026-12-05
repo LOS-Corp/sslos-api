@@ -11,15 +11,18 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-/** Access token HS256: sub = userId, email, roles. Refresh token là mã ngẫu nhiên lưu DB (AuthService). */
+/**
+ * Access token HS256: sub = userId, email, roles, ver (phiên bản token của tài khoản, xem {@link TokenGate}).
+ * Refresh token là mã ngẫu nhiên lưu DB (AuthService).
+ */
 @Service
 public class JwtService {
 
@@ -45,6 +48,10 @@ public class JwtService {
     }
 
     public String issue(UUID userId, String email, Collection<Role> roles) {
+        return issue(userId, email, roles, 0);
+    }
+
+    public String issue(UUID userId, String email, Collection<Role> roles, int tokenVersion) {
         Instant now = clock.instant();
         return Jwts.builder()
                 .subject(userId.toString())
@@ -52,19 +59,36 @@ public class JwtService {
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(now.plusSeconds(expirationSeconds)))
                 .claim("email", email)
-                .claim("roles", roles.stream().map(Role::name).toList())
+                .claim("roles", roleNames(roles))
+                .claim("ver", tokenVersion)
                 .signWith(key)
                 .compact();
     }
 
-    public Optional<Actor.User> parse(String token) {
+    /** Tên các vai trò, giữ đúng thứ tự của tập vai trò. */
+    private static List<String> roleNames(Collection<Role> roles) {
+        List<String> names = new ArrayList<>();
+        for (Role role : roles) {
+            names.add(role.name());
+        }
+        return names;
+    }
+
+    /** Người dùng trong token; null nếu token sai / hết hạn. */
+    public Actor.User parse(String token) {
         try {
             Claims claims = Jwts.parser().verifyWith(key).requireIssuer(issuer)
-                    .clock(() -> Date.from(clock.instant())).build()
+                    .clock(new io.jsonwebtoken.Clock() {
+                        @Override
+                        public Date now() {
+                            return Date.from(clock.instant());
+                        }
+                    }).build()
                     .parseSignedClaims(token).getPayload();
             Set<Role> roles = EnumSet.noneOf(Role.class);
             Object raw = claims.get("roles");
-            if (raw instanceof List<?> list) {
+            if (raw instanceof List<?>) {
+                List<?> list = (List<?>) raw;
                 for (Object r : list) {
                     try {
                         roles.add(Role.valueOf(String.valueOf(r)));
@@ -73,10 +97,14 @@ public class JwtService {
                     }
                 }
             }
-            return Optional.of(new Actor.User(UUID.fromString(claims.getSubject()),
-                    claims.get("email", String.class), Set.copyOf(roles)));
+            UUID userId = UUID.fromString(claims.getSubject());
+            String email = claims.get("email", String.class);
+            // Token cấp trước V36 không có ver: coi là 0.
+            Object ver = claims.get("ver");
+            int tokenVersion = ver instanceof Number ? ((Number) ver).intValue() : 0;
+            return new Actor.User(userId, email, Set.copyOf(roles), tokenVersion);
         } catch (JwtException | IllegalArgumentException e) {
-            return Optional.empty();
+            return null;
         }
     }
 }

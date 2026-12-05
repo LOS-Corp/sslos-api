@@ -25,15 +25,11 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
 
     List<PaymentIntent> findByOrderIdOrderByCreatedAt(UUID orderId);
 
-    @Query("""
-            select i from PaymentIntent i where i.orderId = :orderId
-              and i.status = com.laundry.payment.PaymentIntent.Status.PENDING
-            """)
+    @Query("select i from PaymentIntent i where i.orderId = :orderId\n"
+            + "  and i.status = com.laundry.payment.PaymentIntent.Status.PENDING\n")
     List<PaymentIntent> pending(UUID orderId);
 
-    @Query("""
-            select i.id from PaymentIntent i where i.status = com.laundry.payment.PaymentIntent.Status.PENDING
-              and i.expiresAt < :now
-            """)
+    @Query("select i.id from PaymentIntent i where i.status = com.laundry.payment.PaymentIntent.Status.PENDING\n"
+            + "  and i.expiresAt < :now\n")
     List<UUID> expired(Instant now);
 }

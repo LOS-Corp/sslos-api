@@ -11,14 +11,26 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.laundry.notification.EmailTemplates;
+
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 @RestController
@@ -28,48 +40,137 @@ import java.util.Map;
 public class AuthController {
 
     private final AuthService service;
+    private final EmailVerificationService verification;
 
-    public record RegisterRequest(@NotBlank @Size(max = 120) String fullName,
-                                  @NotBlank @Email @Size(max = 254) String email,
-                                  @NotBlank String phone,
-                                  @NotBlank @Pattern(regexp = UserDtos.PASSWORD_REGEX,
-                                          message = UserDtos.PASSWORD_MESSAGE) String password) {
+    @Value("${app.customer-web-url:}")
+    private String customerWebUrl;
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ResendVerificationRequest {
+        @NotBlank
+        @Email
+        private final String email;
+
+        public ResendVerificationRequest(String email) {
+            this.email = email;
+        }
     }
 
-    public record LoginRequest(@NotBlank @Email String email, @NotBlank String password) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RegisterRequest {
+        @NotBlank
+        @Size(max = 120)
+        private final String fullName;
+        @NotBlank
+        @Email(regexp = UserDtos.EMAIL_REGEX, message = UserDtos.EMAIL_MESSAGE)
+        @Size(max = 254)
+        private final String email;
+        @NotBlank
+        private final String phone;
+        @NotBlank
+        @Pattern(regexp = UserDtos.PASSWORD_REGEX, message = UserDtos.PASSWORD_MESSAGE)
+        private final String password;
+
+        public RegisterRequest(String fullName, String email, String phone, String password) {
+            this.fullName = fullName;
+            this.email = email;
+            this.phone = phone;
+            this.password = password;
+        }
     }
 
-    public record RefreshRequest(@NotBlank String refreshToken) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LoginRequest {
+        @NotBlank
+        @Email
+        private final String email;
+        @NotBlank
+        private final String password;
+
+        public LoginRequest(String email, String password) {
+            this.email = email;
+            this.password = password;
+        }
     }
 
-    public record ForgotRequest(@NotBlank @Email String email) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RefreshRequest {
+        @NotBlank
+        private final String refreshToken;
+
+        public RefreshRequest(String refreshToken) {
+            this.refreshToken = refreshToken;
+        }
     }
 
-    public record ResetRequest(@NotBlank String token,
-                               @NotBlank @Pattern(regexp = UserDtos.PASSWORD_REGEX,
-                                       message = UserDtos.PASSWORD_MESSAGE) String newPassword) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ForgotRequest {
+        @NotBlank
+        @Email
+        private final String email;
+
+        public ForgotRequest(String email) {
+            this.email = email;
+        }
     }
 
-    public record ChangeRequest(@NotBlank String currentPassword,
-                                @NotBlank @Pattern(regexp = UserDtos.PASSWORD_REGEX,
-                                        message = UserDtos.PASSWORD_MESSAGE) String newPassword) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ResetRequest {
+        @NotBlank
+        private final String token;
+        @NotBlank
+        @Pattern(regexp = UserDtos.PASSWORD_REGEX, message = UserDtos.PASSWORD_MESSAGE)
+        private final String newPassword;
+
+        public ResetRequest(String token, String newPassword) {
+            this.token = token;
+            this.newPassword = newPassword;
+        }
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ChangeRequest {
+        @NotBlank
+        private final String currentPassword;
+        @NotBlank
+        @Pattern(regexp = UserDtos.PASSWORD_REGEX, message = UserDtos.PASSWORD_MESSAGE)
+        private final String newPassword;
+
+        public ChangeRequest(String currentPassword, String newPassword) {
+            this.currentPassword = currentPassword;
+            this.newPassword = newPassword;
+        }
     }
 
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Khách tạo tài khoản (vai trò CUSTOMER, có ví)")
     public UserView register(@Valid @RequestBody RegisterRequest body) {
-        return service.register(body.fullName(), body.email(), body.phone(), body.password());
+        return service.register(body.getFullName(), body.getEmail(), body.getPhone(), body.getPassword());
     }
 
     @PostMapping("/login")
     public AuthService.AuthTokens login(@Valid @RequestBody LoginRequest body, HttpServletRequest http) {
-        return service.login(body.email(), body.password(), http.getHeader("User-Agent"), http.getRemoteAddr());
+        return service.login(body.getEmail(), body.getPassword(), http.getHeader("User-Agent"), http.getRemoteAddr());
     }
 
     @PostMapping("/refresh")
     public AuthService.AuthTokens refresh(@Valid @RequestBody RefreshRequest body, HttpServletRequest http) {
-        return service.refresh(body.refreshToken(), http.getHeader("User-Agent"), http.getRemoteAddr());
+        return service.refresh(body.getRefreshToken(), http.getHeader("User-Agent"), http.getRemoteAddr());
     }
 
     @PostMapping("/logout")
@@ -78,21 +179,54 @@ public class AuthController {
         return Map.of("message", "Đã đăng xuất");
     }
 
+    @GetMapping(value = "/verify-email", produces = MediaType.TEXT_HTML_VALUE)
+    @Operation(summary = "Khách bấm liên kết trong email đăng ký: xác thực email, trả trang báo kết quả")
+    public ResponseEntity<String> verifyEmail(@RequestParam(name = "token", required = false) String token) {
+        EmailVerificationService.Result result = verification.verify(token);
+        // Trang Tài khoản khi chưa đăng nhập có nút Đăng nhập mở ngay form.
+        String login = customerWebUrl == null || customerWebUrl.isBlank() ? null
+                : customerWebUrl.replaceAll("/+$", "") + "/account";
+        String html;
+        if (result == EmailVerificationService.Result.INVALID) {
+            html = EmailTemplates.page("Liên kết không còn dùng được",
+                    "Liên kết xác thực đã hết hạn hoặc đã được thay bằng liên kết mới. Đăng nhập lại, hệ thống sẽ gửi"
+                            + " liên kết mới tới email của bạn.", "Đăng nhập", login);
+        } else {
+            html = EmailTemplates.page("Đã xác thực email",
+                    result == EmailVerificationService.Result.VERIFIED
+                            ? "Email của bạn đã được xác thực. Giờ bạn có thể đăng nhập LaundryOS để đặt máy."
+                            : "Email này đã được xác thực trước đó. Bạn có thể đăng nhập LaundryOS.",
+                    "Đăng nhập", login);
+        }
+        return ResponseEntity.status(result == EmailVerificationService.Result.INVALID ? HttpStatus.BAD_REQUEST : HttpStatus.OK)
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .contentType(new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8))
+                .body(html);
+    }
+
+    @PostMapping("/resend-verification")
+    @Operation(summary = "Gửi lại email xác thực (tối đa 1 lần/phút); luôn trả cùng một câu")
+    public Map<String, String> resendVerification(@Valid @RequestBody ResendVerificationRequest body) {
+        verification.resend(body.getEmail());
+        return Map.of("message", "Nếu email đã đăng ký và chưa xác thực, bạn sẽ nhận được email xác thực mới");
+    }
+
     @PostMapping("/forgot-password")
     public Map<String, String> forgot(@Valid @RequestBody ForgotRequest body) {
-        service.forgotPassword(body.email());
+        service.forgotPassword(body.getEmail());
         return Map.of("message", "Nếu email đã đăng ký, bạn sẽ nhận được hướng dẫn đặt lại mật khẩu");
     }
 
     @PostMapping("/reset-password")
     public Map<String, String> reset(@Valid @RequestBody ResetRequest body) {
-        service.resetPassword(body.token(), body.newPassword());
+        service.resetPassword(body.getToken(), body.getNewPassword());
         return Map.of("message", "Đã đặt lại mật khẩu");
     }
 
     @PostMapping("/change-password")
-    public Map<String, String> change(@Valid @RequestBody ChangeRequest body) {
-        service.changePassword(Actor.userId(), body.currentPassword(), body.newPassword());
-        return Map.of("message", "Đã đổi mật khẩu");
+    @Operation(summary = "Đổi mật khẩu: mọi phiên khác bị đăng xuất ngay; trả cặp token mới cho thiết bị đang đổi")
+    public AuthService.AuthTokens change(@Valid @RequestBody ChangeRequest body, HttpServletRequest http) {
+        return service.changePassword(Actor.userId(), body.getCurrentPassword(), body.getNewPassword(),
+                http.getHeader("User-Agent"), http.getRemoteAddr());
     }
 }

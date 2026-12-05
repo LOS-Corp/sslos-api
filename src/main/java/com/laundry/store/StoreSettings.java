@@ -49,8 +49,8 @@ public class StoreSettings {
 
     private int depositPercent;
     private int depositRoundingVnd;
-    private int freeCancelBeforeMinutes;
-    private int freeCancelAfterBookingMinutes;
+    /** Đổi giờ miễn phí 1 lần, trước giờ bắt đầu bấy nhiêu phút. */
+    private int rescheduleBeforeMinutes;
     private int violationThreshold;
     private int violationWindowDays;
     private int violationPenaltyDays;
@@ -65,17 +65,18 @@ public class StoreSettings {
     private BigDecimal laundryWeightStepKg;
     private int laundryStandardHours;
     private int laundryExpressHours;
-    private int laundryExpressSurchargePercent;
+    /** Phụ phí giặt nhanh cố định mỗi đơn (đ). */
+    private long laundryExpressFeeVnd;
     private int laundryFreeStorageHours;
     private long laundryStorageFeePerDay;
     private int laundryCompensationMultiplier;
     private int laundryComplaintWindowHours;
 
-    private long staffRefundLimitVnd;
-
-    // V5: chi phí trung bình một lượt máy, chỉ dùng ước tính lợi nhuận
-    private long washCostPerRunVnd;
-    private long dryCostPerRunVnd;
+    // V27: mã giảm giá thưởng check-out (khách xác nhận lấy hết đồ, lồng sạch ở kiosk)
+    private boolean checkoutRewardEnabled;
+    private long checkoutRewardVnd;
+    private int voucherValidDays;
+    private long voucherMinOrderVnd;
 
     @UpdateTimestamp
     private Instant updatedAt;

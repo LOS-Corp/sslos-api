@@ -6,8 +6,6 @@ import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.order.Order;
 import com.laundry.order.OrderRepository;
-import com.laundry.refund.Refund;
-import com.laundry.refund.RefundService;
 import com.laundry.security.Actor;
 import com.laundry.wallet.Wallet;
 import com.laundry.wallet.WalletService;
@@ -49,7 +47,6 @@ public class PaymentService {
     private final PaymentRepository payments;
     private final OrderRepository orders;
     private final WalletService wallets;
-    private final RefundService refunds;
     private final PaymentGateways gateways;
     private final ApplicationEventPublisher events;
     private final JdbcTemplate jdbc;
@@ -66,8 +63,13 @@ public class PaymentService {
         Instant now = clock.instant();
         if (!expiresAt.isAfter(now)) throw new BusinessException(ErrorCode.PAYMENT_EXPIRED);
         if (purpose != PaymentIntent.Purpose.DRYER_EXTENSION) {
-            intents.pending(order.getId()).stream().filter(i -> i.getPurpose() == purpose
-                    || isOrderPayment(i.getPurpose()) && isOrderPayment(purpose)).forEach(this::cancelInternal);
+            for (PaymentIntent i : intents.pending(order.getId())) {
+                boolean samePurpose = i.getPurpose() == purpose
+                        || isOrderPayment(i.getPurpose()) && isOrderPayment(purpose);
+                if (samePurpose) {
+                    cancelInternal(i);
+                }
+            }
             intents.flush();
         }
         PaymentIntent intent = new PaymentIntent();
@@ -75,14 +77,24 @@ public class PaymentService {
         intent.setPurpose(purpose);
         intent.setAmount(amount);
         intent.setExpiresAt(expiresAt);
-        Actor.current().ifPresent(a -> {
-            if (a instanceof Actor.User u) intent.setCreatedBy(u.id());
-            if (a instanceof Actor.Kiosk k) intent.setKioskId(k.id());
-        });
+        Actor a = Actor.current();
+        if (a != null) {
+            if (a instanceof Actor.User) {
+                Actor.User u = (Actor.User) a;
+                intent.setCreatedBy(u.getId());
+            }
+            if (a instanceof Actor.Kiosk) {
+                Actor.Kiosk k = (Actor.Kiosk) a;
+                intent.setKioskId(k.getId());
+            }
+        }
+        // Ví chỉ dùng khi đủ trả toàn bộ: không trừ một phần ví rồi bỏ dở phần chuyển khoản (không có hoàn tiền để trả lại).
         long fromWallet = 0;
         if (useWallet && order.getCustomerId() != null && wallets.exists(order.getCustomerId())) {
             Wallet w = wallets.get(order.getCustomerId());
-            fromWallet = Math.min(w.getBalance(), amount);
+            if (w.getBalance() >= amount) {
+                fromWallet = amount;
+            }
         }
         intent.setWalletAmount(fromWallet);
         intent.setGatewayAmount(amount - fromWallet);
@@ -101,16 +113,16 @@ public class PaymentService {
         Long code = jdbc.queryForObject("select nextval('payos_order_code_seq')", Long.class);
         intent.setPayosOrderCode(code);
         PaymentGateways.Created link = gateways.create(code, intent.getGatewayAmount(), "SSLOS " + order.getCode(), expiresAt);
-        intent.setGateway(link.gateway());
-        intent.setCheckoutUrl(link.checkoutUrl());
-        intent.setQrCode(link.qrCode());
-        intent.setPayosPaymentLinkId(link.paymentLinkId());
+        intent.setGateway(link.getGateway());
+        intent.setCheckoutUrl(link.getCheckoutUrl());
+        intent.setQrCode(link.getQrCode());
+        intent.setPayosPaymentLinkId(link.getPaymentLinkId());
         return intent;
     }
 
     /** Tiền payOS về (webhook). */
     @Transactional
-    public Optional<Payment> onGatewayPaid(long orderCode, long amount, String reference, String payerBin,
+    public Payment onGatewayPaid(long orderCode, long amount, String reference, String payerBin,
                                            String payerAccount, String payerName, Long webhookEventId) {
         return onGatewayPaid(Payment.Method.PAYOS, orderCode, amount, reference, payerBin, payerAccount, payerName,
                 webhookEventId);
@@ -121,87 +133,122 @@ public class PaymentService {
      * {@code reference} là mã giao dịch của cổng: cùng mã chỉ ghi một lần. Trả về payment đã ghi (CAPTURED hoặc REJECTED).
      */
     @Transactional
-    public Optional<Payment> onGatewayPaid(Payment.Method method, long orderCode, long amount, String reference,
-                                           String payerBin, String payerAccount, String payerName, Long webhookEventId) {
-        if (amount <= 0 || reference == null || reference.isBlank()) return Optional.empty();
+    public Payment onGatewayPaid(Payment.Method method, long orderCode, long amount, String reference,
+                                 String payerBin, String payerAccount, String payerName, Long webhookEventId) {
+        if (amount <= 0 || reference == null || reference.isBlank()) {
+            return null;
+        }
         List<UUID> seen = jdbc.queryForList("select id from payments where method = ? and provider_reference = ?",
                 UUID.class, method.name(), reference);
-        if (!seen.isEmpty()) return Optional.empty();   // cùng giao dịch ngân hàng: đã xử lý
+        if (!seen.isEmpty()) {
+            return null;   // cùng giao dịch ngân hàng: đã xử lý
+        }
         Instant now = clock.instant();
         Optional<PaymentIntent> found = intents.lockByOrderCode(orderCode);
-        Payment p = newPayment(found.map(PaymentIntent::getOrderId).orElse(null),
-                found.map(PaymentIntent::getId).orElse(null), method, amount, now);
+        UUID intentOrderId = null;
+        UUID intentId = null;
+        if (found.isPresent()) {
+            intentOrderId = found.get().getOrderId();
+            intentId = found.get().getId();
+        }
+        Payment p = newPayment(intentOrderId, intentId, method, amount, now);
         p.setProviderReference(reference);
         p.setPayerBankBin(payerBin);
         p.setPayerAccountNumber(payerAccount);
         p.setPayerAccountName(payerName);
         p.setWebhookEventId(webhookEventId);
-        if (found.isEmpty()) {
-            return Optional.of(reject(p, Payment.RejectReason.UNKNOWN_ORDER, Refund.Reason.AMOUNT_MISMATCH));
+        if (!found.isPresent()) {
+            return reject(p, Payment.RejectReason.UNKNOWN_ORDER);
         }
         PaymentIntent intent = found.get();
         if (intent.getStatus() == PaymentIntent.Status.PAID) {
-            return Optional.of(reject(p, Payment.RejectReason.INTENT_CLOSED, Refund.Reason.LATE_PAYMENT));
+            return reject(p, Payment.RejectReason.INTENT_CLOSED);
         }
         if (intent.getStatus() != PaymentIntent.Status.PENDING
                 || now.isAfter(intent.getExpiresAt().plusSeconds(LATE_TOLERANCE_SECONDS))) {
-            return Optional.of(reject(p, Payment.RejectReason.LATE, Refund.Reason.LATE_PAYMENT));
+            return reject(p, Payment.RejectReason.LATE);
         }
         if (amount != intent.getGatewayAmount()) {
-            return Optional.of(reject(p, Payment.RejectReason.AMOUNT_MISMATCH, Refund.Reason.AMOUNT_MISMATCH));
+            return reject(p, Payment.RejectReason.AMOUNT_MISMATCH);
         }
-        Order order = orders.lock(intent.getOrderId()).orElseThrow();
+        Order order = orders.lock(intent.getOrderId()).get();
         p.setStatus(Payment.Status.CAPTURED);
         payments.saveAndFlush(p);
         order.setPaidAmount(order.getPaidAmount() + amount);
         markPaid(intent, now);
-        return Optional.of(p);
+        return p;
     }
 
     /**
      * Khách đổi cổng thanh toán của phiếu đang chờ (payOS ↔ SePay): phiếu giữ nguyên số tiền, phần ví đã trừ và hạn;
      * phần chuyển khoản được tạo lại ở cổng mới với mã mới, link ở cổng cũ bị hủy. Tiền về theo mã cũ sau đó không khớp
-     * phiếu nào nên tự bị từ chối và hoàn.
+     * phiếu nào nên tự bị từ chối (không hoàn tự động).
      */
     @Transactional
     public PaymentIntent switchGateway(UUID intentId, PaymentIntent.Gateway gateway) {
         if (gateway == null || !gateways.available().contains(gateway)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Cổng thanh toán này chưa được bật");
         }
-        PaymentIntent i = intents.lock(intentId).orElseThrow(() -> BusinessException.notFound("phiếu thu"));
+        Optional<PaymentIntent> locked = intents.lock(intentId);
+        if (!locked.isPresent()) {
+            throw BusinessException.notFound("phiếu thu");
+        }
+        PaymentIntent i = locked.get();
         if (i.getStatus() != PaymentIntent.Status.PENDING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Phiếu thanh toán không còn chờ trả");
         }
         if (i.getGatewayAmount() == 0 || gateway == i.getGateway()) return i;
         if (!clock.instant().isBefore(i.getExpiresAt())) throw new BusinessException(ErrorCode.PAYMENT_EXPIRED);
-        PaymentIntent.Gateway oldGateway = i.getGateway();
-        Long oldCode = i.getPayosOrderCode();
-        String orderCode = orders.findById(i.getOrderId()).map(Order::getCode).orElse("");
+        final PaymentIntent.Gateway oldGateway = i.getGateway();
+        final Long oldCode = i.getPayosOrderCode();
+        String orderCode = "";
+        Optional<Order> order = orders.findById(i.getOrderId());
+        if (order.isPresent() && order.get().getCode() != null) {
+            orderCode = order.get().getCode();
+        }
         Long code = jdbc.queryForObject("select nextval('payos_order_code_seq')", Long.class);
         PaymentGateways.Created link = gateways.create(gateway, code, i.getGatewayAmount(), "SSLOS " + orderCode, i.getExpiresAt());
         i.setPayosOrderCode(code);
-        i.setGateway(link.gateway());
-        i.setCheckoutUrl(link.checkoutUrl());
-        i.setQrCode(link.qrCode());
-        i.setPayosPaymentLinkId(link.paymentLinkId());
-        AfterCommit.run(() -> gateways.cancel(oldGateway, oldCode, "Khách đổi cổng thanh toán"));
+        i.setGateway(link.getGateway());
+        i.setCheckoutUrl(link.getCheckoutUrl());
+        i.setQrCode(link.getQrCode());
+        i.setPayosPaymentLinkId(link.getPaymentLinkId());
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                gateways.cancel(oldGateway, oldCode, "Khách đổi cổng thanh toán");
+            }
+        });
         return i;
     }
 
     /** Phiếu quá hạn: EXPIRED, hủy link payOS (SePay không có link), báo module đơn. */
     @Transactional
     public void expire(UUID intentId) {
-        intents.lock(intentId).filter(i -> i.getStatus() == PaymentIntent.Status.PENDING).ifPresent(i -> {
-            i.setStatus(PaymentIntent.Status.EXPIRED);
-            AfterCommit.run(() -> gateways.cancel(i, "Hết hạn"));
-            events.publishEvent(new PaymentEvents.IntentExpired(i.getId(), i.getOrderId(), i.getPurpose()));
+        Optional<PaymentIntent> locked = intents.lock(intentId);
+        if (!locked.isPresent()) {
+            return;
+        }
+        final PaymentIntent i = locked.get();
+        if (i.getStatus() != PaymentIntent.Status.PENDING) {
+            return;
+        }
+        i.setStatus(PaymentIntent.Status.EXPIRED);
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                gateways.cancel(i, "Hết hạn");
+            }
         });
+        events.publishEvent(new PaymentEvents.IntentExpired(i.getId(), i.getOrderId(), i.getPurpose()));
     }
 
     /** Hủy các phiếu đang mở của đơn (đơn bị hủy / nhả chỗ). */
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelPending(UUID orderId) {
-        intents.pending(orderId).forEach(this::cancelInternal);
+        for (PaymentIntent i : intents.pending(orderId)) {
+            cancelInternal(i);
+        }
     }
 
     public List<UUID> expiredIntents() {
@@ -217,13 +264,22 @@ public class PaymentService {
     }
 
     public PaymentIntent intent(UUID id) {
-        return intents.findById(id).orElseThrow(() -> BusinessException.notFound("phiếu thu"));
+        Optional<PaymentIntent> found = intents.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("phiếu thu");
+        }
+        return found.get();
     }
 
     /** Tổng đã trừ ví cho một phiếu (để hoàn khi phiếu bị bỏ dở). */
     public long walletCaptured(UUID orderId, UUID intentId) {
-        return payments.capturedFor(orderId, intentId).stream()
-                .filter(p -> p.getMethod() == Payment.Method.WALLET).mapToLong(Payment::getAmount).sum();
+        long total = 0;
+        for (Payment p : payments.capturedFor(orderId, intentId)) {
+            if (p.getMethod() == Payment.Method.WALLET) {
+                total += p.getAmount();
+            }
+        }
+        return total;
     }
 
     private void markPaid(PaymentIntent intent, Instant now) {
@@ -232,19 +288,27 @@ public class PaymentService {
         events.publishEvent(new PaymentEvents.IntentPaid(intent.getId(), intent.getOrderId(), intent.getPurpose()));
     }
 
-    private Payment reject(Payment p, Payment.RejectReason why, Refund.Reason refundReason) {
+    /**
+     * Tiền về nhưng không ghi nhận cho đơn (muộn / sai số tiền / không rõ phiếu): ghi lại để chủ cửa hàng đối soát. Không
+     * hoàn tự động; khách gửi báo lỗi loại Hoàn tiền, chủ cửa hàng tự chuyển khoản trả.
+     */
+    private Payment reject(Payment p, Payment.RejectReason why) {
         p.setStatus(Payment.Status.REJECTED);
         p.setRejectReason(why);
         payments.saveAndFlush(p);
         log.warn("Payment {} rejected ({}): {} đ ref {}", p.getReceiptNo(), why, p.getAmount(), p.getProviderReference());
-        refunds.forRejectedPayment(p, refundReason);
         return p;
     }
 
-    private void cancelInternal(PaymentIntent i) {
+    private void cancelInternal(final PaymentIntent i) {
         if (i.getStatus() != PaymentIntent.Status.PENDING) return;
         i.setStatus(PaymentIntent.Status.CANCELLED);
-        AfterCommit.run(() -> gateways.cancel(i, "Thay bằng phiếu mới"));
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                gateways.cancel(i, "Thay bằng phiếu mới");
+            }
+        });
     }
 
     private Payment newPayment(UUID orderId, UUID intentId, Payment.Method method, long amount, Instant now) {

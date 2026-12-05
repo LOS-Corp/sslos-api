@@ -9,7 +9,10 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -22,27 +25,112 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.function.Function;
 
 public final class WalletControllers {
 
     private WalletControllers() {
     }
 
-    public record WalletView(long balance, long heldBalance) {
-    }
+    /** Đổi dòng sổ cái thành dữ liệu trả về (dùng cho trang kết quả). */
+    private static final Function<WalletTransaction, EntryView> TO_ENTRY_VIEW =
+            new Function<WalletTransaction, EntryView>() {
+                @Override
+                public EntryView apply(WalletTransaction t) {
+                    return EntryView.of(t);
+                }
+            };
 
-    public record EntryView(UUID id, WalletTransaction.Type type, long amount, long heldDelta, long balanceAfter,
-                            UUID refundId, UUID paymentId, UUID withdrawalId, String note, Instant createdAt) {
-        static EntryView of(WalletTransaction t) {
-            return new EntryView(t.getId(), t.getEntryType(), t.getAmount(), t.getHeldDelta(), t.getBalanceAfter(),
-                    t.getRefundId(), t.getPaymentId(), t.getWithdrawalId(), t.getNote(), t.getCreatedAt());
+    /** Đổi yêu cầu rút thành dữ liệu trả về (dùng cho trang kết quả). */
+    private static final Function<WalletWithdrawal, WithdrawalView> TO_WITHDRAWAL_VIEW =
+            new Function<WalletWithdrawal, WithdrawalView>() {
+                @Override
+                public WithdrawalView apply(WalletWithdrawal w) {
+                    return WithdrawalView.of(w);
+                }
+            };
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class WalletView {
+        private final long balance;
+        private final long heldBalance;
+
+        public WalletView(long balance, long heldBalance) {
+            this.balance = balance;
+            this.heldBalance = heldBalance;
         }
     }
 
-    public record WithdrawalView(UUID id, UUID userId, long amount, String bankBin, String bankName,
-                                 String accountNumber, String accountName, WalletWithdrawal.Status status,
-                                 Instant requestedAt, Instant dueAt, Instant processedAt, String transferReference,
-                                 UUID proofAttachmentId, String rejectReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class EntryView {
+        private final UUID id;
+        private final WalletTransaction.Type type;
+        private final long amount;
+        private final long heldDelta;
+        private final long balanceAfter;
+        private final UUID paymentId;
+        private final UUID withdrawalId;
+        private final String note;
+        private final Instant createdAt;
+
+        public EntryView(UUID id, WalletTransaction.Type type, long amount, long heldDelta, long balanceAfter, UUID paymentId, UUID withdrawalId, String note, Instant createdAt) {
+            this.id = id;
+            this.type = type;
+            this.amount = amount;
+            this.heldDelta = heldDelta;
+            this.balanceAfter = balanceAfter;
+            this.paymentId = paymentId;
+            this.withdrawalId = withdrawalId;
+            this.note = note;
+            this.createdAt = createdAt;
+        }
+
+        static EntryView of(WalletTransaction t) {
+            return new EntryView(t.getId(), t.getEntryType(), t.getAmount(), t.getHeldDelta(), t.getBalanceAfter(),
+                    t.getPaymentId(), t.getWithdrawalId(), t.getNote(), t.getCreatedAt());
+        }
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class WithdrawalView {
+        private final UUID id;
+        private final UUID userId;
+        private final long amount;
+        private final String bankBin;
+        private final String bankName;
+        private final String accountNumber;
+        private final String accountName;
+        private final WalletWithdrawal.Status status;
+        private final Instant requestedAt;
+        private final Instant dueAt;
+        private final Instant processedAt;
+        private final String transferReference;
+        private final UUID proofAttachmentId;
+        private final String rejectReason;
+
+        public WithdrawalView(UUID id, UUID userId, long amount, String bankBin, String bankName, String accountNumber, String accountName, WalletWithdrawal.Status status, Instant requestedAt, Instant dueAt, Instant processedAt, String transferReference, UUID proofAttachmentId, String rejectReason) {
+            this.id = id;
+            this.userId = userId;
+            this.amount = amount;
+            this.bankBin = bankBin;
+            this.bankName = bankName;
+            this.accountNumber = accountNumber;
+            this.accountName = accountName;
+            this.status = status;
+            this.requestedAt = requestedAt;
+            this.dueAt = dueAt;
+            this.processedAt = processedAt;
+            this.transferReference = transferReference;
+            this.proofAttachmentId = proofAttachmentId;
+            this.rejectReason = rejectReason;
+        }
+
         static WithdrawalView of(WalletWithdrawal w) {
             return new WithdrawalView(w.getId(), w.getUserId(), w.getAmount(), w.getBankBin(), w.getBankName(),
                     w.getBankAccountNumber(), w.getBankAccountName(), w.getStatus(), w.getRequestedAt(), w.getDueAt(),
@@ -50,17 +138,58 @@ public final class WalletControllers {
         }
     }
 
-    public record WithdrawBody(@Min(10_000) long amount,
-                               @NotBlank @Size(max = 10) String bankBin,
-                               @Size(max = 120) String bankName,
-                               @NotBlank @Size(max = 30) String accountNumber,
-                               @NotBlank @Size(max = 120) String accountName) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class WithdrawBody {
+        @Min(10_000)
+        private final long amount;
+        @NotBlank
+        @Size(max = 10)
+        private final String bankBin;
+        @Size(max = 120)
+        private final String bankName;
+        @NotBlank
+        @Size(max = 30)
+        private final String accountNumber;
+        @NotBlank
+        @Size(max = 120)
+        private final String accountName;
+
+        public WithdrawBody(long amount, String bankBin, String bankName, String accountNumber, String accountName) {
+            this.amount = amount;
+            this.bankBin = bankBin;
+            this.bankName = bankName;
+            this.accountNumber = accountNumber;
+            this.accountName = accountName;
+        }
     }
 
-    public record CompleteBody(@NotNull UUID proofAttachmentId, @Size(max = 100) String transferReference) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CompleteBody {
+        @NotNull
+        private final UUID proofAttachmentId;
+        @Size(max = 100)
+        private final String transferReference;
+
+        public CompleteBody(UUID proofAttachmentId, String transferReference) {
+            this.proofAttachmentId = proofAttachmentId;
+            this.transferReference = transferReference;
+        }
     }
 
-    public record RejectBody(@NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RejectBody {
+        @NotBlank
+        private final String reason;
+
+        public RejectBody(String reason) {
+            this.reason = reason;
+        }
     }
 
     @RestController
@@ -81,21 +210,21 @@ public final class WalletControllers {
         public PageResponse<EntryView> transactions(@RequestParam(defaultValue = "0") int page,
                                                     @RequestParam(defaultValue = "20") int size) {
             return PageResponse.of(ledger.findByUserIdOrderByCreatedAtDesc(Actor.userId(),
-                    PageRequest.of(page, Math.min(size, 100))), EntryView::of);
+                    PageRequest.of(page, Math.min(size, 100))), TO_ENTRY_VIEW);
         }
 
         @GetMapping("/api/wallet/withdrawals")
         public PageResponse<WithdrawalView> myWithdrawals(@RequestParam(defaultValue = "0") int page,
                                                           @RequestParam(defaultValue = "20") int size) {
-            return PageResponse.of(withdrawals.mine(Actor.userId(), page, size), WithdrawalView::of);
+            return PageResponse.of(withdrawals.mine(Actor.userId(), page, size), TO_WITHDRAWAL_VIEW);
         }
 
         @PostMapping("/api/wallet/withdrawals")
         @ResponseStatus(HttpStatus.CREATED)
         @Operation(summary = "Yêu cầu rút ví về ngân hàng; số tiền bị giữ ngay")
         public WithdrawalView withdraw(@Valid @RequestBody WithdrawBody body) {
-            return WithdrawalView.of(withdrawals.request(Actor.userId(), new WithdrawalService.Request(body.amount(),
-                    body.bankBin(), body.bankName(), body.accountNumber(), body.accountName())));
+            return WithdrawalView.of(withdrawals.request(Actor.userId(), new WithdrawalService.Request(body.getAmount(),
+                    body.getBankBin(), body.getBankName(), body.getAccountNumber(), body.getAccountName())));
         }
 
         @PostMapping("/api/wallet/withdrawals/{id}/cancel")
@@ -114,18 +243,18 @@ public final class WalletControllers {
         public PageResponse<WithdrawalView> list(@RequestParam(defaultValue = "PENDING") WalletWithdrawal.Status status,
                                                  @RequestParam(defaultValue = "0") int page,
                                                  @RequestParam(defaultValue = "50") int size) {
-            return PageResponse.of(withdrawals.byStatus(status, page, size), WithdrawalView::of);
+            return PageResponse.of(withdrawals.byStatus(status, page, size), TO_WITHDRAWAL_VIEW);
         }
 
         @PostMapping("/api/owner/withdrawals/{id}/complete")
         @Operation(summary = "Đã chuyển khoản: tải chứng từ (ownerType WITHDRAWAL) trước rồi gửi id của nó")
         public WithdrawalView complete(@PathVariable UUID id, @Valid @RequestBody CompleteBody body) {
-            return WithdrawalView.of(withdrawals.complete(id, body.proofAttachmentId(), body.transferReference()));
+            return WithdrawalView.of(withdrawals.complete(id, body.getProofAttachmentId(), body.getTransferReference()));
         }
 
         @PostMapping("/api/owner/withdrawals/{id}/reject")
         public WithdrawalView reject(@PathVariable UUID id, @Valid @RequestBody RejectBody body) {
-            return WithdrawalView.of(withdrawals.reject(id, body.reason()));
+            return WithdrawalView.of(withdrawals.reject(id, body.getReason()));
         }
     }
 }

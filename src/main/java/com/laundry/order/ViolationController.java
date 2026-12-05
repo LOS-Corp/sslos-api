@@ -7,8 +7,13 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -17,6 +22,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -46,19 +53,85 @@ public class ViolationController {
      * recentCount: số lần vi phạm trong cửa sổ đang tính; prepayPenalty: đang bị buộc trả 100% theo chính sách;
      * bookingBannedUntil: đang bị khóa đặt lịch thủ công.
      */
-    public record ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus,
-                               long totalCount, long recentCount, long noShowCount, long lateCancelCount,
-                               Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil,
-                               String bookingBanReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ViolatorView {
+        private final UUID userId;
+        private final String fullName;
+        private final String email;
+        private final String phone;
+        private final String accountStatus;
+        private final long totalCount;
+        private final long recentCount;
+        private final long noShowCount;
+        private final Instant lastViolationAt;
+        private final boolean prepayPenalty;
+        private final Instant bookingBannedUntil;
+        private final String bookingBanReason;
+
+        public ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus, long totalCount, long recentCount, long noShowCount, Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil, String bookingBanReason) {
+            this.userId = userId;
+            this.fullName = fullName;
+            this.email = email;
+            this.phone = phone;
+            this.accountStatus = accountStatus;
+            this.totalCount = totalCount;
+            this.recentCount = recentCount;
+            this.noShowCount = noShowCount;
+            this.lastViolationAt = lastViolationAt;
+            this.prepayPenalty = prepayPenalty;
+            this.bookingBannedUntil = bookingBannedUntil;
+            this.bookingBanReason = bookingBanReason;
+        }
     }
 
-    public record ViolationSummary(int threshold, int windowDays, int penaltyDays, long violators, long penalized,
-                                   long banned, List<ViolatorView> items) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ViolationSummary {
+        private final int threshold;
+        private final int windowDays;
+        private final int penaltyDays;
+        private final long violators;
+        private final long penalized;
+        private final long banned;
+        private final List<ViolatorView> items;
+
+        public ViolationSummary(int threshold, int windowDays, int penaltyDays, long violators, long penalized, long banned, List<ViolatorView> items) {
+            this.threshold = threshold;
+            this.windowDays = windowDays;
+            this.penaltyDays = penaltyDays;
+            this.violators = violators;
+            this.penalized = penalized;
+            this.banned = banned;
+            this.items = items;
+        }
     }
 
-    public record ViolationOrder(UUID orderId, String code, String service, String cancellationKind,
-                                 Instant scheduledStartAt, Instant cancelledAt, long paidAmount, long forfeitedAmount,
-                                 String cancelReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ViolationOrder {
+        private final UUID orderId;
+        private final String code;
+        private final String service;
+        private final String cancellationKind;
+        private final Instant scheduledStartAt;
+        private final Instant cancelledAt;
+        private final long paidAmount;
+        private final String cancelReason;
+
+        public ViolationOrder(UUID orderId, String code, String service, String cancellationKind, Instant scheduledStartAt, Instant cancelledAt, long paidAmount, String cancelReason) {
+            this.orderId = orderId;
+            this.code = code;
+            this.service = service;
+            this.cancellationKind = cancellationKind;
+            this.scheduledStartAt = scheduledStartAt;
+            this.cancelledAt = cancelledAt;
+            this.paidAmount = paidAmount;
+            this.cancelReason = cancelReason;
+        }
     }
 
     @GetMapping("/api/admin/violations")
@@ -72,64 +145,126 @@ public class ViolationController {
         Instant since = now.minus(Duration.ofDays(s.getViolationWindowDays() + s.getViolationPenaltyDays()));
         String like = "%" + (q == null ? "" : q.trim().toLowerCase()) + "%";
 
-        Map<UUID, List<Instant>> times = new HashMap<>();
-        jdbc.query("""
-                select customer_id, cancelled_at from orders
-                where counts_as_violation and cancelled_at >= ? order by cancelled_at
-                """, rs -> {
-            times.computeIfAbsent(rs.getObject(1, UUID.class), k -> new ArrayList<>())
-                    .add(rs.getTimestamp(2).toInstant());
-        }, Timestamp.from(since));
+        // Mốc thời gian các lần vi phạm của từng khách (cũ trước).
+        final Map<UUID, List<Instant>> times = new HashMap<>();
+        String timesSql = "select customer_id, cancelled_at from orders\n"
+                + "where counts_as_violation and cancelled_at >= ? order by cancelled_at\n";
+        RowCallbackHandler collectTimes = new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                UUID customerId = rs.getObject(1, UUID.class);
+                List<Instant> list = times.get(customerId);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    times.put(customerId, list);
+                }
+                list.add(rs.getTimestamp(2).toInstant());
+            }
+        };
+        jdbc.query(timesSql, collectTimes, Timestamp.from(since));
 
-        List<ViolatorView> rows = jdbc.query("""
-                with v as (
-                    select customer_id,
-                           count(*) as total,
-                           count(*) filter (where cancelled_at >= ?) as recent,
-                           count(*) filter (where cancellation_kind = 'NO_SHOW') as no_shows,
-                           count(*) filter (where cancellation_kind = 'LATE') as late_cancels,
-                           max(cancelled_at) as last_at
-                    from orders where counts_as_violation group by customer_id)
-                select u.id, u.full_name, u.email, u.phone, u.status,
-                       coalesce(v.total, 0), coalesce(v.recent, 0), coalesce(v.no_shows, 0), coalesce(v.late_cancels, 0),
-                       v.last_at, u.booking_banned_until, u.booking_ban_reason
-                from users u left join v on v.customer_id = u.id
-                where (v.customer_id is not null or u.booking_banned_until > ?)
-                  and (lower(u.full_name) like ? or lower(u.email) like ? or u.phone like ?)
-                order by coalesce(v.recent, 0) desc, v.last_at desc nulls last
-                limit 500
-                """, (rs, i) -> {
-            UUID id = rs.getObject(1, UUID.class);
-            Timestamp banned = rs.getTimestamp(11);
-            Instant bannedUntil = banned == null || !banned.toInstant().isAfter(now) ? null : banned.toInstant();
-            boolean penalty = ViolationPolicy.penaltyActive(times.getOrDefault(id, List.of()), now,
-                    s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
-            Timestamp last = rs.getTimestamp(10);
-            return new ViolatorView(id, rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5),
-                    rs.getLong(6), rs.getLong(7), rs.getLong(8), rs.getLong(9), last == null ? null : last.toInstant(),
-                    penalty, bannedUntil, bannedUntil == null ? null : rs.getString(12));
-        }, Timestamp.from(windowStart), Timestamp.from(now), like, like, like);
+        String rowsSql = "with v as (\n"
+                + "    select customer_id,\n"
+                + "           count(*) as total,\n"
+                + "           count(*) filter (where cancelled_at >= ?) as recent,\n"
+                + "           count(*) filter (where cancellation_kind = 'NO_SHOW') as no_shows,\n"
+                + "           max(cancelled_at) as last_at\n"
+                + "    from orders where counts_as_violation group by customer_id)\n"
+                + "select u.id, u.full_name, u.email, u.phone, u.status,\n"
+                + "       coalesce(v.total, 0), coalesce(v.recent, 0), coalesce(v.no_shows, 0),\n"
+                + "       v.last_at, u.booking_banned_until, u.booking_ban_reason\n"
+                + "from users u left join v on v.customer_id = u.id\n"
+                + "where (v.customer_id is not null or u.booking_banned_until > ?)\n"
+                + "  and (lower(u.full_name) like ? or lower(u.email) like ? or u.phone like ?)\n"
+                + "order by coalesce(v.recent, 0) desc, v.last_at desc nulls last\n"
+                + "limit 500\n";
+        RowMapper<ViolatorView> violatorMapper = new RowMapper<ViolatorView>() {
+            @Override
+            public ViolatorView mapRow(ResultSet rs, int rowNum) throws SQLException {
+                UUID id = rs.getObject(1, UUID.class);
+                Timestamp banned = rs.getTimestamp(10);
+                Instant bannedUntil;
+                if (banned == null || !banned.toInstant().isAfter(now)) {
+                    bannedUntil = null;
+                } else {
+                    bannedUntil = banned.toInstant();
+                }
+                List<Instant> customerTimes = times.getOrDefault(id, List.of());
+                boolean penalty = ViolationPolicy.penaltyActive(customerTimes, now,
+                        s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
+                Timestamp last = rs.getTimestamp(9);
+                String fullName = rs.getString(2);
+                String email = rs.getString(3);
+                String phone = rs.getString(4);
+                String accountStatus = rs.getString(5);
+                long total = rs.getLong(6);
+                long recent = rs.getLong(7);
+                long noShows = rs.getLong(8);
+                Instant lastAt = last == null ? null : last.toInstant();
+                String banReason = bannedUntil == null ? null : rs.getString(11);
+                return new ViolatorView(id, fullName, email, phone, accountStatus, total, recent, noShows,
+                        lastAt, penalty, bannedUntil, banReason);
+            }
+        };
+        List<ViolatorView> rows = jdbc.query(rowsSql, violatorMapper, Timestamp.from(windowStart), Timestamp.from(now),
+                like, like, like);
 
-        List<ViolatorView> items = onlyActive
-                ? rows.stream().filter(r -> r.prepayPenalty() || r.bookingBannedUntil() != null
-                || r.recentCount() >= s.getViolationThreshold()).toList()
-                : rows;
+        List<ViolatorView> items;
+        if (onlyActive) {
+            items = new ArrayList<>();
+            for (ViolatorView r : rows) {
+                if (r.isPrepayPenalty() || r.getBookingBannedUntil() != null
+                        || r.getRecentCount() >= s.getViolationThreshold()) {
+                    items.add(r);
+                }
+            }
+        } else {
+            items = rows;
+        }
+        long penalized = 0;
+        long banned = 0;
+        for (ViolatorView r : rows) {
+            if (r.isPrepayPenalty()) {
+                penalized++;
+            }
+            if (r.getBookingBannedUntil() != null) {
+                banned++;
+            }
+        }
         return new ViolationSummary(s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays(),
-                rows.size(), rows.stream().filter(ViolatorView::prepayPenalty).count(),
-                rows.stream().filter(r -> r.bookingBannedUntil() != null).count(), items);
+                rows.size(), penalized, banned, items);
     }
 
-    public record WaiveBody(@NotBlank String reason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class WaiveBody {
+        @NotBlank
+        private final String reason;
+
+        public WaiveBody(String reason) {
+            this.reason = reason;
+        }
     }
 
-    public record WaiveResult(UUID orderId, String code, long refunded) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class WaiveResult {
+        private final UUID orderId;
+        private final String code;
+
+        public WaiveResult(UUID orderId, String code) {
+            this.orderId = orderId;
+            this.code = code;
+        }
     }
 
     @PostMapping("/api/admin/violations/orders/{orderId}/waive")
-    @Operation(summary = "Miễn vi phạm do lỗi hệ thống: đơn thôi tính vi phạm và hoàn lại tiền giữ chỗ đã giữ vào ví khách")
+    @Operation(summary = "Miễn vi phạm do lỗi hệ thống: đơn thôi tính vi phạm (không hoàn tiền)")
     public WaiveResult waive(@PathVariable UUID orderId, @Valid @RequestBody WaiveBody body) {
-        BookingService.Waived w = booking.waiveViolation(orderId, body.reason());
-        return new WaiveResult(w.order().getId(), w.order().getCode(), w.refunded());
+        Order o = booking.waiveViolation(orderId, body.getReason());
+        return new WaiveResult(o.getId(), o.getCode());
     }
 
     @GetMapping("/api/admin/violations/{userId}")
@@ -137,13 +272,27 @@ public class ViolationController {
     @Transactional(readOnly = true)
     public List<ViolationOrder> orders(@PathVariable UUID userId) {
         Integer exists = jdbc.queryForObject("select count(*) from users where id = ?", Integer.class, userId);
-        if (exists == null || exists == 0) throw BusinessException.notFound("tài khoản");
-        return jdbc.query("""
-                select id, code, service, cancellation_kind, scheduled_start_at, cancelled_at, paid_amount,
-                       forfeited_amount, cancel_reason
-                from orders where customer_id = ? and counts_as_violation order by cancelled_at desc limit 200
-                """, (rs, i) -> new ViolationOrder(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                rs.getString(4), rs.getTimestamp(5).toInstant(), rs.getTimestamp(6).toInstant(), rs.getLong(7),
-                rs.getLong(8), rs.getString(9)), userId);
+        if (exists == null || exists == 0) {
+            throw BusinessException.notFound("tài khoản");
+        }
+        String sql = "select id, code, service, cancellation_kind, scheduled_start_at, cancelled_at, paid_amount,\n"
+                + "       cancel_reason\n"
+                + "from orders where customer_id = ? and counts_as_violation order by cancelled_at desc limit 200\n";
+        RowMapper<ViolationOrder> orderMapper = new RowMapper<ViolationOrder>() {
+            @Override
+            public ViolationOrder mapRow(ResultSet rs, int rowNum) throws SQLException {
+                UUID orderId = rs.getObject(1, UUID.class);
+                String code = rs.getString(2);
+                String service = rs.getString(3);
+                String cancellationKind = rs.getString(4);
+                Instant scheduledStartAt = rs.getTimestamp(5).toInstant();
+                Instant cancelledAt = rs.getTimestamp(6).toInstant();
+                long paidAmount = rs.getLong(7);
+                String cancelReason = rs.getString(8);
+                return new ViolationOrder(orderId, code, service, cancellationKind, scheduledStartAt, cancelledAt,
+                        paidAmount, cancelReason);
+            }
+        };
+        return jdbc.query(sql, orderMapper, userId);
     }
 }

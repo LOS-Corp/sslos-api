@@ -7,14 +7,18 @@ import com.laundry.device.DeviceCommandService;
 import com.laundry.issue.IssueReport;
 import com.laundry.issue.IssueReportRepository;
 import com.laundry.machine.Machine;
+import com.laundry.machine.MachineReservation;
 import com.laundry.machine.MachineRepository;
 import com.laundry.payment.PaymentEvents;
 import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
-import com.laundry.refund.Refund;
-import com.laundry.refund.RefundService;
+import com.laundry.notification.Notification;
+import com.laundry.notification.NotificationService;
 import com.laundry.store.StoreSettings;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -23,23 +27,26 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Khách tự đổi máy cho một lượt chưa chạy (app, web hoặc kiosk):
  * <ul>
- *   <li>{@code BROKEN} (máy bị hư): miễn phí, chỉ sang máy cùng loại <b>cùng giá hoặc rẻ hơn</b> (rẻ hơn thì hoàn chênh
- *       vào ví) để không ai khai hư mà lên máy lớn miễn phí; tự tạo ticket "Máy lỗi" để cửa hàng kiểm tra máy cũ.</li>
+ *   <li>{@code BROKEN} (máy bị hư): miễn phí, chỉ sang máy cùng loại <b>cùng giá hoặc rẻ hơn</b> (rẻ hơn không hoàn chênh
+ *       lệch) để không ai khai hư mà lên máy lớn miễn phí; tự tạo ticket "Máy lỗi" để cửa hàng kiểm tra máy cũ.</li>
  *   <li>{@code UPSIZE} (muốn máy lớn hơn): chỉ sang máy cùng loại <b>tải trọng lớn hơn</b>; giá cao hơn thì trả phần chênh
- *       (phiếu thu MACHINE_UPGRADE), tiền về mới chuyển máy. Lúc đó máy không còn trống thì hoàn phần chênh.</li>
+ *       (phiếu thu MACHINE_UPGRADE), tiền về mới chuyển máy. Lúc đó máy không còn trống thì không đổi được, khách gửi báo lỗi Hoàn tiền.</li>
  * </ul>
  * Máy mới phải đang online và trống trong khoảng giữ máy của lượt. Lượt đã kích hoạt trở về chờ kích hoạt: khách quét
  * lại vé ở kiosk để bắt đầu trên máy mới.
  * <p>Lượt <b>bị gián đoạn</b> (máy hỏng khi đang chạy, §12): khách tự chọn <b>chạy lại miễn phí</b> trên máy khác cùng
- * loại đang trống (giá nào cũng được, lỗi của cửa hàng; máy mới được kích hoạt ngay) hoặc <b>hoàn 100%</b> lượt đó.
+ * loại đang trống (giá nào cũng được, lỗi của cửa hàng; máy mới được kích hoạt ngay) hoặc <b>bỏ lượt</b> đó (không hoàn tiền).
  */
 @Service
 @RequiredArgsConstructor
@@ -54,46 +61,106 @@ public class MachineSwitchService {
     private final ReassignmentService reassignment;
     private final DeviceCommandService devices;
     private final PaymentService payments;
-    private final RefundService refunds;
+    private final NotificationService notifications;
     private final IssueReportRepository issues;
     private final OrderEventLog events;
     private final BookingService booking;
     private final java.time.Clock clock;
 
     /** Một máy đổi sang được; {@code priceDiff} > 0 là khách trả thêm, < 0 là được hoàn. */
-    public record Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg,
-                         int cycleMinutes, long priceVnd, long priceDiff) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Option {
+        private final UUID machineId;
+        private final String code;
+        private final String displayName;
+        private final Machine.Type type;
+        private final BigDecimal capacityKg;
+        private final int cycleMinutes;
+        private final long priceVnd;
+        private final long priceDiff;
+
+        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, long priceVnd, long priceDiff) {
+            this.machineId = machineId;
+            this.code = code;
+            this.displayName = displayName;
+            this.type = type;
+            this.capacityKg = capacityKg;
+            this.cycleMinutes = cycleMinutes;
+            this.priceVnd = priceVnd;
+            this.priceDiff = priceDiff;
+        }
     }
 
     /** Kết quả đổi: đã đổi ngay ({@code intent} null) hoặc chờ khách trả phần chênh qua {@code intent}. */
-    public record Result(Order order, MachineSwitch change, PaymentIntent intent) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Result {
+        private final Order order;
+        private final MachineSwitch change;
+        private final PaymentIntent intent;
+
+        public Result(Order order, MachineSwitch change, PaymentIntent intent) {
+            this.order = order;
+            this.change = change;
+            this.intent = intent;
+        }
     }
 
     /** Ai yêu cầu: khách có tài khoản ({@code customerId}) hoặc kiosk ({@code kioskId}). */
-    public record Requester(UUID customerId, UUID kioskId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Requester {
+        private final UUID customerId;
+        private final UUID kioskId;
+
+        public Requester(UUID customerId, UUID kioskId) {
+            this.customerId = customerId;
+            this.kioskId = kioskId;
+        }
     }
 
     @Transactional(readOnly = true)
     public List<Option> options(UUID orderId, int legNo, MachineSwitch.Reason reason, Requester who) {
-        Order o = orders.findById(orderId).filter(x -> owns(x, who)).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Optional<Order> found = orders.findById(orderId);
+        if (!found.isPresent() || !owns(found.get(), who)) {
+            throw BusinessException.notFound("đơn");
+        }
+        Order o = found.get();
         OrderLeg leg = switchableLeg(o, legNo, false, reason);
-        return leg.getStatus() == OrderLeg.Status.INTERRUPTED ? rerunCandidates(o, leg) : candidates(o, leg, reason);
+        if (leg.getStatus() == OrderLeg.Status.INTERRUPTED) {
+            return rerunCandidates(o, leg);
+        }
+        return candidates(o, leg, reason);
     }
 
     @Transactional
     public Result change(UUID orderId, int legNo, UUID machineId, MachineSwitch.Reason reason, boolean useWallet, Requester who) {
         support.lockSchedule();
-        Order o = orders.lock(orderId).filter(x -> owns(x, who)).orElseThrow(() -> BusinessException.notFound("đơn"));
+        Order o = lockOwnedOrder(orderId, who);
         OrderLeg leg = switchableLeg(o, legNo, true, reason);
-        if (leg.getStatus() == OrderLeg.Status.INTERRUPTED) return rerun(o, leg, machineId, who);
-        Option target = candidates(o, leg, reason).stream().filter(c -> c.machineId().equals(machineId)).findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_UNAVAILABLE,
-                        reason == MachineSwitch.Reason.BROKEN
-                                ? "Máy này không đổi được: chọn máy cùng loại, cùng giá hoặc rẻ hơn đang trống"
-                                : "Máy này không đổi được: chọn máy lớn hơn đang trống"));
+        if (leg.getStatus() == OrderLeg.Status.INTERRUPTED) {
+            return rerun(o, leg, machineId, who);
+        }
+        Option target = findOption(candidates(o, leg, reason), machineId);
+        if (target == null) {
+            String message;
+            if (reason == MachineSwitch.Reason.BROKEN) {
+                message = "Máy này không đổi được: chọn máy cùng loại, cùng giá hoặc rẻ hơn đang trống";
+            } else {
+                message = "Máy này không đổi được: chọn máy lớn hơn đang trống";
+            }
+            throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, message);
+        }
         // Yêu cầu nâng cấp trước đó của lượt này (chưa trả) không còn dùng.
-        switches.findByOrderLegIdAndStatus(leg.getId(), MachineSwitch.Status.PENDING_PAYMENT)
-                .forEach(s -> s.setStatus(MachineSwitch.Status.EXPIRED));
+        List<MachineSwitch> pendingSwitches = switches.findByOrderLegIdAndStatus(leg.getId(),
+                MachineSwitch.Status.PENDING_PAYMENT);
+        for (MachineSwitch s : pendingSwitches) {
+            s.setStatus(MachineSwitch.Status.EXPIRED);
+        }
 
         MachineSwitch change = new MachineSwitch();
         change.setOrderId(o.getId());
@@ -101,79 +168,106 @@ public class MachineSwitchService {
         change.setReason(reason);
         change.setFromMachineId(leg.getMachineId());
         change.setToMachineId(machineId);
-        change.setPriceDiff(Math.max(0, target.priceDiff()));
-        change.setKioskId(who.kioskId());
-        change.setRequestedBy(who.customerId());
+        change.setPriceDiff(Math.max(0, target.getPriceDiff()));
+        change.setKioskId(who.getKioskId());
+        change.setRequestedBy(who.getCustomerId());
 
-        if (target.priceDiff() <= 0) {
+        if (target.getPriceDiff() <= 0) {
             apply(o, leg, change);
             switches.saveAndFlush(change);
             return new Result(o, change, null);
         }
         change.setStatus(MachineSwitch.Status.PENDING_PAYMENT);
         switches.saveAndFlush(change);
-        PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.MACHINE_UPGRADE, target.priceDiff(), useWallet,
+        PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.MACHINE_UPGRADE, target.getPriceDiff(), useWallet,
                 clock.instant().plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)));
         change.setPaymentIntentId(intent.getId());
-        if (intent.getStatus() == PaymentIntent.Status.PAID) paid(change, o);   // ví trả đủ
+        if (intent.getStatus() == PaymentIntent.Status.PAID) {
+            paid(change, o);   // ví trả đủ
+        }
         return new Result(o, change, intent);
     }
 
     @EventListener
     public void onPaid(PaymentEvents.IntentPaid e) {
-        if (e.purpose() != PaymentIntent.Purpose.MACHINE_UPGRADE) return;
-        switches.findByPaymentIntentId(e.intentId()).filter(s -> s.getStatus() == MachineSwitch.Status.PENDING_PAYMENT)
-                .ifPresent(s -> {
-                    support.lockSchedule();
-                    paid(s, orders.lock(e.orderId()).orElseThrow());
-                });
+        if (e.getPurpose() != PaymentIntent.Purpose.MACHINE_UPGRADE) {
+            return;
+        }
+        Optional<MachineSwitch> found = switches.findByPaymentIntentId(e.getIntentId());
+        if (!found.isPresent()) {
+            return;
+        }
+        MachineSwitch s = found.get();
+        if (s.getStatus() != MachineSwitch.Status.PENDING_PAYMENT) {
+            return;
+        }
+        support.lockSchedule();
+        Order o = orders.lock(e.getOrderId()).get();
+        paid(s, o);
     }
 
     @EventListener
     @Transactional
     public void onExpired(PaymentEvents.IntentExpired e) {
-        if (e.purpose() != PaymentIntent.Purpose.MACHINE_UPGRADE) return;
-        switches.findByPaymentIntentId(e.intentId()).filter(s -> s.getStatus() == MachineSwitch.Status.PENDING_PAYMENT)
-                .ifPresent(s -> s.setStatus(MachineSwitch.Status.EXPIRED));
+        if (e.getPurpose() != PaymentIntent.Purpose.MACHINE_UPGRADE) {
+            return;
+        }
+        Optional<MachineSwitch> found = switches.findByPaymentIntentId(e.getIntentId());
+        if (found.isPresent() && found.get().getStatus() == MachineSwitch.Status.PENDING_PAYMENT) {
+            found.get().setStatus(MachineSwitch.Status.EXPIRED);
+        }
     }
 
-    /** Tiền chênh đã về: chuyển máy nếu lượt và máy mới vẫn hợp lệ, không thì hoàn phần chênh. */
+    /** Tiền chênh đã về: chuyển máy nếu lượt và máy mới vẫn hợp lệ, không thì báo khách (không hoàn tiền). */
     private void paid(MachineSwitch change, Order o) {
-        if (change.getStatus() != MachineSwitch.Status.PENDING_PAYMENT) return;
-        OrderLeg leg = legs.lock(change.getOrderLegId()).orElseThrow();
+        if (change.getStatus() != MachineSwitch.Status.PENDING_PAYMENT) {
+            return;
+        }
+        OrderLeg leg = legs.lock(change.getOrderLegId()).get();
         o.setTotalAmount(o.getTotalAmount() + change.getPriceDiff());
-        String problem = !o.isOpen() || !leg.notStarted() ? "Lượt đã chạy hoặc đơn đã kết thúc"
-                : !leg.getMachineId().equals(change.getFromMachineId()) ? "Lượt đã được chuyển sang máy khác"
-                : !available(o, leg, change.getToMachineId()) ? "Máy đã có người dùng" : null;
+        String problem;
+        if (!o.isOpen() || !leg.notStarted()) {
+            problem = "Lượt đã chạy hoặc đơn đã kết thúc";
+        } else if (!leg.getMachineId().equals(change.getFromMachineId())) {
+            problem = "Lượt đã được chuyển sang máy khác";
+        } else if (!available(o, leg, change.getToMachineId())) {
+            problem = "Máy đã có người dùng";
+        } else {
+            problem = null;
+        }
         if (problem != null) {
             change.setStatus(MachineSwitch.Status.FAILED);
             change.setNote(problem);
             o.setTotalAmount(o.getTotalAmount() - change.getPriceDiff());
-            refunds.auto(o, change.getPriceDiff(), Refund.Reason.EXCEPTION, "Không đổi được máy: " + problem);
+            // Không hoàn tiền: khách đã trả phần chênh thì gửi báo lỗi loại Hoàn tiền, chủ cửa hàng xử lý.
+            notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đơn " + o.getCode() + ": chưa đổi được máy",
+                    "Không đổi được máy: " + problem + ". " + CancellationRules.MONEY_HELP + ".", null);
             events.record(o.getId(), "MACHINE_SWITCH_FAILED", o.getStatus(), o.getStatus(), Map.of("why", problem));
             orders.saveAndFlush(o);
             return;
         }
-        Machine target = machines.findById(change.getToMachineId()).orElseThrow();
+        Machine target = machines.findById(change.getToMachineId()).get();
         leg.setPriceAmount(target.getPriceVnd());
         apply(o, leg, change);
     }
 
     private void apply(Order o, OrderLeg leg, MachineSwitch change) {
-        Machine target = machines.findById(change.getToMachineId()).orElseThrow();
-        String from = machines.findById(leg.getMachineId()).map(Machine::getCode).orElse("?");
-        var r = support.reservation(leg);
+        Machine target = machines.findById(change.getToMachineId()).get();
+        String from = machineCode(leg.getMachineId());
+        MachineReservation r = support.reservation(leg);
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
         support.move(leg, target.getId(), start, r.getEndsAt());
-        long refund = reassignment.applyMachine(o, leg, target);
+        reassignment.applyMachine(leg, target);
         change.setStatus(MachineSwitch.Status.APPLIED);
         change.setAppliedAt(now);
         orders.saveAndFlush(o);
         events.record(o.getId(), "MACHINE_SWITCHED_BY_CUSTOMER", o.getStatus(), o.getStatus(), Map.of(
                 "legNo", leg.getLegNo(), "from", from, "to", target.getCode(), "reason", change.getReason().name(),
-                "paid", change.getPriceDiff(), "refund", refund));
-        if (change.getReason() == MachineSwitch.Reason.BROKEN) reportBroken(o, change, from);
+                "paid", change.getPriceDiff()));
+        if (change.getReason() == MachineSwitch.Reason.BROKEN) {
+            reportBroken(o, change, from);
+        }
     }
 
     /** Khách báo máy hư khi đổi: tạo ticket "Máy lỗi" tới cửa hàng để kiểm tra máy cũ. */
@@ -192,46 +286,114 @@ public class MachineSwitchService {
 
     private List<Option> candidates(Order o, OrderLeg leg, MachineSwitch.Reason reason) {
         long current = leg.getPriceAmount();
-        return machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType()).stream()
-                .filter(Machine::sellable).filter(m -> !m.getId().equals(leg.getMachineId()))
-                .filter(m -> reason == MachineSwitch.Reason.BROKEN
-                        ? m.getPriceVnd() <= current
-                        : m.getCapacityKg().compareTo(leg.getCapacityKg()) > 0)
-                .filter(m -> available(o, leg, m.getId()))
-                .map(m -> new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                        m.getCycleMinutes(), m.getPriceVnd(), m.getPriceVnd() - current))
-                // Máy hư: cùng giá trước. Lớn hơn: rẻ nhất (gần nhất) trước.
-                .sorted(reason == MachineSwitch.Reason.BROKEN
-                        ? Comparator.comparingLong((Option x) -> -x.priceDiff()).thenComparing(Option::code)
-                        : Comparator.comparingLong(Option::priceDiff).thenComparing(Option::capacityKg).thenComparing(Option::code))
-                .toList();
+        List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
+        List<Option> result = new ArrayList<>();
+        for (Machine m : sameType) {
+            if (!m.sellable()) {
+                continue;
+            }
+            if (m.getId().equals(leg.getMachineId())) {
+                continue;
+            }
+            boolean allowed;
+            if (reason == MachineSwitch.Reason.BROKEN) {
+                allowed = m.getPriceVnd() <= current;
+            } else {
+                allowed = m.getCapacityKg().compareTo(leg.getCapacityKg()) > 0;
+            }
+            if (!allowed) {
+                continue;
+            }
+            if (!available(o, leg, m.getId())) {
+                continue;
+            }
+            result.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
+                    m.getCycleMinutes(), m.getPriceVnd(), m.getPriceVnd() - current));
+        }
+        // Máy hư: cùng giá trước. Lớn hơn: rẻ nhất (gần nhất) trước.
+        Comparator<Option> order;
+        if (reason == MachineSwitch.Reason.BROKEN) {
+            order = new Comparator<Option>() {
+                @Override
+                public int compare(Option a, Option b) {
+                    int byDiff = Long.compare(-a.getPriceDiff(), -b.getPriceDiff());
+                    if (byDiff != 0) {
+                        return byDiff;
+                    }
+                    return a.getCode().compareTo(b.getCode());
+                }
+            };
+        } else {
+            order = new Comparator<Option>() {
+                @Override
+                public int compare(Option a, Option b) {
+                    int byDiff = Long.compare(a.getPriceDiff(), b.getPriceDiff());
+                    if (byDiff != 0) {
+                        return byDiff;
+                    }
+                    int byCapacity = a.getCapacityKg().compareTo(b.getCapacityKg());
+                    if (byCapacity != 0) {
+                        return byCapacity;
+                    }
+                    return a.getCode().compareTo(b.getCode());
+                }
+            };
+        }
+        Collections.sort(result, order);
+        return result;
     }
 
     /** Máy chạy lại được cho lượt bị gián đoạn: cùng loại, online, khác máy vừa hỏng, trống từ bây giờ tới hết khung chạy lại. */
     private List<Option> rerunCandidates(Order o, OrderLeg leg) {
         Instant now = clock.instant();
-        return machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType()).stream()
-                .filter(Machine::sellable).filter(m -> !m.getId().equals(leg.getMachineId()))
-                .filter(m -> devices.isOnline(m.getId()))
-                .filter(m -> support.snapshot(List.of(m.getId()), now, rerunEnd(o, m, now)).free(m.getId(), now, rerunEnd(o, m, now), o.getId()))
-                .map(m -> new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                        m.getCycleMinutes(), m.getPriceVnd(), 0))
-                .sorted(Comparator.comparing(Option::capacityKg).thenComparing(Option::code))
-                .toList();
+        List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
+        List<Option> result = new ArrayList<>();
+        for (Machine m : sameType) {
+            if (!m.sellable()) {
+                continue;
+            }
+            if (m.getId().equals(leg.getMachineId())) {
+                continue;
+            }
+            if (!devices.isOnline(m.getId())) {
+                continue;
+            }
+            Instant end = rerunEnd(o, m, now);
+            ScheduleSnapshot snap = support.snapshot(List.of(m.getId()), now, end);
+            if (!snap.free(m.getId(), now, end, o.getId())) {
+                continue;
+            }
+            result.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
+                    m.getCycleMinutes(), m.getPriceVnd(), 0));
+        }
+        // Máy nhỏ trước, cùng tải trọng thì theo mã máy.
+        Collections.sort(result, new Comparator<Option>() {
+            @Override
+            public int compare(Option a, Option b) {
+                int byCapacity = a.getCapacityKg().compareTo(b.getCapacityKg());
+                if (byCapacity != 0) {
+                    return byCapacity;
+                }
+                return a.getCode().compareTo(b.getCode());
+            }
+        });
+        return result;
     }
 
     private Instant rerunEnd(Order o, Machine m, Instant now) {
         OrderPolicy p = support.policy(o);
-        return now.plus(Duration.ofMinutes(p.startWindowMinutes() + m.getCycleMinutes() + p.unloadMinutes() + p.cleanupMinutes()));
+        return now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + p.getUnloadMinutes() + p.getCleanupMinutes()));
     }
 
     /** Máy hỏng giữa chừng: chạy lại miễn phí trên máy khác ngay bây giờ (như nhân viên làm ở §12), kích hoạt luôn. */
     private Result rerun(Order o, OrderLeg leg, UUID machineId, Requester who) {
-        Option target = rerunCandidates(o, leg).stream().filter(c -> c.machineId().equals(machineId)).findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy này không còn trống, chọn máy khác"));
-        Machine m = machines.findById(target.machineId()).orElseThrow();
+        Option target = findOption(rerunCandidates(o, leg), machineId);
+        if (target == null) {
+            throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy này không còn trống, chọn máy khác");
+        }
+        Machine m = machines.findById(target.getMachineId()).get();
         UUID fromId = leg.getMachineId();
-        String from = machines.findById(fromId).map(Machine::getCode).orElse("?");
+        String from = machineCode(fromId);
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
         support.reservation(leg).setActive(true);
@@ -241,20 +403,27 @@ public class MachineSwitchService {
         leg.setCapacityKg(m.getCapacityKg());
         leg.setStartedAt(null);
         leg.setFinishedAt(null);
-        leg.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.startWindowMinutes())));
+        leg.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.getStartWindowMinutes())));
         legs.flush();
-        ActivationService.Result r = booking.activateCurrentLeg(o,
-                who.kioskId() != null ? com.laundry.device.DeviceCommand.Source.KIOSK : com.laundry.device.DeviceCommand.Source.SYSTEM,
-                who.kioskId(), "Khách chạy lại sau sự cố máy " + from);
-        if (!r.ok()) throw new BusinessException(ErrorCode.DEVICE_NOT_CONNECTED, r.problem());
+        com.laundry.device.DeviceCommand.Source source;
+        if (who.getKioskId() != null) {
+            source = com.laundry.device.DeviceCommand.Source.KIOSK;
+        } else {
+            source = com.laundry.device.DeviceCommand.Source.SYSTEM;
+        }
+        ActivationService.Result r = booking.activateCurrentLeg(o, source, who.getKioskId(),
+                "Khách chạy lại sau sự cố máy " + from);
+        if (!r.isOk()) {
+            throw new BusinessException(ErrorCode.DEVICE_NOT_CONNECTED, r.getProblem());
+        }
         MachineSwitch change = new MachineSwitch();
         change.setOrderId(o.getId());
         change.setOrderLegId(leg.getId());
         change.setReason(MachineSwitch.Reason.BROKEN);
         change.setFromMachineId(fromId);
         change.setToMachineId(m.getId());
-        change.setKioskId(who.kioskId());
-        change.setRequestedBy(who.customerId());
+        change.setKioskId(who.getKioskId());
+        change.setRequestedBy(who.getCustomerId());
         change.setNote("Chạy lại sau sự cố máy " + from);
         change.setAppliedAt(now);
         switches.saveAndFlush(change);
@@ -263,25 +432,28 @@ public class MachineSwitchService {
         return new Result(o, change, null);
     }
 
-    /** Lượt bị gián đoạn: khách chọn hoàn 100% giá lượt đó thay vì chạy lại (lỗi của cửa hàng). */
+    /**
+     * Lượt bị gián đoạn: khách không chạy lại mà bỏ lượt đó. Không hoàn tiền; khách cần thì gửi báo lỗi loại Hoàn tiền.
+     */
     @Transactional
-    public Order refundInterrupted(UUID orderId, int legNo, Requester who) {
-        Order o = orders.lock(orderId).filter(x -> owns(x, who)).orElseThrow(() -> BusinessException.notFound("đơn"));
-        OrderLeg leg = legs.findByOrderIdOrderByLegNo(o.getId()).stream().filter(l -> l.getLegNo() == legNo).findFirst()
-                .flatMap(l -> legs.lock(l.getId())).orElseThrow(() -> BusinessException.notFound("lượt"));
+    public Order cancelInterrupted(UUID orderId, int legNo, Requester who) {
+        Order o = lockOwnedOrder(orderId, who);
+        OrderLeg leg = findLeg(o, legNo, true);
         if (leg.getStatus() != OrderLeg.Status.INTERRUPTED) {
-            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ hoàn tiền tự động cho lượt bị gián đoạn do máy hỏng");
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ bỏ được lượt bị gián đoạn do máy hỏng");
         }
-        String from = machines.findById(leg.getMachineId()).map(Machine::getCode).orElse("?");
-        booking.cancelLeg(o, leg, leg.getPriceAmount(), Refund.Reason.STORE_FAULT, "Khách chọn hoàn tiền sau sự cố máy " + from);
-        events.record(o.getId(), "LEG_REFUNDED_BY_CUSTOMER", o.getStatus(), o.getStatus(),
-                Map.of("legNo", leg.getLegNo(), "machine", from, "amount", leg.getPriceAmount()));
+        String from = machineCode(leg.getMachineId());
+        booking.cancelLeg(o, leg, "Khách bỏ lượt sau sự cố máy " + from);
+        events.record(o.getId(), "LEG_CANCELLED_BY_CUSTOMER", o.getStatus(), o.getStatus(),
+                Map.of("legNo", leg.getLegNo(), "machine", from));
         return o;
     }
 
     private boolean available(Order o, OrderLeg leg, UUID machineId) {
-        if (!devices.isOnline(machineId)) return false;
-        var r = support.reservation(leg);
+        if (!devices.isOnline(machineId)) {
+            return false;
+        }
+        MachineReservation r = support.reservation(leg);
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
         return support.snapshot(List.of(machineId), start, r.getEndsAt()).free(machineId, start, r.getEndsAt(), o.getId());
@@ -292,27 +464,81 @@ public class MachineSwitchService {
             throw new BusinessException(ErrorCode.ORDER_STATE, o.getStatus() == Order.Status.HOLD
                     ? "Đơn chưa thanh toán" : "Đơn đã kết thúc");
         }
-        OrderLeg leg = legs.findByOrderIdOrderByLegNo(o.getId()).stream().filter(l -> l.getLegNo() == legNo).findFirst()
-                .flatMap(l -> lock ? legs.lock(l.getId()) : java.util.Optional.of(l))
-                .orElseThrow(() -> BusinessException.notFound("lượt"));
+        OrderLeg leg = findLeg(o, legNo, lock);
         if (leg.getStatus() == OrderLeg.Status.INTERRUPTED) {
             if (reason != MachineSwitch.Reason.BROKEN) {
-                throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt bị gián đoạn chỉ chạy lại miễn phí trên máy khác hoặc hoàn tiền");
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt bị gián đoạn chỉ chạy lại miễn phí trên máy khác hoặc bỏ lượt");
             }
             return leg;
         }
-        if (!leg.notStarted()) throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ đổi được máy cho lượt chưa chạy");
+        if (!leg.notStarted()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ đổi được máy cho lượt chưa chạy");
+        }
         return leg;
     }
 
+    /** Lượt số legNo của đơn (khóa nếu {@code lock}); không có thì báo không tìm thấy "lượt". */
+    private OrderLeg findLeg(Order o, int legNo, boolean lock) {
+        OrderLeg match = null;
+        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+            if (l.getLegNo() == legNo) {
+                match = l;
+                break;
+            }
+        }
+        if (match == null) {
+            throw BusinessException.notFound("lượt");
+        }
+        if (!lock) {
+            return match;
+        }
+        Optional<OrderLeg> locked = legs.lock(match.getId());
+        if (!locked.isPresent()) {
+            throw BusinessException.notFound("lượt");
+        }
+        return locked.get();
+    }
+
+    /** Khóa đơn; không có hoặc không thuộc người yêu cầu thì báo không tìm thấy. */
+    private Order lockOwnedOrder(UUID orderId, Requester who) {
+        Optional<Order> found = orders.lock(orderId);
+        if (!found.isPresent() || !owns(found.get(), who)) {
+            throw BusinessException.notFound("đơn");
+        }
+        return found.get();
+    }
+
+    /** Lựa chọn đầu tiên đúng máy machineId; null nếu không có. */
+    private static Option findOption(List<Option> options, UUID machineId) {
+        for (Option c : options) {
+            if (c.getMachineId().equals(machineId)) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    /** Mã máy để hiển thị; "?" nếu không tìm thấy máy. */
+    private String machineCode(UUID machineId) {
+        Optional<Machine> machine = machines.findById(machineId);
+        if (!machine.isPresent()) {
+            return "?";
+        }
+        String code = machine.get().getCode();
+        if (code == null) {
+            return "?";
+        }
+        return code;
+    }
+
     private static boolean owns(Order o, Requester who) {
-        return who.customerId() == null || who.customerId().equals(o.getCustomerId());
+        return who.getCustomerId() == null || who.getCustomerId().equals(o.getCustomerId());
     }
 
     /** Câu báo kết quả cho khách. */
     public static String summary(Result r, String toCode) {
-        if (r.intent() != null && r.change().getStatus() == MachineSwitch.Status.PENDING_PAYMENT) {
-            return "Trả thêm " + Money.format(r.change().getPriceDiff()) + " để đổi sang máy " + toCode;
+        if (r.getIntent() != null && r.getChange().getStatus() == MachineSwitch.Status.PENDING_PAYMENT) {
+            return "Trả thêm " + Money.format(r.getChange().getPriceDiff()) + " để đổi sang máy " + toCode;
         }
         return "Đã đổi sang máy " + toCode;
     }
