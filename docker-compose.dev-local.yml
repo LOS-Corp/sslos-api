@@ -1,0 +1,27 @@
+# Stack dev riêng để test, KHÔNG đụng DB của bản deploy (project "sslos").
+# Dùng kèm docker-compose.yml, luôn với -p sslos-dev-local (file gốc khai báo name: sslos,
+# thiếu -p sẽ dùng nhầm container và volume DB của bản deploy):
+#   docker compose -p sslos-dev-local -f docker-compose.yml -f docker-compose.dev-local.yml up -d --build
+#   docker compose -p sslos-dev-local -f docker-compose.yml -f docker-compose.dev-local.yml down      (giữ dữ liệu)
+#   docker compose -p sslos-dev-local -f docker-compose.yml -f docker-compose.dev-local.yml down -v   (xóa sạch DB dev)
+# Cổng đổi để không trùng bản deploy (8080, 8883, 18083):
+#   backend 127.0.0.1:8081, Postgres 127.0.0.1:5432, MQTT 127.0.0.1:1883 / TLS 18883, dashboard EMQX 127.0.0.1:28083
+# Vẫn dùng chung .env với bản deploy: SePay, email, R2 là cấu hình thật.
+
+services:
+  postgres:
+    ports: !override
+      - "127.0.0.1:5432:5432"
+
+  emqx:
+    ports: !override
+      - "127.0.0.1:1883:1883"
+      - "18883:8883"
+      - "127.0.0.1:28083:18083"
+
+  backend:
+    environment:
+      # Web chạy bằng Vite trên máy này (customer 5173, management 5174, kiosk 5175)
+      CORS_ALLOWED_ORIGINS: http://localhost:5173,http://localhost:5174,http://localhost:5175
+    ports: !override
+      - "127.0.0.1:8081:8080"
