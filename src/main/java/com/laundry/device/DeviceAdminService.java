@@ -14,15 +14,20 @@ import com.laundry.machine.MachineRepository;
 import com.laundry.order.OrderLeg;
 import com.laundry.order.OrderLegRepository;
 import com.laundry.security.Actor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Quản trị thiết bị (§2 Quản trị hệ thống): duyệt khóa, gắn vào máy/tủ, gỡ, thu hồi, xóa. */
@@ -41,15 +46,57 @@ public class DeviceAdminService {
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
-    public record DeviceView(String id, Device.Type type, Device.LinkState linkState, String keyFingerprint,
-                             String firmwareVersion, UUID machineId, String machineCode, UUID lockerId,
-                             String lockerCode, boolean online, boolean connected, Instant lastSeenAt, String lastIp,
-                             Integer lastRssi, Instant approvedAt, Instant revokedAt, String revokeReason) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DeviceView {
+        private final String id;
+        private final Device.Type type;
+        private final Device.LinkState linkState;
+        private final String keyFingerprint;
+        private final String firmwareVersion;
+        private final UUID machineId;
+        private final String machineCode;
+        private final UUID lockerId;
+        private final String lockerCode;
+        private final boolean online;
+        private final boolean connected;
+        private final Instant lastSeenAt;
+        private final String lastIp;
+        private final Integer lastRssi;
+        private final Instant approvedAt;
+        private final Instant revokedAt;
+        private final String revokeReason;
+
+        public DeviceView(String id, Device.Type type, Device.LinkState linkState, String keyFingerprint, String firmwareVersion, UUID machineId, String machineCode, UUID lockerId, String lockerCode, boolean online, boolean connected, Instant lastSeenAt, String lastIp, Integer lastRssi, Instant approvedAt, Instant revokedAt, String revokeReason) {
+            this.id = id;
+            this.type = type;
+            this.linkState = linkState;
+            this.keyFingerprint = keyFingerprint;
+            this.firmwareVersion = firmwareVersion;
+            this.machineId = machineId;
+            this.machineCode = machineCode;
+            this.lockerId = lockerId;
+            this.lockerCode = lockerCode;
+            this.online = online;
+            this.connected = connected;
+            this.lastSeenAt = lastSeenAt;
+            this.lastIp = lastIp;
+            this.lastRssi = lastRssi;
+            this.approvedAt = approvedAt;
+            this.revokedAt = revokedAt;
+            this.revokeReason = revokeReason;
+        }
     }
 
     @Transactional(readOnly = true)
     public List<DeviceView> list() {
-        return devices.listAll().stream().map(this::view).toList();
+        List<Device> all = devices.listAll();
+        List<DeviceView> result = new ArrayList<>();
+        for (Device d : all) {
+            result.add(view(d));
+        }
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -89,31 +136,59 @@ public class DeviceAdminService {
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Bo cần được duyệt trước khi gắn");
         }
         if (machineId != null) {
-            Machine m = machines.findById(machineId).orElseThrow(() -> BusinessException.notFound("máy"));
+            Optional<Machine> foundMachine = machines.findById(machineId);
+            if (!foundMachine.isPresent()) {
+                throw BusinessException.notFound("máy");
+            }
+            Machine m = foundMachine.get();
             if (!d.getDeviceType().name().equals(m.getMachineType().name())) {
                 throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Bo " + d.getDeviceType() + " không gắn được vào máy "
                         + m.getMachineType());
             }
-            devices.findByMachineId(machineId).filter(o -> !o.getId().equals(id)).ifPresent(o -> {
-                throw new BusinessException(ErrorCode.CONFLICT, "Máy " + m.getCode() + " đã gắn bo " + o.getId());
-            });
+            Optional<Device> current = devices.findByMachineId(machineId);
+            if (current.isPresent()) {
+                Device o = current.get();
+                if (!o.getId().equals(id)) {
+                    throw new BusinessException(ErrorCode.CONFLICT, "Máy " + m.getCode() + " đã gắn bo " + o.getId());
+                }
+            }
         } else {
-            Locker l = lockers.findById(lockerId).orElseThrow(() -> BusinessException.notFound("tủ locker"));
+            Optional<Locker> foundLocker = lockers.findById(lockerId);
+            if (!foundLocker.isPresent()) {
+                throw BusinessException.notFound("tủ locker");
+            }
+            Locker l = foundLocker.get();
             if (d.getDeviceType() != Device.Type.LOCKER) {
                 throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Chỉ bo LOCKER gắn được vào tủ");
             }
-            devices.findByLockerId(lockerId).filter(o -> !o.getId().equals(id)).ifPresent(o -> {
-                throw new BusinessException(ErrorCode.CONFLICT, "Tủ " + l.getCode() + " đã gắn bo " + o.getId());
-            });
+            Optional<Device> current = devices.findByLockerId(lockerId);
+            if (current.isPresent()) {
+                Device o = current.get();
+                if (!o.getId().equals(id)) {
+                    throw new BusinessException(ErrorCode.CONFLICT, "Tủ " + l.getCode() + " đã gắn bo " + o.getId());
+                }
+            }
         }
         UUID oldMachine = d.getMachineId();
-        if (oldMachine != null && !oldMachine.equals(machineId)) requireIdle(oldMachine);
+        if (oldMachine != null && !oldMachine.equals(machineId)) {
+            requireIdle(oldMachine);
+        }
         d.setMachineId(machineId);
         d.setLockerId(lockerId);
         d.setLinkState(Device.LinkState.BOUND);
         // Bo mới ở máy này: máy làm lại self-test trước khi đưa vào hoạt động; máy cũ của bo về chưa gán thiết bị.
-        if (machineId != null && !machineId.equals(oldMachine)) machines.findById(machineId).ifPresent(Machine::provisioned);
-        if (oldMachine != null && !oldMachine.equals(machineId)) machines.findById(oldMachine).ifPresent(Machine::unassigned);
+        if (machineId != null && !machineId.equals(oldMachine)) {
+            Optional<Machine> newMachine = machines.findById(machineId);
+            if (newMachine.isPresent()) {
+                newMachine.get().provisioned();
+            }
+        }
+        if (oldMachine != null && !oldMachine.equals(machineId)) {
+            Optional<Machine> previousMachine = machines.findById(oldMachine);
+            if (previousMachine.isPresent()) {
+                previousMachine.get().unassigned();
+            }
+        }
         audit.user("DEVICE_BOUND", "device", id, Reasons.require(reason), Map.of("machineId", String.valueOf(oldMachine)),
                 Map.of("machineId", String.valueOf(machineId), "lockerId", String.valueOf(lockerId)));
         if (oldMachine != null && !oldMachine.equals(machineId)) {
@@ -128,11 +203,15 @@ public class DeviceAdminService {
         Device d = locked(id);
         if (d.getLinkState() != Device.LinkState.BOUND) throw new BusinessException(ErrorCode.DEVICE_STATE, "Bo chưa gắn");
         UUID machineId = d.getMachineId();
-        if (machineId != null) requireIdle(machineId);
+        if (machineId != null) {
+            requireIdle(machineId);
+        }
         d.setMachineId(null);
         d.setLockerId(null);
         d.setLinkState(Device.LinkState.VERIFIED);
-        if (machineId != null) machines.findById(machineId).ifPresent(Machine::unassigned);
+        if (machineId != null) {
+            unassignMachine(machineId);
+        }
         audit.user("DEVICE_UNBOUND", "device", id, Reasons.require(reason), Map.of("machineId", String.valueOf(machineId)), null);
         if (machineId != null) events.publishEvent(new MachineAvailabilityChanged(machineId, false, "Gỡ bo mạch"));
         notifyBoard(id);
@@ -173,7 +252,12 @@ public class DeviceAdminService {
         spare.setLockerId(lockerId);
         spare.setLinkState(Device.LinkState.BOUND);
         // Bo mới phải self-test đạt rồi được xác nhận đưa vào hoạt động lại trước khi cho thuê.
-        if (machineId != null) machines.findById(machineId).ifPresent(m -> m.deviceSwapped(clock.instant()));
+        if (machineId != null) {
+            Optional<Machine> swappedMachine = machines.findById(machineId);
+            if (swappedMachine.isPresent()) {
+                swappedMachine.get().deviceSwapped(clock.instant());
+            }
+        }
         Map<String, String> target = Map.of("machineId", String.valueOf(machineId), "lockerId", String.valueOf(lockerId));
         audit.user("DEVICE_UNBOUND", "device", oldId, reason + " (thay bằng " + newId + ")", target, null);
         audit.user("DEVICE_BOUND", "device", newId, reason + " (thay cho " + oldId + ")", null, target);
@@ -187,7 +271,11 @@ public class DeviceAdminService {
         List<OrderLeg> busy = legs.onMachine(machineId, List.of(OrderLeg.Status.ACTIVATED, OrderLeg.Status.RUNNING,
                 OrderLeg.Status.AWAITING_UNLOAD));
         if (!busy.isEmpty()) {
-            String code = machines.findById(machineId).map(Machine::getCode).orElse("?");
+            Optional<Machine> foundMachine = machines.findById(machineId);
+            String code = "?";
+            if (foundMachine.isPresent() && foundMachine.get().getCode() != null) {
+                code = foundMachine.get().getCode();
+            }
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + code + " đang có khách (chờ bấm START, đang chạy"
                     + " hoặc chờ lấy đồ). Đợi xong lượt, hoặc chuyển máy sang Bảo trì cho các đơn chưa chạy, rồi thử lại.");
         }
@@ -216,7 +304,9 @@ public class DeviceAdminService {
         d.setMachineId(null);
         d.setLockerId(null);
         d.setLinkState(Device.LinkState.REVOKED);
-        if (machineId != null) machines.findById(machineId).ifPresent(Machine::unassigned);
+        if (machineId != null) {
+            unassignMachine(machineId);
+        }
         d.setRevokedBy(Actor.userId());
         d.setRevokedAt(clock.instant());
         d.setRevokeReason(reason);
@@ -240,22 +330,53 @@ public class DeviceAdminService {
     }
 
     private void notifyBoard(String id) {
-        AfterCommit.run(() -> hub.linkChanged(id));
+        final String deviceId = id;
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                hub.linkChanged(deviceId);
+            }
+        });
+    }
+
+    private void unassignMachine(UUID machineId) {
+        Optional<Machine> found = machines.findById(machineId);
+        if (found.isPresent()) {
+            found.get().unassigned();
+        }
     }
 
     private Device find(String id) {
-        return devices.findById(id).orElseThrow(() -> BusinessException.notFound("thiết bị"));
+        Optional<Device> found = devices.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("thiết bị");
+        }
+        return found.get();
     }
 
     private Device locked(String id) {
-        return devices.lock(id).orElseThrow(() -> BusinessException.notFound("thiết bị"));
+        Optional<Device> found = devices.lock(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("thiết bị");
+        }
+        return found.get();
     }
 
     private DeviceView view(Device d) {
-        String machineCode = d.getMachineId() == null ? null
-                : machines.findById(d.getMachineId()).map(Machine::getCode).orElse(null);
-        String lockerCode = d.getLockerId() == null ? null
-                : lockers.findById(d.getLockerId()).map(Locker::getCode).orElse(null);
+        String machineCode = null;
+        if (d.getMachineId() != null) {
+            Optional<Machine> machine = machines.findById(d.getMachineId());
+            if (machine.isPresent()) {
+                machineCode = machine.get().getCode();
+            }
+        }
+        String lockerCode = null;
+        if (d.getLockerId() != null) {
+            Optional<Locker> locker = lockers.findById(d.getLockerId());
+            if (locker.isPresent()) {
+                lockerCode = locker.get().getCode();
+            }
+        }
         return new DeviceView(d.getId(), d.getDeviceType(), d.getLinkState(), d.getKeyFingerprint(),
                 d.getFirmwareVersion(), d.getMachineId(), machineCode, d.getLockerId(), lockerCode, d.isOnline(),
                 hub.isConnected(d.getId()), d.getLastSeenAt(), d.getLastIp(), d.getLastRssi(), d.getApprovedAt(),

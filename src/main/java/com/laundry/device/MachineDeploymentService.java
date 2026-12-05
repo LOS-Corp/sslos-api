@@ -14,7 +14,10 @@ import com.laundry.machine.MachineReservationRepository;
 import com.laundry.security.Actor;
 import com.laundry.order.OrderLeg;
 import com.laundry.order.OrderLegRepository;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
@@ -68,15 +71,57 @@ public class MachineDeploymentService {
     @Value("${app.deployment.self-test-button-seconds:60}")
     private int buttonSeconds = 60;
 
-    public record ProvisioningView(String machineCode, DeploymentStatus deploymentStatus, String deviceId,
-                                   String deviceStatus, boolean deviceConnected, boolean online,
-                                   Instant lastHeartbeatAt, String firmwareVersion, Instant lastSelfTestAt,
-                                   Boolean lastSelfTestPassed, String lastSelfTestDetail, Instant maintenanceSince,
-                                   Instant commissionedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ProvisioningView {
+        private final String machineCode;
+        private final DeploymentStatus deploymentStatus;
+        private final String deviceId;
+        private final String deviceStatus;
+        private final boolean deviceConnected;
+        private final boolean online;
+        private final Instant lastHeartbeatAt;
+        private final String firmwareVersion;
+        private final Instant lastSelfTestAt;
+        private final Boolean lastSelfTestPassed;
+        private final String lastSelfTestDetail;
+        private final Instant maintenanceSince;
+        private final Instant commissionedAt;
+
+        public ProvisioningView(String machineCode, DeploymentStatus deploymentStatus, String deviceId, String deviceStatus, boolean deviceConnected, boolean online, Instant lastHeartbeatAt, String firmwareVersion, Instant lastSelfTestAt, Boolean lastSelfTestPassed, String lastSelfTestDetail, Instant maintenanceSince, Instant commissionedAt) {
+            this.machineCode = machineCode;
+            this.deploymentStatus = deploymentStatus;
+            this.deviceId = deviceId;
+            this.deviceStatus = deviceStatus;
+            this.deviceConnected = deviceConnected;
+            this.online = online;
+            this.lastHeartbeatAt = lastHeartbeatAt;
+            this.firmwareVersion = firmwareVersion;
+            this.lastSelfTestAt = lastSelfTestAt;
+            this.lastSelfTestPassed = lastSelfTestPassed;
+            this.lastSelfTestDetail = lastSelfTestDetail;
+            this.maintenanceSince = maintenanceSince;
+            this.commissionedAt = commissionedAt;
+        }
     }
 
     /** {@code commandId} dạng SELFTEST-&lt;uuid&gt;; uuid là id dòng device_commands (bo nhận và trả lại uuid trần). */
-    public record SelfTestReceipt(String commandId, int buttonTimeoutSeconds, String machineCode, String deviceId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class SelfTestReceipt {
+        private final String commandId;
+        private final int buttonTimeoutSeconds;
+        private final String machineCode;
+        private final String deviceId;
+
+        public SelfTestReceipt(String commandId, int buttonTimeoutSeconds, String machineCode, String deviceId) {
+            this.commandId = commandId;
+            this.buttonTimeoutSeconds = buttonTimeoutSeconds;
+            this.machineCode = machineCode;
+            this.deviceId = deviceId;
+        }
     }
 
     @Transactional(readOnly = true)
@@ -90,12 +135,18 @@ public class MachineDeploymentService {
      */
     @Transactional
     public ProvisioningView pair(String code, String deviceId) {
-        if (deviceId == null || deviceId.isBlank()) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn thiết bị");
+        if (deviceId == null || deviceId.isBlank()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn thiết bị");
+        }
         Machine m = locked(code);
-        if (m.getDeploymentStatus() != DeploymentStatus.UNASSIGNED || boundDevice(m.getId()).isPresent()) {
+        if (m.getDeploymentStatus() != DeploymentStatus.UNASSIGNED || boundDevice(m.getId()) != null) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " đã gắn thiết bị; hủy liên kết trước");
         }
-        Device d = devices.findById(deviceId.trim()).orElseThrow(() -> BusinessException.notFound("thiết bị"));
+        Optional<Device> found = devices.findById(deviceId.trim());
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("thiết bị");
+        }
+        Device d = found.get();
         // Chỉ nhận bo đã duyệt, chưa gắn: chuyển bo đang chạy ở máy khác phải đi qua hủy liên kết / thay thiết bị.
         if (d.getLinkState() != Device.LinkState.VERIFIED) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, d.getLinkState() == Device.LinkState.BOUND
@@ -127,9 +178,13 @@ public class MachineDeploymentService {
         if (m.getDeploymentStatus() != DeploymentStatus.TEST_PASSED || !Boolean.TRUE.equals(m.getLastSelfTestPassed())) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " cần self-test đạt trước khi đưa vào hoạt động");
         }
-        Device d = boundDevice(m.getId()).orElseThrow(() -> new BusinessException(ErrorCode.DEVICE_STATE,
-                "Máy " + m.getCode() + " chưa gắn thiết bị"));
-        if (!hub.isConnected(d.getId())) throw new DeviceNotConnectedException("Thiết bị của máy " + m.getCode() + " đang ngoại tuyến");
+        Device d = boundDevice(m.getId());
+        if (d == null) {
+            throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " chưa gắn thiết bị");
+        }
+        if (!hub.isConnected(d.getId())) {
+            throw new DeviceNotConnectedException("Thiết bị của máy " + m.getCode() + " đang ngoại tuyến");
+        }
         if (m.getAdminStatus() == Machine.AdminStatus.RETIRED) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " đã ngừng dùng");
         }
@@ -141,7 +196,9 @@ public class MachineDeploymentService {
         Instant now = clock.instant();
         m.setDeploymentStatus(DeploymentStatus.ACTIVE);
         m.setMaintenanceSince(null);
-        if (m.getCommissionedAt() == null) m.setCommissionedAt(now);
+        if (m.getCommissionedAt() == null) {
+            m.setCommissionedAt(now);
+        }
         // Máy bị đánh Lỗi / Bảo trì rồi self-test lại đạt: xác nhận này cũng trả máy về dùng được.
         if (m.getAdminStatus() != Machine.AdminStatus.ACTIVE) {
             m.setAdminStatus(Machine.AdminStatus.ACTIVE);
@@ -177,8 +234,10 @@ public class MachineDeploymentService {
     @Transactional
     public void unpair(String code) {
         Machine m = locked(code);
-        Device d = boundDevice(m.getId()).orElseThrow(() -> new BusinessException(ErrorCode.DEVICE_STATE,
-                "Máy " + m.getCode() + " chưa gắn thiết bị"));
+        Device d = boundDevice(m.getId());
+        if (d == null) {
+            throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " chưa gắn thiết bị");
+        }
         requireNoOpenLegs(m, "hủy liên kết thiết bị");
         deviceAdmin.revoke(d.getId(), "Hủy liên kết từ mục Lắp đặt máy " + m.getCode());
     }
@@ -187,10 +246,15 @@ public class MachineDeploymentService {
 
     @EventListener
     public void onEvent(DeviceEvents.Event e) {
-        if (e.machineId() == null || !"SELF_TEST_RESULT".equals(e.type())) return;
-        Machine m = machines.lock(e.machineId()).orElse(null);
-        if (m == null) return;
-        JsonNode b = e.body();
+        if (e.getMachineId() == null || !"SELF_TEST_RESULT".equals(e.getType())) {
+            return;
+        }
+        Optional<Machine> found = machines.lock(e.getMachineId());
+        if (!found.isPresent()) {
+            return;
+        }
+        Machine m = found.get();
+        JsonNode b = e.getBody();
         UUID commandId = DeviceInbound.uuid(DeviceInbound.text(b, "commandId"));
         boolean current = commandId != null && commandId.equals(m.getSelfTestCommandId());
         // Kết quả của lệnh cũ (đã có lệnh mới) bỏ qua; kết quả trễ sau khi đã báo hết hạn vẫn nhận nếu đúng lệnh.
@@ -203,18 +267,29 @@ public class MachineDeploymentService {
         JsonNode checks = b.path("checks");
         String detail = mapper.writeValueAsString(checks.isObject() ? checks : mapper.createObjectNode());
         record(m, b.path("passed").asBoolean(false), detail);
-        audit.device(e.deviceId(), "MACHINE_SELF_TEST_RESULT", "machine", m.getId().toString(),
+        audit.device(e.getDeviceId(), "MACHINE_SELF_TEST_RESULT", "machine", m.getId().toString(),
                 Map.of("passed", m.getLastSelfTestPassed(), "commandId", String.valueOf(commandId)));
     }
 
     /** Bo từ chối lệnh SELF_TEST (ví dụ BUSY): kết thúc lượt kiểm tra là không đạt kèm lý do. */
     @EventListener
     public void onAck(DeviceEvents.CommandAck e) {
-        if (e.success() || e.commandId() == null || !SELF_TEST.equals(e.command())) return;
-        machines.findBySelfTestCommandId(e.commandId()).flatMap(x -> machines.lock(x.getId()))
-                .filter(m -> m.getDeploymentStatus() == DeploymentStatus.TESTING && e.commandId().equals(m.getSelfTestCommandId()))
-                .ifPresent(m -> record(m, false, json(Map.of("reason", e.reason() == null || e.reason().isBlank()
-                        ? "REJECTED" : e.reason()))));
+        if (e.isSuccess() || e.getCommandId() == null || !SELF_TEST.equals(e.getCommand())) {
+            return;
+        }
+        Optional<Machine> byCommand = machines.findBySelfTestCommandId(e.getCommandId());
+        if (!byCommand.isPresent()) {
+            return;
+        }
+        Optional<Machine> lockedMachine = machines.lock(byCommand.get().getId());
+        if (!lockedMachine.isPresent()) {
+            return;
+        }
+        Machine m = lockedMachine.get();
+        if (m.getDeploymentStatus() == DeploymentStatus.TESTING && e.getCommandId().equals(m.getSelfTestCommandId())) {
+            String reason = e.getReason() == null || e.getReason().isBlank() ? "REJECTED" : e.getReason();
+            record(m, false, json(Map.of("reason", reason)));
+        }
     }
 
     /** Self-test không có kết quả sau thời gian chờ: không đạt (NO_RESULT), cho chạy lại. */
@@ -223,8 +298,13 @@ public class MachineDeploymentService {
         Instant before = clock.instant().minusSeconds(buttonSeconds + RESULT_GRACE_SECONDS);
         List<Machine> stale = machines.findByDeploymentStatusAndSelfTestRequestedAtBefore(DeploymentStatus.TESTING, before);
         for (Machine x : stale) {
-            machines.lock(x.getId()).filter(m -> m.getDeploymentStatus() == DeploymentStatus.TESTING)
-                    .ifPresent(m -> record(m, false, json(Map.of("reason", "NO_RESULT"))));
+            Optional<Machine> found = machines.lock(x.getId());
+            if (found.isPresent()) {
+                Machine m = found.get();
+                if (m.getDeploymentStatus() == DeploymentStatus.TESTING) {
+                    record(m, false, json(Map.of("reason", "NO_RESULT")));
+                }
+            }
         }
         return stale.size();
     }
@@ -234,8 +314,14 @@ public class MachineDeploymentService {
     public int startScheduledMaintenance() {
         int changed = 0;
         for (UUID id : reservations.inMaintenanceWindow(clock.instant())) {
-            Machine m = machines.lock(id).orElse(null);
-            if (m == null || m.getDeploymentStatus() != DeploymentStatus.ACTIVE) continue;
+            Optional<Machine> found = machines.lock(id);
+            if (!found.isPresent()) {
+                continue;
+            }
+            Machine m = found.get();
+            if (m.getDeploymentStatus() != DeploymentStatus.ACTIVE) {
+                continue;
+            }
             m.requireRetest(clock.instant());
             audit.system("MACHINE_MAINTENANCE_STARTED", "machine", m.getId().toString(), "Tới lịch bảo trì",
                     Map.of("deploymentStatus", DeploymentStatus.ACTIVE), Map.of("deploymentStatus", m.getDeploymentStatus()));
@@ -270,16 +356,35 @@ public class MachineDeploymentService {
         }
     }
 
-    private Optional<Device> boundDevice(UUID machineId) {
-        return devices.findByMachineId(machineId).filter(d -> d.getLinkState() == Device.LinkState.BOUND);
+    /** Bo đang gắn với máy; null nếu chưa có. */
+    private Device boundDevice(UUID machineId) {
+        Optional<Device> found = devices.findByMachineId(machineId);
+        if (!found.isPresent()) {
+            return null;
+        }
+        Device device = found.get();
+        if (device.getLinkState() != Device.LinkState.BOUND) {
+            return null;
+        }
+        return device;
     }
 
     private Machine byCode(String code) {
-        return machines.findByCode(code == null ? "" : code.trim()).orElseThrow(() -> BusinessException.notFound("máy"));
+        String normalized = code == null ? "" : code.trim();
+        Optional<Machine> found = machines.findByCode(normalized);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        return found.get();
     }
 
     private Machine locked(String code) {
-        return machines.lock(byCode(code).getId()).orElseThrow(() -> BusinessException.notFound("máy"));
+        UUID machineId = byCode(code).getId();
+        Optional<Machine> found = machines.lock(machineId);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        return found.get();
     }
 
     private String json(Map<String, Object> value) {
@@ -287,7 +392,7 @@ public class MachineDeploymentService {
     }
 
     private ProvisioningView view(Machine m) {
-        Device d = boundDevice(m.getId()).orElse(null);
+        Device d = boundDevice(m.getId());
         if (d == null) {
             return new ProvisioningView(m.getCode(), m.getDeploymentStatus(), null, null, false, false, null, null,
                     m.getLastSelfTestAt(), m.getLastSelfTestPassed(), m.getLastSelfTestDetail(), m.getMaintenanceSince(),

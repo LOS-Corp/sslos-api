@@ -5,7 +5,10 @@ import com.laundry.common.error.ErrorCode;
 import com.laundry.device.link.DeviceIds;
 import com.laundry.device.link.DeviceKeys;
 import com.laundry.device.link.MqttProperties;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -19,6 +22,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * Bo tự lấy tài khoản broker qua HTTP trong LAN cửa hàng (sslos-iot/common/NetLink.h):
@@ -45,13 +49,51 @@ public class DeviceRegistrationService {
     private final Clock clock;
     private final Map<String, Deque<Long>> requests = new ConcurrentHashMap<>();
 
-    public record Challenge(String nonce, int expiresInSeconds) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Challenge {
+        private final String nonce;
+        private final int expiresInSeconds;
+
+        public Challenge(String nonce, int expiresInSeconds) {
+            this.nonce = nonce;
+            this.expiresInSeconds = expiresInSeconds;
+        }
     }
 
-    public record Account(String state, String username, int mqttPort, String epk, String iv, String ct) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Account {
+        private final String state;
+        private final String username;
+        private final int mqttPort;
+        private final String epk;
+        private final String iv;
+        private final String ct;
+
+        public Account(String state, String username, int mqttPort, String epk, String iv, String ct) {
+            this.state = state;
+            this.username = username;
+            this.mqttPort = mqttPort;
+            this.epk = epk;
+            this.iv = iv;
+            this.ct = ct;
+        }
     }
 
-    public record Refused(String state, String message) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Refused {
+        private final String state;
+        private final String message;
+
+        public Refused(String state, String message) {
+            this.state = state;
+            this.message = message;
+        }
     }
 
     @Transactional
@@ -76,45 +118,60 @@ public class DeviceRegistrationService {
         String deviceId = DeviceIds.normalize(rawDeviceId);
         Instant now = clock.instant();
         // Dùng một lần, kể cả khi chữ ký sai.
-        List<String> found = jdbc.queryForList("""
-                delete from device_challenges where nonce = ? and device_id = ? and purpose = 'REGISTER'
-                  and expires_at >= ? and used_at is null returning nonce
-                """, String.class, nonce, deviceId, Timestamp.from(now));
-        if (found.isEmpty()) throw new BusinessException(ErrorCode.INVALID_TOKEN, "Nonce không đúng hoặc đã hết hạn");
-        byte[] key = DeviceKeys.decodePublicKey(publicKey)
-                .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_FAILED, "publicKey không phải điểm P-256"));
+        String sql = "delete from device_challenges where nonce = ? and device_id = ? and purpose = 'REGISTER'\n"
+                + "  and expires_at >= ? and used_at is null returning nonce\n";
+        List<String> found = jdbc.queryForList(sql, String.class, nonce, deviceId, Timestamp.from(now));
+        if (found.isEmpty()) {
+            throw new BusinessException(ErrorCode.INVALID_TOKEN, "Nonce không đúng hoặc đã hết hạn");
+        }
+        byte[] key = DeviceKeys.decodePublicKey(publicKey);
+        if (key == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "publicKey không phải điểm P-256");
+        }
         if (!DeviceKeys.verify(key, DeviceKeys.registerMessage(deviceId, nonce), signature)) {
             log.warn("[IOT] Registration of {} from {}: bad signature", deviceId, clientAddress);
             throw new BusinessException(ErrorCode.INVALID_TOKEN, "Chữ ký không khớp khóa");
         }
         DeviceRegistry.HelloResult result = registry.onHello(deviceId, firmware, deviceType, key, clientAddress, rssi);
         switch (result) {
-            case AUTH_FAILED -> {
+            case AUTH_FAILED:
                 return new Refused("AUTH_FAILED", "Bo đã được ghim một khóa khác; admin cần thu hồi rồi duyệt lại");
-            }
-            case REVOKED -> {
+            case REVOKED:
                 return new Refused("REVOKED", "Bo đã bị thu hồi; admin cần duyệt lại");
-            }
-            case TOO_MANY_PENDING -> throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS,
-                    "Quá nhiều bo đang chờ duyệt; duyệt hoặc xóa bớt trước");
-            default -> {
-            }
+            case TOO_MANY_PENDING:
+                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS,
+                        "Quá nhiều bo đang chờ duyệt; duyệt hoặc xóa bớt trước");
+            default:
+                break;
         }
         String password = accounts.issue(deviceId);
         DeviceKeys.Sealed sealed = DeviceKeys.seal(key, deviceId, password);
-        String state = registry.linkState(deviceId).state().name();
+        String state = registry.linkState(deviceId).getState().name();
         log.info("[IOT] {} registered from {} ({}): broker account issued", deviceId, clientAddress, state);
-        return new Account(state, deviceId, mqtt.deviceTlsPort(), sealed.epk(), sealed.iv(), sealed.ct());
+        return new Account(state, deviceId, mqtt.getDeviceTlsPort(), sealed.getEpk(), sealed.getIv(), sealed.getCt());
     }
 
     private void throttle(String address) {
         long now = clock.millis();
-        Deque<Long> times = requests.computeIfAbsent(address == null ? "?" : address, a -> new ArrayDeque<>());
+        String key = address == null ? "?" : address;
+        // computeIfAbsent của ConcurrentHashMap: tạo hàng đợi một cách nguyên tử giữa các luồng.
+        Deque<Long> times = requests.computeIfAbsent(key, new Function<String, Deque<Long>>() {
+            @Override
+            public Deque<Long> apply(String a) {
+                return new ArrayDeque<>();
+            }
+        });
         synchronized (times) {
-            while (!times.isEmpty() && now - times.peekFirst() > 60_000) times.pollFirst();
-            if (times.size() >= MAX_REQUESTS_PER_MINUTE) throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
+            while (!times.isEmpty() && now - times.peekFirst() > 60_000) {
+                times.pollFirst();
+            }
+            if (times.size() >= MAX_REQUESTS_PER_MINUTE) {
+                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS);
+            }
             times.addLast(now);
         }
-        if (requests.size() > 10_000) requests.clear();
+        if (requests.size() > 10_000) {
+            requests.clear();
+        }
     }
 }

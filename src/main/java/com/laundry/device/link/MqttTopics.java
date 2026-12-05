@@ -1,8 +1,10 @@
 package com.laundry.device.link;
 
-import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 /**
  * The MQTT topic tree of the device link. The same names are hard-coded in the firmware
@@ -54,17 +56,40 @@ public final class MqttTopics {
     }
 
     /** A topic the backend receives: {@code channel} is {@code null} for presence. */
-    public record Inbound(String deviceId, String channel) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Inbound {
+        private final String deviceId;
+        private final String channel;
+
+        public Inbound(String deviceId, String channel) {
+            this.deviceId = deviceId;
+            this.channel = channel;
+        }
+
         public boolean isPresence() {
             return channel == null;
         }
     }
 
     /** Empty for any topic outside the inbound tree (or a malformed channel). */
-    public static Optional<Inbound> parse(String topic) {
-        if (topic == null) return Optional.empty();
+    /** Topic bo gửi lên; null nếu không phải topic hợp lệ. */
+    public static Inbound parse(String topic) {
+        if (topic == null) {
+            return null;
+        }
         Matcher m = INBOUND.matcher(topic);
-        if (!m.matches()) return Optional.empty();
-        return Optional.of(new Inbound(m.group(1), m.group(2) != null ? null : m.group(3)));
+        if (!m.matches()) {
+            return null;
+        }
+        String deviceId = m.group(1);
+        String channel;
+        if (m.group(2) != null) {
+            channel = null;
+        } else {
+            channel = m.group(3);
+        }
+        return new Inbound(deviceId, channel);
     }
 }

@@ -5,7 +5,10 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,11 +33,33 @@ public final class DeviceAssetControllers {
     public static class MachineCatalogController {
         private final MachineCatalogService catalog;
 
-        public record NameBody(@NotBlank @Size(max = 80) String name) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class NameBody {
+            @NotBlank
+            @Size(max = 80)
+            private final String name;
+
+            public NameBody(String name) {
+                this.name = name;
+            }
         }
 
         /** machineType: WASHER / DRYER / LOCKER (tủ đồ), null = chưa rõ. */
-        public record ModelBody(@NotBlank @Size(max = 80) String name, String machineType) {
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class ModelBody {
+            @NotBlank
+            @Size(max = 80)
+            private final String name;
+            private final String machineType;
+
+            public ModelBody(String name, String machineType) {
+                this.name = name;
+                this.machineType = machineType;
+            }
         }
 
         @GetMapping({"/api/admin/machine-brands", "/api/owner/machine-brands"})
@@ -46,12 +71,12 @@ public final class DeviceAssetControllers {
         @PostMapping("/api/admin/machine-brands")
         @ResponseStatus(HttpStatus.CREATED)
         public MachineCatalogService.BrandView createBrand(@Valid @RequestBody NameBody body) {
-            return catalog.createBrand(body.name());
+            return catalog.createBrand(body.getName());
         }
 
         @PutMapping("/api/admin/machine-brands/{id}")
         public MachineCatalogService.BrandView renameBrand(@PathVariable UUID id, @Valid @RequestBody NameBody body) {
-            return catalog.renameBrand(id, body.name());
+            return catalog.renameBrand(id, body.getName());
         }
 
         @DeleteMapping("/api/admin/machine-brands/{id}")
@@ -64,12 +89,12 @@ public final class DeviceAssetControllers {
         @PostMapping("/api/admin/machine-brands/{id}/models")
         @ResponseStatus(HttpStatus.CREATED)
         public MachineCatalogService.ModelView createModel(@PathVariable UUID id, @Valid @RequestBody ModelBody body) {
-            return catalog.createModel(id, body.name(), body.machineType());
+            return catalog.createModel(id, body.getName(), body.getMachineType());
         }
 
         @PutMapping("/api/admin/machine-brands/models/{id}")
         public MachineCatalogService.ModelView updateModel(@PathVariable UUID id, @Valid @RequestBody ModelBody body) {
-            return catalog.updateModel(id, body.name(), body.machineType());
+            return catalog.updateModel(id, body.getName(), body.getMachineType());
         }
 
         @DeleteMapping("/api/admin/machine-brands/models/{id}")

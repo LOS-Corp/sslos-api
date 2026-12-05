@@ -6,13 +6,17 @@ import com.laundry.common.Tokens;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.security.Actor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -46,10 +50,17 @@ public class KioskAuthService {
     }
 
     @Transactional
-    public Optional<Actor.Kiosk> authenticate(String apiKey) {
-        Optional<Kiosk> kiosk = kiosks.findByApiKeyHash(Tokens.sha256Hex(apiKey)).filter(Kiosk::isActive);
-        kiosk.ifPresent(this::touch);
-        return kiosk.map(k -> new Actor.Kiosk(k.getId(), k.getCode()));
+    public Actor.Kiosk authenticate(String apiKey) {
+        Optional<Kiosk> found = kiosks.findByApiKeyHash(Tokens.sha256Hex(apiKey));
+        if (!found.isPresent()) {
+            return null;
+        }
+        Kiosk kiosk = found.get();
+        if (!kiosk.isActive()) {
+            return null;
+        }
+        touch(kiosk);
+        return new Actor.Kiosk(kiosk.getId(), kiosk.getCode());
     }
 
     /**
@@ -57,17 +68,25 @@ public class KioskAuthService {
      * kiosk dùng chung.
      */
     @Transactional
-    public Optional<Actor.Kiosk> openKiosk() {
-        if (requireKey) return Optional.empty();
+    public Actor.Kiosk openKiosk() {
+        if (requireKey) {
+            return null;
+        }
         Optional<Kiosk> found = kiosks.findByCode(OPEN_KIOSK_CODE);
-        if (found.isEmpty()) {
+        if (!found.isPresent()) {
             // Khóa ngẫu nhiên không ai biết: kiosk này chỉ dùng được qua chế độ không khóa (hoặc ghép mã khi bật lại khóa).
             kiosks.insertIfMissing(OPEN_KIOSK_CODE, "Kiosk tại cửa hàng", Tokens.sha256Hex("kio_" + Tokens.random(32)));
             found = kiosks.findByCode(OPEN_KIOSK_CODE);
         }
-        Optional<Kiosk> kiosk = found.filter(Kiosk::isActive);
-        kiosk.ifPresent(this::touch);
-        return kiosk.map(k -> new Actor.Kiosk(k.getId(), k.getCode()));
+        if (!found.isPresent()) {
+            return null;
+        }
+        Kiosk kiosk = found.get();
+        if (!kiosk.isActive()) {
+            return null;
+        }
+        touch(kiosk);
+        return new Actor.Kiosk(kiosk.getId(), kiosk.getCode());
     }
 
     private void touch(Kiosk k) {
@@ -80,20 +99,45 @@ public class KioskAuthService {
     }
 
     /** {@code paired}: kiosk đang có khóa (đã ghép); chưa ghép hoặc đã thu hồi thì false. */
-    public record KioskView(UUID id, String code, String name, String status, Instant lastSeenAt, boolean paired) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class KioskView {
+        private final UUID id;
+        private final String code;
+        private final String name;
+        private final String status;
+        private final Instant lastSeenAt;
+        private final boolean paired;
+
+        public KioskView(UUID id, String code, String name, String status, Instant lastSeenAt, boolean paired) {
+            this.id = id;
+            this.code = code;
+            this.name = name;
+            this.status = status;
+            this.lastSeenAt = lastSeenAt;
+            this.paired = paired;
+        }
+
         static KioskView of(Kiosk k) {
             return new KioskView(k.getId(), k.getCode(), k.getName(), k.getStatus(), k.getLastSeenAt(), k.getApiKeyHash() != null);
         }
     }
 
     public List<KioskView> list() {
-        return kiosks.findAll().stream().map(KioskView::of).toList();
+        List<KioskView> views = new ArrayList<>();
+        for (Kiosk k : kiosks.findAll()) {
+            views.add(KioskView.of(k));
+        }
+        return views;
     }
 
     /** Tạo kiosk chưa có khóa; kiosk nhận khóa khi Quản trị viên ghép bằng mã 6 số trên màn hình kiosk. */
     @Transactional
     public KioskView create(String code, String name) {
-        if (kiosks.existsByCode(code)) throw new BusinessException(ErrorCode.CONFLICT, "Mã kiosk đã tồn tại");
+        if (kiosks.existsByCode(code)) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Mã kiosk đã tồn tại");
+        }
         Kiosk k = new Kiosk();
         k.setCode(code);
         k.setName(name);
@@ -108,9 +152,15 @@ public class KioskAuthService {
      */
     @Transactional
     public KioskView revokeKey(UUID id, String reason) {
-        Kiosk k = kiosks.findById(id).orElseThrow(() -> BusinessException.notFound("kiosk"));
+        Optional<Kiosk> found = kiosks.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("kiosk");
+        }
+        Kiosk k = found.get();
         String why = Reasons.require(reason);
-        if (k.getApiKeyHash() == null) throw new BusinessException(ErrorCode.CONFLICT, "Kiosk chưa ghép, không có khóa để thu hồi");
+        if (k.getApiKeyHash() == null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Kiosk chưa ghép, không có khóa để thu hồi");
+        }
         k.setApiKeyHash(null);
         lastTouch.remove(id);
         audit.user("KIOSK_KEY_REVOKED", "kiosk", id.toString(), why, null, null);
@@ -119,7 +169,11 @@ public class KioskAuthService {
 
     @Transactional
     public KioskView setStatus(UUID id, boolean active, String reason) {
-        Kiosk k = kiosks.findById(id).orElseThrow(() -> BusinessException.notFound("kiosk"));
+        Optional<Kiosk> found = kiosks.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("kiosk");
+        }
+        Kiosk k = found.get();
         String before = k.getStatus();
         k.setStatus(active ? "ACTIVE" : "DISABLED");
         audit.user("KIOSK_STATUS", "kiosk", id.toString(), Reasons.require(reason),

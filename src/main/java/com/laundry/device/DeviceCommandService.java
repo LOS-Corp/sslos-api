@@ -1,5 +1,6 @@
 package com.laundry.device;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
@@ -13,7 +14,10 @@ import com.laundry.locker.LockerRepository;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.security.Actor;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +27,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -47,12 +52,46 @@ public class DeviceCommandService {
     private final ObjectMapper mapper;
     private final Clock clock;
 
-    public record Target(String deviceId, String code) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Target {
+        private final String deviceId;
+        private final String code;
+
+        public Target(String deviceId, String code) {
+            this.deviceId = deviceId;
+            this.code = code;
+        }
     }
 
     /** {@code id}: đặt sẵn commandId (null = tự sinh). */
-    public record Spec(UUID id, String type, Map<String, Object> fields, DeviceCommand.Source source, String reason,
-                       UUID orderLegId, UUID lockerAssignmentId, UUID kioskId) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Spec {
+        private final UUID id;
+        private final String type;
+        private final Map<String, Object> fields;
+        private final DeviceCommand.Source source;
+        private final String reason;
+        private final UUID orderLegId;
+        private final UUID lockerAssignmentId;
+        private final UUID kioskId;
+
+        /** Jackson đọc JSON qua constructor này (như record trước đây). */
+        @JsonCreator
+        public Spec(UUID id, String type, Map<String, Object> fields, DeviceCommand.Source source, String reason, UUID orderLegId, UUID lockerAssignmentId, UUID kioskId) {
+            this.id = id;
+            this.type = type;
+            this.fields = fields;
+            this.source = source;
+            this.reason = reason;
+            this.orderLegId = orderLegId;
+            this.lockerAssignmentId = lockerAssignmentId;
+            this.kioskId = kioskId;
+        }
+
         public Spec(String type, Map<String, Object> fields, DeviceCommand.Source source, String reason,
                     UUID orderLegId, UUID lockerAssignmentId, UUID kioskId) {
             this(null, type, fields, source, reason, orderLegId, lockerAssignmentId, kioskId);
@@ -63,33 +102,69 @@ public class DeviceCommandService {
         }
     }
 
-    public java.util.Optional<DeviceCommand> find(UUID id) {
-        return id == null ? java.util.Optional.empty() : commands.findById(id);
+    /** Lệnh theo id; null nếu id trống hoặc không có lệnh. */
+    public DeviceCommand find(UUID id) {
+        if (id == null) {
+            return null;
+        }
+        Optional<DeviceCommand> found = commands.findById(id);
+        if (!found.isPresent()) {
+            return null;
+        }
+        return found.get();
     }
 
     public Target machineTarget(UUID machineId) {
-        Machine m = machines.findById(machineId).orElseThrow(() -> BusinessException.notFound("máy"));
-        Device d = devices.findByMachineId(machineId).filter(x -> x.getLinkState() == Device.LinkState.BOUND)
-                .orElseThrow(() -> new DeviceNotConnectedException("Máy " + m.getCode() + " chưa gắn bo mạch"));
+        Optional<Machine> foundMachine = machines.findById(machineId);
+        if (!foundMachine.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        Machine m = foundMachine.get();
+        Optional<Device> foundDevice = devices.findByMachineId(machineId);
+        if (!foundDevice.isPresent() || foundDevice.get().getLinkState() != Device.LinkState.BOUND) {
+            throw new DeviceNotConnectedException("Máy " + m.getCode() + " chưa gắn bo mạch");
+        }
+        Device d = foundDevice.get();
         return new Target(d.getId(), m.getCode());
     }
 
     public Target lockerTarget(UUID lockerId) {
-        Locker l = lockers.findById(lockerId).orElseThrow(() -> BusinessException.notFound("tủ locker"));
-        Device d = devices.findByLockerId(lockerId).filter(x -> x.getLinkState() == Device.LinkState.BOUND)
-                .orElseThrow(() -> new DeviceNotConnectedException("Tủ " + l.getCode() + " chưa gắn bo mạch"));
+        Optional<Locker> foundLocker = lockers.findById(lockerId);
+        if (!foundLocker.isPresent()) {
+            throw BusinessException.notFound("tủ locker");
+        }
+        Locker l = foundLocker.get();
+        Optional<Device> foundDevice = devices.findByLockerId(lockerId);
+        if (!foundDevice.isPresent() || foundDevice.get().getLinkState() != Device.LinkState.BOUND) {
+            throw new DeviceNotConnectedException("Tủ " + l.getCode() + " chưa gắn bo mạch");
+        }
+        Device d = foundDevice.get();
         return new Target(d.getId(), l.getCode());
     }
 
     public boolean isOnline(UUID machineId) {
-        return devices.findByMachineId(machineId).filter(d -> d.getLinkState() == Device.LinkState.BOUND)
-                .map(d -> hub.isConnected(d.getId())).orElse(false);
+        Optional<Device> found = devices.findByMachineId(machineId);
+        if (!found.isPresent()) {
+            return false;
+        }
+        Device d = found.get();
+        if (d.getLinkState() != Device.LinkState.BOUND) {
+            return false;
+        }
+        return hub.isConnected(d.getId());
     }
 
     /** Bo của tủ locker đã gắn và đang kết nối. */
     public boolean isLockerOnline(UUID lockerId) {
-        return devices.findByLockerId(lockerId).filter(d -> d.getLinkState() == Device.LinkState.BOUND)
-                .map(d -> hub.isConnected(d.getId())).orElse(false);
+        Optional<Device> found = devices.findByLockerId(lockerId);
+        if (!found.isPresent()) {
+            return false;
+        }
+        Device d = found.get();
+        if (d.getLinkState() != Device.LinkState.BOUND) {
+            return false;
+        }
+        return hub.isConnected(d.getId());
     }
 
     /**
@@ -99,28 +174,28 @@ public class DeviceCommandService {
     @Transactional(noRollbackFor = DeviceNotConnectedException.class)
     public DeviceCommand send(Target target, Spec spec) {
         DeviceCommand c = new DeviceCommand();
-        if (spec.id() != null) c.setId(spec.id());
+        if (spec.getId() != null) c.setId(spec.getId());
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("type", spec.type());
+        payload.put("type", spec.getType());
         payload.put("commandId", c.getId().toString());
-        payload.put("machineId", target.code());
-        if (spec.fields() != null) payload.putAll(spec.fields());
+        payload.put("machineId", target.getCode());
+        if (spec.getFields() != null) payload.putAll(spec.getFields());
         String json = mapper.writeValueAsString(payload);
-        c.setDeviceId(target.deviceId());
-        c.setCommandType(spec.type());
+        c.setDeviceId(target.getDeviceId());
+        c.setCommandType(spec.getType());
         c.setPayload(json);
-        c.setOrderLegId(spec.orderLegId());
-        c.setLockerAssignmentId(spec.lockerAssignmentId());
-        c.setSource(spec.source());
-        c.setKioskId(spec.kioskId());
-        c.setReason(spec.reason());
-        if (spec.source() == DeviceCommand.Source.STAFF) c.setRequestedBy(Actor.userId());
+        c.setOrderLegId(spec.getOrderLegId());
+        c.setLockerAssignmentId(spec.getLockerAssignmentId());
+        c.setSource(spec.getSource());
+        c.setKioskId(spec.getKioskId());
+        c.setReason(spec.getReason());
+        if (spec.getSource() == DeviceCommand.Source.STAFF) c.setRequestedBy(Actor.userId());
         c.setAttempts(1);
         Instant now = clock.instant();
-        if (!hub.isConnected(target.deviceId())) {
+        if (!hub.isConnected(target.getDeviceId())) {
             c.setStatus(DeviceCommand.Status.FAILED);
             commands.save(c);
-            throw new DeviceNotConnectedException("Thiết bị " + target.deviceId() + " đang mất kết nối");
+            throw new DeviceNotConnectedException("Thiết bị " + target.getDeviceId() + " đang mất kết nối");
         }
         c.setStatus(DeviceCommand.Status.SENT);
         c.setSentAt(now);
@@ -128,12 +203,17 @@ public class DeviceCommandService {
         // Đẩy xuống bo sau khi commit: bo trả ack / auth gần như ngay, gửi trong transaction thì bên xử lý ack có thể
         // chưa thấy dòng lệnh và trạng thái nghiệp vụ đi kèm (vd. phần sấy thêm đã trả) và bỏ qua ack; transaction
         // rollback thì bo cũng không chạy lệnh. Mất kết nối đúng lúc này: lệnh SENT không có ack, timeoutStale xử lý.
-        String deviceId = target.deviceId();
-        AfterCommit.run(() -> {
-            try {
-                hub.send(deviceId, DeviceFrame.COMMAND, json);
-            } catch (DeviceNotConnectedException e) {
-                log.warn("[CMD] {} for {} lost after commit: {}", spec.type(), deviceId, e.getMessage());
+        final String deviceId = target.getDeviceId();
+        final String commandJson = json;
+        final String commandType = spec.getType();
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    hub.send(deviceId, DeviceFrame.COMMAND, commandJson);
+                } catch (DeviceNotConnectedException e) {
+                    log.warn("[CMD] {} for {} lost after commit: {}", commandType, deviceId, e.getMessage());
+                }
             }
         });
         return c;
@@ -146,7 +226,7 @@ public class DeviceCommandService {
             send(target, spec);
             return true;
         } catch (DeviceNotConnectedException e) {
-            log.warn("[CMD] {} not sent to {}: {}", spec.type(), target.deviceId(), e.getMessage());
+            log.warn("[CMD] {} not sent to {}: {}", spec.getType(), target.getDeviceId(), e.getMessage());
             return false;
         }
     }

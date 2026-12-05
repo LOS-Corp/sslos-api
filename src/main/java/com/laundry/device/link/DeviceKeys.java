@@ -23,7 +23,9 @@ import java.security.spec.ECPublicKeySpec;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
-import java.util.Optional;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.ToString;
 
 /**
  * Board identity keys for the Wi-Fi link: ECDSA P-256 (secp256r1), the curve the ESP32's mbedTLS
@@ -64,14 +66,17 @@ public final class DeviceKeys {
     }
 
     /** Decodes and checks a base64 public key; empty when it is not a P-256 point. */
-    public static Optional<byte[]> decodePublicKey(String base64) {
-        if (base64 == null || base64.isBlank() || base64.length() > 200) return Optional.empty();
+    /** Khoá công khai đã kiểm hợp lệ; null nếu chuỗi trống, quá dài hoặc không phải khoá. */
+    public static byte[] decodePublicKey(String base64) {
+        if (base64 == null || base64.isBlank() || base64.length() > 200) {
+            return null;
+        }
         try {
             byte[] raw = Base64.getDecoder().decode(base64.trim());
             toPublicKey(raw);
-            return Optional.of(raw);
+            return raw;
         } catch (IllegalArgumentException | GeneralSecurityException e) {
-            return Optional.empty();
+            return null;
         }
     }
 
@@ -112,7 +117,19 @@ public final class DeviceKeys {
     }
 
     /** A secret sealed for one board: base64 of the ephemeral public point, the GCM IV and ciphertext||tag. */
-    public record Sealed(String epk, String iv, String ct) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Sealed {
+        private final String epk;
+        private final String iv;
+        private final String ct;
+
+        public Sealed(String epk, String iv, String ct) {
+            this.epk = epk;
+            this.iv = iv;
+            this.ct = ct;
+        }
     }
 
     /** Encrypts {@code secret} so that only the holder of the private half of {@code boardPublicKey} can read it. */

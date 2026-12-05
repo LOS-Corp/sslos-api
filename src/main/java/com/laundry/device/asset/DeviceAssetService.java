@@ -8,7 +8,11 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -39,66 +43,133 @@ public class DeviceAssetService {
     private final AuditService audit;
 
     /** Thông tin xác nhận. warrantyUntil null = không có bảo hành. */
-    public record AssetInput(@NotNull UUID modelId,
-                             @NotNull @Min(0) @Max(10_000_000_000L) Long purchaseCost,
-                             LocalDate warrantyUntil,
-                             @Size(max = 500) String technicalSpecs) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AssetInput {
+        @NotNull
+        private final UUID modelId;
+        @NotNull
+        @Min(0)
+        @Max(10_000_000_000L)
+        private final Long purchaseCost;
+        private final LocalDate warrantyUntil;
+        @Size(max = 500)
+        private final String technicalSpecs;
+
+        public AssetInput(UUID modelId, Long purchaseCost, LocalDate warrantyUntil, String technicalSpecs) {
+            this.modelId = modelId;
+            this.purchaseCost = purchaseCost;
+            this.warrantyUntil = warrantyUntil;
+            this.technicalSpecs = technicalSpecs;
+        }
     }
 
-    public record AssetView(String deviceId, UUID modelId, UUID brandId, String manufacturer, String model,
-                            String machineType, Long purchaseCost, LocalDate warrantyUntil, String technicalSpecs,
-                            Instant updatedAt) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class AssetView {
+        private final String deviceId;
+        private final UUID modelId;
+        private final UUID brandId;
+        private final String manufacturer;
+        private final String model;
+        private final String machineType;
+        private final Long purchaseCost;
+        private final LocalDate warrantyUntil;
+        private final String technicalSpecs;
+        private final Instant updatedAt;
+
+        public AssetView(String deviceId, UUID modelId, UUID brandId, String manufacturer, String model, String machineType, Long purchaseCost, LocalDate warrantyUntil, String technicalSpecs, Instant updatedAt) {
+            this.deviceId = deviceId;
+            this.modelId = modelId;
+            this.brandId = brandId;
+            this.manufacturer = manufacturer;
+            this.model = model;
+            this.machineType = machineType;
+            this.purchaseCost = purchaseCost;
+            this.warrantyUntil = warrantyUntil;
+            this.technicalSpecs = technicalSpecs;
+            this.updatedAt = updatedAt;
+        }
     }
 
     /**
      * Hoàn vốn tính từ lúc bo được gắn vào máy hiện tại (since). Doanh thu = giá các lượt máy đã chạy + gói sấy thêm
-     * khách đã trả; chưa trừ hoàn tiền vì hoàn tiền ghi theo đơn, không theo máy.
+     * khách đã trả.
      */
-    public record StatsView(String deviceId, String machineCode, Instant since, int maintenanceCount, int rentalCount,
-                            long revenue, Long purchaseCost, Integer paybackPercent, Long remaining) {
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class StatsView {
+        private final String deviceId;
+        private final String machineCode;
+        private final Instant since;
+        private final int maintenanceCount;
+        private final int rentalCount;
+        private final long revenue;
+        private final Long purchaseCost;
+        private final Integer paybackPercent;
+        private final Long remaining;
+
+        public StatsView(String deviceId, String machineCode, Instant since, int maintenanceCount, int rentalCount, long revenue, Long purchaseCost, Integer paybackPercent, Long remaining) {
+            this.deviceId = deviceId;
+            this.machineCode = machineCode;
+            this.since = since;
+            this.maintenanceCount = maintenanceCount;
+            this.rentalCount = rentalCount;
+            this.revenue = revenue;
+            this.purchaseCost = purchaseCost;
+            this.paybackPercent = paybackPercent;
+            this.remaining = remaining;
+        }
     }
 
-    private static final String SELECT = """
-            select d.id, d.model_id, b.id as brand_id, b.name as brand, m.name as model, m.machine_type,
-                   d.purchase_cost_vnd, d.warranty_until, d.technical_specs, d.asset_updated_at
-            from devices d
-            left join machine_models m on m.id = d.model_id
-            left join machine_brands b on b.id = m.brand_id
-            """;
+    private static final String SELECT = "select d.id, d.model_id, b.id as brand_id, b.name as brand, m.name as model, m.machine_type,\n"
+            + "       d.purchase_cost_vnd, d.warranty_until, d.technical_specs, d.asset_updated_at\n"
+            + "from devices d\n"
+            + "left join machine_models m on m.id = d.model_id\n"
+            + "left join machine_brands b on b.id = m.brand_id\n";
+
+    /** Đọc một dòng tài sản bằng {@link #view(ResultSet)}. */
+    private static final RowMapper<AssetView> ASSET_ROW = new RowMapper<AssetView>() {
+        @Override
+        public AssetView mapRow(ResultSet rs, int rowNum) throws SQLException {
+            return view(rs);
+        }
+    };
 
     @Transactional(readOnly = true)
     public List<AssetView> list() {
-        return jdbc.query(SELECT + " order by d.id", Map.of(), (rs, i) -> view(rs));
+        return jdbc.query(SELECT + " order by d.id", Map.of(), ASSET_ROW);
     }
 
     @Transactional(readOnly = true)
     public AssetView get(String deviceId) {
-        List<AssetView> found = jdbc.query(SELECT + " where d.id = :id", Map.of("id", deviceId), (rs, i) -> view(rs));
-        if (found.isEmpty()) throw BusinessException.notFound("thiết bị");
+        List<AssetView> found = jdbc.query(SELECT + " where d.id = :id", Map.of("id", deviceId), ASSET_ROW);
+        if (found.isEmpty()) {
+            throw BusinessException.notFound("thiết bị");
+        }
         return found.getFirst();
     }
 
     @Transactional
     public AssetView update(String deviceId, AssetInput input, String reason) {
         AssetView before = get(deviceId);
-        MachineCatalogService.ModelView model = catalog.model(input.modelId());
+        MachineCatalogService.ModelView model = catalog.model(input.getModelId());
         String deviceType = jdbc.queryForObject("select device_type from devices where id = :id", Map.of("id", deviceId), String.class);
-        if (model.machineType() != null && !model.machineType().equals(deviceType)) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Model " + model.name() + " dành cho "
-                    + switch (model.machineType()) {
-                        case "DRYER" -> "máy sấy";
-                        case "LOCKER" -> "tủ đồ";
-                        default -> "máy giặt";
-                    } + ", không khớp loại thiết bị");
+        if (model.getMachineType() != null && !model.getMachineType().equals(deviceType)) {
+            String typeLabel = machineTypeLabel(model.getMachineType());
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Model " + model.getName() + " dành cho "
+                    + typeLabel + ", không khớp loại thiết bị");
         }
-        String specs = input.technicalSpecs() == null || input.technicalSpecs().isBlank() ? null : input.technicalSpecs().trim();
-        jdbc.update("""
-                update devices set model_id = :model, purchase_cost_vnd = :cost, warranty_until = :warranty,
-                                   technical_specs = :specs, asset_updated_at = now()
-                where id = :id
-                """, new MapSqlParameterSource("id", deviceId).addValue("model", input.modelId())
-                .addValue("cost", input.purchaseCost())
-                .addValue("warranty", input.warrantyUntil() == null ? null : Date.valueOf(input.warrantyUntil()))
+        String specs = input.getTechnicalSpecs() == null || input.getTechnicalSpecs().isBlank() ? null : input.getTechnicalSpecs().trim();
+        String sql = "update devices set model_id = :model, purchase_cost_vnd = :cost, warranty_until = :warranty,\n"
+                + "                   technical_specs = :specs, asset_updated_at = now()\n"
+                + "where id = :id\n";
+        jdbc.update(sql, new MapSqlParameterSource("id", deviceId).addValue("model", input.getModelId())
+                .addValue("cost", input.getPurchaseCost())
+                .addValue("warranty", input.getWarrantyUntil() == null ? null : Date.valueOf(input.getWarrantyUntil()))
                 .addValue("specs", specs));
         AssetView after = get(deviceId);
         audit.user("DEVICE_ASSET_CHANGED", "device", deviceId, reason, snapshot(before), snapshot(after));
@@ -109,21 +180,22 @@ public class DeviceAssetService {
     @Transactional
     public DeviceAdminService.DeviceView approve(String deviceId, String fingerprint, AssetInput input) {
         DeviceAdminService.DeviceView approved = devices.approve(deviceId, fingerprint);
-        if (input != null) update(deviceId, input, "Xác nhận tài sản khi duyệt bo");
+        if (input != null) {
+            update(deviceId, input, "Xác nhận tài sản khi duyệt bo");
+        }
         return approved;
     }
 
     @Transactional(readOnly = true)
     public StatsView stats(String deviceId) {
         AssetView asset = get(deviceId);
-        Map<String, Object> link = jdbc.queryForMap("""
-                select d.machine_id, mc.code, d.approved_at,
-                       (select max(a.occurred_at) from audit_logs a
-                         where a.entity_type = 'device' and a.entity_id = d.id and a.action = 'DEVICE_BOUND'
-                           and a.after_data ->> 'machineId' = d.machine_id::text) as bound_at
-                from devices d left join machines mc on mc.id = d.machine_id
-                where d.id = :id
-                """, Map.of("id", deviceId));
+        String linkSql = "select d.machine_id, mc.code, d.approved_at,\n"
+                + "       (select max(a.occurred_at) from audit_logs a\n"
+                + "         where a.entity_type = 'device' and a.entity_id = d.id and a.action = 'DEVICE_BOUND'\n"
+                + "           and a.after_data ->> 'machineId' = d.machine_id::text) as bound_at\n"
+                + "from devices d left join machines mc on mc.id = d.machine_id\n"
+                + "where d.id = :id\n";
+        Map<String, Object> link = jdbc.queryForMap(linkSql, Map.of("id", deviceId));
         UUID machineId = (UUID) link.get("machine_id");
         Timestamp boundAt = (Timestamp) link.get("bound_at");
         Timestamp approvedAt = (Timestamp) link.get("approved_at");
@@ -133,29 +205,39 @@ public class DeviceAssetService {
         if (machineId != null) {
             MapSqlParameterSource p = new MapSqlParameterSource("machine", machineId)
                     .addValue("since", Timestamp.from(since == null ? Instant.EPOCH : since));
-            Map<String, Object> run = jdbc.queryForMap("""
-                    select count(*) as runs,
-                           coalesce(sum(l.price_amount), 0)
-                           + coalesce((select sum(x.price_amount) from dryer_extensions x
-                                       join order_legs l2 on l2.id = x.order_leg_id
-                                       where l2.machine_id = :machine and l2.started_at >= :since
-                                         and x.status in ('PAID', 'APPLIED')), 0) as revenue
-                    from order_legs l
-                    where l.machine_id = :machine and l.started_at is not null and l.status <> 'CANCELLED'
-                      and l.started_at >= :since
-                    """, p);
+            String runSql = "select count(*) as runs,\n"
+                    + "       coalesce(sum(l.price_amount), 0)\n"
+                    + "       + coalesce((select sum(x.price_amount) from dryer_extensions x\n"
+                    + "                   join order_legs l2 on l2.id = x.order_leg_id\n"
+                    + "                   where l2.machine_id = :machine and l2.started_at >= :since\n"
+                    + "                     and x.status in ('PAID', 'APPLIED')), 0) as revenue\n"
+                    + "from order_legs l\n"
+                    + "where l.machine_id = :machine and l.started_at is not null and l.status <> 'CANCELLED'\n"
+                    + "  and l.started_at >= :since\n";
+            Map<String, Object> run = jdbc.queryForMap(runSql, p);
             rentals = ((Number) run.get("runs")).intValue();
             revenue = ((Number) run.get("revenue")).longValue();
-            Integer windows = jdbc.queryForObject("""
-                    select count(*) from machine_reservations
-                    where machine_id = :machine and kind = 'MAINTENANCE' and active and created_at >= :since
-                    """, p, Integer.class);
+            String windowSql = "select count(*) from machine_reservations\n"
+                    + "where machine_id = :machine and kind = 'MAINTENANCE' and active and created_at >= :since\n";
+            Integer windows = jdbc.queryForObject(windowSql, p, Integer.class);
             maintenance = windows == null ? 0 : windows;
         }
-        Long cost = asset.purchaseCost();
+        Long cost = asset.getPurchaseCost();
         Integer percent = cost == null || cost == 0 ? null : (int) Math.min(9_999, Math.floor(revenue * 100.0 / cost));
         Long remaining = cost == null ? null : Math.max(0, cost - revenue);
         return new StatsView(deviceId, (String) link.get("code"), since, maintenance, rentals, revenue, cost, percent, remaining);
+    }
+
+    /** Tên loại máy hiển thị trong thông báo lỗi. */
+    private static String machineTypeLabel(String machineType) {
+        switch (machineType) {
+            case "DRYER":
+                return "máy sấy";
+            case "LOCKER":
+                return "tủ đồ";
+            default:
+                return "máy giặt";
+        }
     }
 
     private static AssetView view(ResultSet rs) throws SQLException {
@@ -171,12 +253,12 @@ public class DeviceAssetService {
 
     private static Map<String, Object> snapshot(AssetView a) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("modelId", a.modelId() == null ? null : a.modelId().toString());
-        m.put("manufacturer", a.manufacturer());
-        m.put("model", a.model());
-        m.put("purchaseCost", a.purchaseCost());
-        m.put("warrantyUntil", a.warrantyUntil() == null ? null : a.warrantyUntil().toString());
-        m.put("technicalSpecs", a.technicalSpecs());
+        m.put("modelId", a.getModelId() == null ? null : a.getModelId().toString());
+        m.put("manufacturer", a.getManufacturer());
+        m.put("model", a.getModel());
+        m.put("purchaseCost", a.getPurchaseCost());
+        m.put("warrantyUntil", a.getWarrantyUntil() == null ? null : a.getWarrantyUntil().toString());
+        m.put("technicalSpecs", a.getTechnicalSpecs());
         return m;
     }
 }
