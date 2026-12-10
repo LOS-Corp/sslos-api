@@ -371,4 +371,9 @@ public class OrderViews {
         return events.history(orderId);
     }
 
+    /** Diễn biến cho nhân viên / chủ: kèm tên người làm (UAT A7b). */
+    public List<OrderEventLog.EventView> staffHistory(UUID orderId) {
+        return events.history(orderId, true);
+    }
+
 }

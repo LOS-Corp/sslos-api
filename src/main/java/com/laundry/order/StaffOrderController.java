@@ -157,7 +157,7 @@ public class StaffOrderController {
             throw BusinessException.notFound("đơn");
         }
         Order o = found.get();
-        return new DetailView(views.staff(o), views.history(id));
+        return new DetailView(views.staff(o), views.staffHistory(id));
     }
 
     @GetMapping("/api/staff/orders/by-code/{code}")
@@ -167,7 +167,7 @@ public class StaffOrderController {
             throw BusinessException.notFound("đơn");
         }
         Order o = found.get();
-        return new DetailView(views.staff(o), views.history(o.getId()));
+        return new DetailView(views.staff(o), views.staffHistory(o.getId()));
     }
 
     @PostMapping("/api/staff/orders/{id}/activate")

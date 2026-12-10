@@ -557,7 +557,7 @@ public final class LaundryControllers {
         @GetMapping("/api/staff/laundry-jobs/{orderId}")
         public DetailView get(@PathVariable UUID orderId) {
             Order o = find(orderId);
-            return new DetailView(views.view(o, false), laundryViews.view(orderId, false, true), events.history(orderId));
+            return new DetailView(views.view(o, false), laundryViews.view(orderId, false, true), events.history(orderId, true));
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/collect")

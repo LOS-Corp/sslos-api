@@ -65,8 +65,18 @@ public class OrderEventLog {
         private final String data;
         private final String actorType;
         private final java.time.Instant at;
+        /** Chỉ màn nhân viên / chủ: tên người làm và vai trò (CUSTOMER hoặc STAFF = nhân viên, chủ, admin). UAT A7b. */
+        private final String actorName;
+        private final String actorRole;
 
         public EventView(String type, String fromStatus, String toStatus, String data, String actorType, java.time.Instant at) {
+            this(type, fromStatus, toStatus, data, actorType, at, null, null);
+        }
+
+        public EventView(String type, String fromStatus, String toStatus, String data, String actorType, java.time.Instant at,
+                         String actorName, String actorRole) {
+            this.actorName = actorName;
+            this.actorRole = actorRole;
             this.type = type;
             this.fromStatus = fromStatus;
             this.toStatus = toStatus;
@@ -76,9 +86,24 @@ public class OrderEventLog {
         }
     }
 
+    /** Diễn biến cho khách: không lộ tên nhân viên. */
     public List<EventView> history(UUID orderId) {
-        String sql = "select event_type, from_status, to_status, data::text, actor_type, created_at\n"
-                + "from order_events where order_id = ? order by id\n";
+        return history(orderId, false);
+    }
+
+    /**
+     * {@code withActors}: kèm tên và vai trò người làm (actor_id đã lưu sẵn) cho màn nhân viên / chủ. UAT A7b: diễn biến chỉ
+     * ghi "Người dùng", không biết ai tiếp nhận, cân, báo giá.
+     */
+    public List<EventView> history(UUID orderId, boolean withActors) {
+        String sql = "select e.event_type, e.from_status, e.to_status, e.data::text, e.actor_type, e.created_at,\n"
+                + "       u.full_name,\n"
+                + "       case when u.id is null then null\n"
+                + "            when exists (select 1 from user_roles r where r.user_id = u.id and r.role <> 'CUSTOMER') then 'STAFF'\n"
+                + "            else 'CUSTOMER' end\n"
+                + "from order_events e\n"
+                + "left join users u on e.actor_type = 'USER' and u.id::text = e.actor_id\n"
+                + "where e.order_id = ? order by e.id\n";
         RowMapper<EventView> eventMapper = new RowMapper<EventView>() {
             @Override
             public EventView mapRow(ResultSet rs, int rowNum) throws SQLException {
@@ -88,7 +113,8 @@ public class OrderEventLog {
                 String data = rs.getString(4);
                 String actorType = rs.getString(5);
                 java.time.Instant at = rs.getTimestamp(6).toInstant();
-                return new EventView(eventType, fromStatus, toStatus, data, actorType, at);
+                if (!withActors) return new EventView(eventType, fromStatus, toStatus, data, actorType, at);
+                return new EventView(eventType, fromStatus, toStatus, data, actorType, at, rs.getString(7), rs.getString(8));
             }
         };
         return jdbc.query(sql, eventMapper, orderId);
