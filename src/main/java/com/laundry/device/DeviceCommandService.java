@@ -142,6 +142,29 @@ public class DeviceCommandService {
         return new Target(d.getId(), l.getCode());
     }
 
+    /**
+     * Máy coi là mất kết nối để không nhận đặt trước (UAT A1): bo không còn nối và lần cuối thấy bo đã quá {@code grace},
+     * hoặc máy chưa gắn bo. Bo vừa rớt trong {@code grace} vẫn tính là còn kết nối để máy không chập chờn trên lịch.
+     */
+    public Set<UUID> offlineMachines(java.util.Collection<UUID> machineIds, java.time.Duration grace) {
+        Set<UUID> offline = new java.util.HashSet<>(machineIds);
+        if (offline.isEmpty()) {
+            return offline;
+        }
+        Instant cutoff = clock.instant().minus(grace);
+        for (Device d : devices.listAll()) {
+            if (d.getMachineId() == null || !offline.contains(d.getMachineId())
+                    || d.getLinkState() != Device.LinkState.BOUND) {
+                continue;
+            }
+            Instant seen = d.getLastSeenAt();
+            if (hub.isConnected(d.getId()) || (seen != null && seen.isAfter(cutoff))) {
+                offline.remove(d.getMachineId());
+            }
+        }
+        return offline;
+    }
+
     public boolean isOnline(UUID machineId) {
         Optional<Device> found = devices.findByMachineId(machineId);
         if (!found.isPresent()) {

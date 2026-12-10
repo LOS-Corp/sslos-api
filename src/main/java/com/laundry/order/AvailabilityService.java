@@ -25,13 +25,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * Lịch trống.
  * <ul>
  *   <li>Đặt trước (§5, §7.1): máy trống trong cả khoảng giữ máy, nằm trong giờ mở cửa (xong lấy đồ trước giờ đóng),
- *       còn trong hạn mức đặt trước (70% số máy mỗi loại, làm tròn xuống, tối thiểu 1).</li>
+ *       còn trong hạn mức đặt trước (70% số máy mỗi loại, làm tròn xuống, tối thiểu 1), và máy không mất kết nối quá
+ *       {@link OrderJobs#OFFLINE_GRACE} (UAT A1: trước đây chỉ kiosk kiểm, web vẫn cho giữ chỗ máy mất kết nối).</li>
  *   <li>Kiosk (§8.2): máy online, không lỗi, lượt mới xong trước lượt đặt trước kế tiếp; rảnh ngay hoặc rảnh lúc
  *       HH:MM (chờ tối đa 30 phút).</li>
  * </ul>
@@ -217,6 +219,12 @@ public class AvailabilityService {
 
     @Transactional(readOnly = true)
     public AdvanceResult advance(Order.Service service, Instant start, UUID washerHint, UUID ignoreOrderId) {
+        return advance(service, start, washerHint, ignoreOrderId, null);
+    }
+
+    /** {@code offline} null = đọc trạng thái kết nối ngay; {@link #slots} đọc một lần cho cả ngày. */
+    private AdvanceResult advance(Order.Service service, Instant start, UUID washerHint, UUID ignoreOrderId,
+                                  Set<UUID> offline) {
         StoreSettings s = store.settings();
         OrderPolicy p = OrderPolicy.from(s, s.getDepositPercent());
         List<Machine> sellable = new ArrayList<>();
@@ -227,6 +235,7 @@ public class AvailabilityService {
         }
         ScheduleSnapshot snap = support.snapshot(idsOf(sellable),
                 start.minus(Duration.ofHours(1)), start.plus(Duration.ofHours(8)));
+        if (offline == null) offline = devices.offlineMachines(idsOf(sellable), OrderJobs.OFFLINE_GRACE);
         StoreCalendar cal = store.calendar();
         String timeProblem = timeProblem(s, start);
 
@@ -268,7 +277,7 @@ public class AvailabilityService {
         if (needs(service, Machine.Type.WASHER)) {
             for (Machine m : washers) {
                 Timeline.Window win = Timeline.firstLeg(start, m.getCycleMinutes(), p);
-                w.add(option(m, win, timeProblem, cal, snap, washers, s.getAdvanceQuotaPercent(), ignoreOrderId));
+                w.add(option(m, win, timeProblem, cal, snap, washers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline));
             }
         }
         if (needs(service, Machine.Type.DRYER)) {
@@ -276,7 +285,7 @@ public class AvailabilityService {
                 Timeline.Window win = service == Order.Service.WASH_DRY
                         ? Timeline.dryerAfterWash(start, washCycle, m.getCycleMinutes(), p)
                         : Timeline.firstLeg(start, m.getCycleMinutes(), p);
-                d.add(option(m, win, timeProblem, cal, snap, dryers, s.getAdvanceQuotaPercent(), ignoreOrderId));
+                d.add(option(m, win, timeProblem, cal, snap, dryers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline));
             }
         }
         return new AdvanceResult(start, w, d);
@@ -287,11 +296,16 @@ public class AvailabilityService {
     public List<Slot> slots(Order.Service service, LocalDate day) {
         StoreCalendar cal = store.calendar();
         Instant now = clock.instant();
+        List<UUID> inService = new ArrayList<>();
+        for (Machine m : machines.listInService()) {
+            inService.add(m.getId());
+        }
+        Set<UUID> offline = devices.offlineMachines(inService, OrderJobs.OFFLINE_GRACE);
         List<Slot> out = new ArrayList<>();
         for (Instant[] window : cal.openWindows(day)) {
             Instant t = roundUp(window[0].isBefore(now) ? now : window[0]);
             while (t.isBefore(window[1])) {
-                AdvanceResult r = advance(service, t, null, null);
+                AdvanceResult r = advance(service, t, null, null, offline);
                 int wc = countAvailable(r.getWashers());
                 int dc = countAvailable(r.getDryers());
                 boolean ok;
@@ -553,8 +567,9 @@ public class AvailabilityService {
     }
 
     private Option option(Machine m, Timeline.Window win, String timeProblem, StoreCalendar cal, ScheduleSnapshot snap,
-                          List<Machine> sameType, int quotaPercent, UUID ignoreOrderId) {
+                          List<Machine> sameType, int quotaPercent, UUID ignoreOrderId, Set<UUID> offline) {
         String reason = timeProblem;
+        if (reason == null && offline.contains(m.getId())) reason = "Máy đang mất kết nối";
         if (reason == null && !cal.fitsOpen(win.getStart(), win.getUnloadEnd())) reason = "Ngoài giờ mở cửa hoặc không kịp xong trước giờ đóng";
         if (reason == null && !snap.free(m.getId(), win.getStart(), win.getEnd(), ignoreOrderId)) reason = "Máy đã có lượt";
         if (reason == null) {
