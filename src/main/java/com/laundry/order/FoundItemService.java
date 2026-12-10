@@ -249,6 +249,14 @@ public class FoundItemService {
         }
     }
 
+    /** Nối ghi chú mới (trả đồ, thanh lý) sau ghi chú cũ thay vì ghi đè; cột note tối đa 500 ký tự, giữ phần mới nhất. */
+    static String appendNote(String before, String raw) {
+        String add = raw == null ? null : raw.strip();
+        if (add == null || add.isEmpty()) return before;
+        String joined = before == null || before.isBlank() ? add : before + "\n" + add;
+        return joined.length() <= 500 ? joined : joined.substring(joined.length() - 500);
+    }
+
     /** Hết giờ lấy đồ của lượt (giờ xong + số phút lấy đồ của đơn) nếu khách còn trong giờ đó; null khi đã hết hoặc đã check-out. */
     static Instant pickupEndsAt(OrderLeg.Status status, Instant finishedAt, int unloadMinutes, Instant now) {
         if (status != OrderLeg.Status.AWAITING_UNLOAD || finishedAt == null) return null;
@@ -388,6 +396,15 @@ public class FoundItemService {
      */
     @Transactional
     public StaffView record(UUID machineId, UUID orderId, List<ItemCount> picked, String note, String rawLocation) {
+        return record(machineId, orderId, picked, note, rawLocation, null);
+    }
+
+    /**
+     * {@code note}: mô tả đồ, khách thấy (ghép sau loại đồ). {@code internalNote}: ghi chú của nhân viên, chỉ trang quản lý thấy
+     * (UAT A3b: ghi chú nội bộ từng hiện nguyên văn ở kiosk, web khách và thông báo).
+     */
+    @Transactional
+    public StaffView record(UUID machineId, UUID orderId, List<ItemCount> picked, String note, String rawLocation, String internalNote) {
         String description = describe(picked, note);
         support.lockSchedule();
         Optional<Machine> machine = machines.findById(machineId);
@@ -442,6 +459,7 @@ public class FoundItemService {
         }
         f.setValuables(valuables);
         f.setStorageLocation(blankToNull(rawLocation));
+        f.setNote(blankToNull(internalNote));
         f.setFoundAt(now);
         f.setFoundBy(Actor.userId());
         // Không tính phí giữ đồ: giữ miễn phí tới hạn thanh lý.
@@ -483,7 +501,7 @@ public class FoundItemService {
         f.setStatus(FoundItem.Status.RETURNED);
         f.setReturnedAt(now);
         f.setReturnedBy(Actor.userId());
-        f.setNote(blankToNull(rawNote));
+        f.setNote(appendNote(f.getNote(), rawNote));
         items.saveAndFlush(f);
         if (f.getOrderId() != null) {
             Optional<Order> owner = orders.findById(f.getOrderId());
@@ -513,7 +531,7 @@ public class FoundItemService {
         f.setStatus(FoundItem.Status.DISPOSED);
         f.setDisposedAt(now);
         f.setDisposalMethod(method);
-        f.setNote(blankToNull(rawNote));
+        f.setNote(appendNote(f.getNote(), rawNote));
         items.saveAndFlush(f);
         if (f.getOrderId() != null) realtime.orderChanged(f.getOrderId(), "FOUND_ITEM");
         audit.user("FOUND_ITEM_DISPOSED", "found_item", id.toString(),
@@ -717,8 +735,12 @@ public class FoundItemService {
         private final String note;
         @Size(max = 120)
         private final String storageLocation;
+        /** Ghi chú nội bộ của nhân viên, khách không thấy (UAT A3b). */
+        @Size(max = 300)
+        private final String internalNote;
 
-        public RecordBody(UUID machineId, UUID orderId, List<@Valid ItemCount> items, String note, String storageLocation) {
+        public RecordBody(UUID machineId, UUID orderId, List<@Valid ItemCount> items, String note, String storageLocation, String internalNote) {
+            this.internalNote = internalNote;
             this.machineId = machineId;
             this.orderId = orderId;
             this.items = items;
@@ -785,7 +807,8 @@ public class FoundItemService {
         @Operation(summary = "Đã lấy đồ bỏ quên ra khỏi máy và cất kệ: báo khách của đơn; đơn còn trong giờ lấy đồ thì kết"
                 + " thúc luôn để máy nhận khách sau")
         public StaffView record(@Valid @RequestBody RecordBody body) {
-            return service.record(body.getMachineId(), body.getOrderId(), body.getItems(), body.getNote(), body.getStorageLocation());
+            return service.record(body.getMachineId(), body.getOrderId(), body.getItems(), body.getNote(), body.getStorageLocation(),
+                    body.getInternalNote());
         }
 
         @PostMapping("/api/staff/found-items/{id}/return")

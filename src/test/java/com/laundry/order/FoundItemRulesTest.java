@@ -66,4 +66,15 @@ class FoundItemRulesTest {
         // Khách đã check-out (lượt DONE): ghi nhận được ngay.
         assertThat(FoundItemService.pickupEndsAt(OrderLeg.Status.DONE, done, 2, Instant.parse("2026-12-09T18:05:00Z"))).isNull();
     }
+
+    @Test
+    void internalNotesAreKeptApartAndAppended() {
+        // UAT A3b: mô tả cho khách chỉ gồm loại đồ và mô tả đồ; ghi chú nội bộ nằm ở cột note, trả đồ nối thêm chứ không ghi đè.
+        assertThat(FoundItemService.describe(List.of(new FoundItemService.ItemCount(FoundItem.Category.CLOTHES, 1)), null))
+                .isEqualTo("Quần áo (1)");
+        assertThat(FoundItemService.appendNote("khách chưa check-out", " Người nhà nhận ")).isEqualTo("khách chưa check-out\nNgười nhà nhận");
+        assertThat(FoundItemService.appendNote(null, "a")).isEqualTo("a");
+        assertThat(FoundItemService.appendNote("giữ nguyên", "  ")).isEqualTo("giữ nguyên");
+        assertThat(FoundItemService.appendNote("x".repeat(400), "y".repeat(200))).hasSize(500).endsWith("y".repeat(200));
+    }
 }
