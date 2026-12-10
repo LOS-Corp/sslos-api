@@ -19,6 +19,11 @@ public interface OrderLegRepository extends JpaRepository<OrderLeg, UUID> {
             + " and l.drumCheckedAt is null")
     List<OrderLeg> lockDrumChecks(UUID machineId);
 
+    /** Máy (trong {@code machineIds}) còn lượt chờ nhân viên xem lồng: lồng có thể còn đồ của khách trước (UAT A3d). */
+    @Query("select distinct l.machineId from OrderLeg l where l.machineId in :machineIds and l.drumCheckDueAt is not null"
+            + " and l.drumCheckedAt is null")
+    List<UUID> machinesAwaitingDrumCheck(Collection<UUID> machineIds);
+
     List<OrderLeg> findByOrderIdOrderByLegNo(UUID orderId);
 
     List<OrderLeg> findByOrderIdInOrderByLegNo(Collection<UUID> orderIds);

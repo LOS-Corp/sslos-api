@@ -15,6 +15,7 @@ import com.laundry.machine.MachineReservationRepository;
 import com.laundry.order.BookingSupport;
 import com.laundry.order.Order;
 import com.laundry.order.OrderEventLog;
+import com.laundry.order.OrderLegRepository;
 import com.laundry.order.OrderRepository;
 import com.laundry.order.ScheduleSnapshot;
 import com.laundry.realtime.RealtimePublisher;
@@ -82,6 +83,7 @@ public class LaundryMachineService {
     private final DeviceRepository devices;
     private final ObjectMapper mapper;
     private final Clock clock;
+    private final OrderLegRepository legs;
 
     /** Một máy để nhân viên chọn: {@code available = false} kèm lý do (đang lỗi, mất kết nối, có khách đặt...).
      *  {@code cycleMinutes}: thời gian chạy của máy (theo giá / profile của máy). */
@@ -110,6 +112,9 @@ public class LaundryMachineService {
         }
     }
 
+    /** Lý do máy không dùng được khi còn lượt chờ xem lồng (UAT A3d: từng được chọn sẵn cho giặt hộ). */
+    static final String DRUM_UNCHECKED = "Lồng chưa kiểm tra, xem lồng ở Tổng quan trước";
+
     /** Máy dùng được cho bước {@code step} (giặt: máy giặt, sấy: máy sấy) của đơn. */
     @Transactional(readOnly = true)
     public List<MachineOption> options(UUID orderId, LaundryJob.Step step) {
@@ -135,6 +140,7 @@ public class LaundryMachineService {
             }
         }
         Set<UUID> own = ownUnloadReservations(orderId);
+        Set<UUID> drumUnchecked = new HashSet<>(legs.machinesAwaitingDrumCheck(machineIds));
         List<MachineOption> result = new ArrayList<>();
         for (Machine m : list) {
             int cycle = cycleMinutes(m);
@@ -142,6 +148,7 @@ public class LaundryMachineService {
             String why = null;
             if (!m.inService()) why = "Máy đang lỗi / bảo trì";
             else if (!commands.isOnline(m.getId())) why = "Máy mất kết nối";
+            else if (drumUnchecked.contains(m.getId())) why = DRUM_UNCHECKED;
             else if (runningLaundry.containsKey(m.getId())) {
                 why = orderId.equals(runningLaundry.get(m.getId())) ? "Đang chạy mẻ khác của đơn này" : "Đang chạy đơn giặt hộ khác";
             }
@@ -207,6 +214,10 @@ public class LaundryMachineService {
         if (!m.inService()) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy " + m.getCode() + " đang lỗi / bảo trì");
         if (!commands.isOnline(m.getId())) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy " + m.getCode() + " đang mất kết nối");
+        }
+        if (!legs.machinesAwaitingDrumCheck(List.of(m.getId())).isEmpty()) {
+            throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy " + m.getCode() + " còn lồng chưa kiểm tra: xem lồng ở Tổng quan"
+                    + " (báo trống hoặc ghi nhận đồ bỏ quên) trước khi bỏ đồ của đơn này vào");
         }
         if (!runs.findByMachineIdAndStatusIn(m.getId(), OPEN).isEmpty()) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy " + m.getCode() + " đang chạy giặt hộ");
