@@ -42,6 +42,7 @@ public class LockerAdminController {
     private final LockerRepository lockers;
     private final LockerCompartmentRepository compartments;
     private final AuditService audit;
+    private final com.laundry.device.DeviceCommandService devices;
 
     @Getter
     @EqualsAndHashCode
@@ -108,13 +109,16 @@ public class LockerAdminController {
         private final String code;
         private final String name;
         private final String adminStatus;
+        /** Bo của tủ đã gắn và đang kết nối; false thì trạng thái cửa/khóa của ngăn là số cũ (UAT A1b). */
+        private final boolean online;
         private final List<CompartmentView> compartments;
 
-        public LockerView(UUID id, String code, String name, String adminStatus, List<CompartmentView> compartments) {
+        public LockerView(UUID id, String code, String name, String adminStatus, boolean online, List<CompartmentView> compartments) {
             this.id = id;
             this.code = code;
             this.name = name;
             this.adminStatus = adminStatus;
+            this.online = online;
             this.compartments = compartments;
         }
     }
@@ -199,6 +203,7 @@ public class LockerAdminController {
             compartmentViews.add(new CompartmentView(c.getId(), c.getCompartmentNo(), c.getAdminStatus(),
                     c.getDoorClosed(), c.getUnlocked(), c.getStateUpdatedAt()));
         }
-        return new LockerView(l.getId(), l.getCode(), l.getName(), l.getAdminStatus(), compartmentViews);
+        return new LockerView(l.getId(), l.getCode(), l.getName(), l.getAdminStatus(), devices.isLockerOnline(l.getId()),
+                compartmentViews);
     }
 }
