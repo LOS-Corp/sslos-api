@@ -88,8 +88,7 @@ class AdvanceOfflineMachineTest {
         assertThat(out).containsExactlyInAnyOrder(offline.getId(), noBoard.getId());
     }
 
-    @Test
-    void advanceBookingMarksOfflineMachineUnavailableAndRefusesHold() {
+    AvailabilityService availability() {
         MachineRepository machines = mock(MachineRepository.class);
         when(machines.listInService()).thenReturn(List.of(online, offline));
         StoreSettings settings = new StoreSettings();
@@ -105,8 +104,12 @@ class AdvanceOfflineMachineTest {
         when(snap.advanceBusyMachines(anyCollection(), any(), any(), any())).thenReturn(0);
         BookingSupport support = mock(BookingSupport.class);
         when(support.snapshot(anyCollection(), any(), any())).thenReturn(snap);
-        AvailabilityService availability = new AvailabilityService(machines, store, support, devices, clock);
+        return new AvailabilityService(machines, store, support, devices, clock);
+    }
 
+    @Test
+    void advanceBookingMarksOfflineMachineUnavailableAndRefusesHold() {
+        AvailabilityService availability = availability();
         AvailabilityService.AdvanceResult r = availability.advance(Order.Service.WASH, NOW.plus(Duration.ofHours(3)), null, null);
 
         AvailabilityService.Option on = r.getWashers().stream().filter(o -> o.getCode().equals("W-2")).findFirst().get();
@@ -115,5 +118,14 @@ class AdvanceOfflineMachineTest {
         assertThat(off.isAvailable()).isFalse();
         assertThat(off.getReason()).isEqualTo("Máy đang mất kết nối");
         assertThatThrownBy(() -> availability.requireBookable(off)).hasMessageContaining("Máy đang mất kết nối");
+    }
+
+    @Test
+    void machineWindowTellsCustomerTheMachineIsOffline() {
+        List<AvailabilityService.MachineSlot> out = availability().machineWindow(Order.Service.WASH,
+                NOW.plus(Duration.ofHours(1)), NOW.plus(Duration.ofHours(2)));
+        AvailabilityService.MachineSlot off = out.stream().filter(x -> x.getMachine().getCode().equals("W-001")).findFirst().get();
+        assertThat(off.getMachine().isAvailable()).isFalse();
+        assertThat(off.getMachine().getReason()).isEqualTo("Máy đang mất kết nối");
     }
 }

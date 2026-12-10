@@ -43,6 +43,7 @@ import java.util.UUID;
 public class AvailabilityService {
 
     static final int SLOT_MINUTES = 15;
+    static final String OFFLINE_REASON = "Máy đang mất kết nối";
 
     private final MachineRepository machines;
     private final StoreService store;
@@ -404,7 +405,7 @@ public class AvailabilityService {
         Collections.sort(out, BY_START_CAPACITY_CODE);
         for (Option o : lastSeen.values()) {
             if (found.containsKey(o.getMachineId())) continue;
-            String reason = o.getReason() != null && !o.isAvailable() && o.getReason().startsWith("Chỉ đặt") ? o.getReason()
+            String reason = o.getReason() != null && !o.isAvailable() && (o.getReason().startsWith("Chỉ đặt") || OFFLINE_REASON.equals(o.getReason())) ? o.getReason()
                     : service == Order.Service.WASH_DRY ? "Không còn máy giặt + máy sấy trống trong khoảng giờ này"
                     : "Không còn trống trong khoảng giờ này";
             out.add(new MachineSlot(new Option(o.getMachineId(), o.getCode(), o.getDisplayName(), o.getType(), o.getCapacityKg(), o.getCycleMinutes(),
@@ -569,7 +570,7 @@ public class AvailabilityService {
     private Option option(Machine m, Timeline.Window win, String timeProblem, StoreCalendar cal, ScheduleSnapshot snap,
                           List<Machine> sameType, int quotaPercent, UUID ignoreOrderId, Set<UUID> offline) {
         String reason = timeProblem;
-        if (reason == null && offline.contains(m.getId())) reason = "Máy đang mất kết nối";
+        if (reason == null && offline.contains(m.getId())) reason = OFFLINE_REASON;
         if (reason == null && !cal.fitsOpen(win.getStart(), win.getUnloadEnd())) reason = "Ngoài giờ mở cửa hoặc không kịp xong trước giờ đóng";
         if (reason == null && !snap.free(m.getId(), win.getStart(), win.getEnd(), ignoreOrderId)) reason = "Máy đã có lượt";
         if (reason == null) {
