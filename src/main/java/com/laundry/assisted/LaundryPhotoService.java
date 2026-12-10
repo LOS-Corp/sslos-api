@@ -101,8 +101,15 @@ public class LaundryPhotoService {
     /** Ghi tình trạng đồ lúc nhận (khách xem được); đổi nội dung thì báo khách. Bỏ trống = xóa ghi chú. */
     @Transactional
     public LaundryJob setCondition(UUID orderId, String rawNote) {
+        return setCondition(orderId, rawNote, null);
+    }
+
+    /** {@code expectedVersion}: phiên bản đơn lúc mở ô ghi tình trạng; đơn đã đổi thì từ chối (UAT A7a). */
+    @Transactional
+    public LaundryJob setCondition(UUID orderId, String rawNote, Long expectedVersion) {
         Order o = laundryOrder(orderId);
         LaundryJob j = jobs.locked(orderId);
+        LaundryService.ensureVersion(j, expectedVersion, "có thể người khác vừa ghi tình trạng đồ");
         if (!CONDITION_EDITABLE.contains(j.getStage())) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ ghi tình trạng đồ sau khi lấy đồ và trước khi khách nhận");
         }

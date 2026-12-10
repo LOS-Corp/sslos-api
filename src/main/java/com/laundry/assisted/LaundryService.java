@@ -696,6 +696,16 @@ public class LaundryService {
         return j;
     }
 
+    /**
+     * Chặn ghi đè từ màn cũ (UAT A7a: hai nhân viên cùng làm một đơn, báo giá 3 kg trên màn cũ đè báo giá 4 kg đã gửi khách).
+     * {@code expected} null: client cũ không gửi phiên bản, bỏ qua.
+     */
+    static void ensureVersion(LaundryJob j, Long expected, String hint) {
+        if (expected != null && expected != j.getVersion()) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Đơn vừa được cập nhật (" + hint + "). Xem lại rồi làm tiếp.");
+        }
+    }
+
     private void acceptIfFree(Order o, LaundryJob j) {
         if (j.getAcceptedBy() != null) return;
         j.setAcceptedBy(Actor.userId());
@@ -788,8 +798,16 @@ public class LaundryService {
     @Transactional
     public LaundryJob quote(UUID orderId, BigDecimal measuredWeightKg, List<QuoteItem> items, List<String> rejectedItems,
                             String note) {
+        return quote(orderId, measuredWeightKg, items, rejectedItems, note, null);
+    }
+
+    /** {@code expectedVersion}: phiên bản đơn lúc nhân viên mở form báo giá; khác thì từ chối (UAT A7a). */
+    @Transactional
+    public LaundryJob quote(UUID orderId, BigDecimal measuredWeightKg, List<QuoteItem> items, List<String> rejectedItems,
+                            String note, Long expectedVersion) {
         Order o = lockOpen(orderId);
         LaundryJob j = jobs.locked(orderId);
+        ensureVersion(j, expectedVersion, "có thể đã có báo giá mới");
         if (j.getStage() != LaundryJob.Stage.RECEIVED && j.getStage() != LaundryJob.Stage.QUOTED) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ báo giá sau khi đã lấy đồ và trước khi giặt");
         }

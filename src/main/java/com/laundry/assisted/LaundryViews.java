@@ -182,8 +182,13 @@ public class LaundryViews {
         private final List<TicketView> tickets;
         private final List<PhotoView> photos;
         private final List<MachineRunView> machineRuns;
+        /** Chỉ cho nhân viên: phiên bản đơn (gửi lại khi báo giá / ghi tình trạng) và người tiếp nhận (UAT A7a). */
+        private final Long version;
+        private final UUID acceptedById;
 
-        public LaundryView(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, String customerNote, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, BigDecimal measuredWeightKg, BigDecimal billableWeightKg, long pricePerKg, int expressSurchargePercent, long expressFeeAmount, long minimumAmount, Long quotedAmount, Instant dueAt, Instant readyAt, Instant freeStorageUntil, long storageFeeAmount, Instant pickedUpAt, Instant complaintDeadlineAt, String staffNote, String conditionNote, Instant acceptedAt, String acceptedByName, List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos, List<MachineRunView> machineRuns) {
+        public LaundryView(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, String customerNote, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, BigDecimal measuredWeightKg, BigDecimal billableWeightKg, long pricePerKg, int expressSurchargePercent, long expressFeeAmount, long minimumAmount, Long quotedAmount, Instant dueAt, Instant readyAt, Instant freeStorageUntil, long storageFeeAmount, Instant pickedUpAt, Instant complaintDeadlineAt, String staffNote, String conditionNote, Instant acceptedAt, String acceptedByName, List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos, List<MachineRunView> machineRuns, Long version, UUID acceptedById) {
+            this.version = version;
+            this.acceptedById = acceptedById;
             this.stage = stage;
             this.processingStep = processingStep;
             this.express = express;
@@ -262,7 +267,8 @@ public class LaundryViews {
                 j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
                 withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),
                 acceptedByName,
-                items, tickets, photos(orderId), machineRuns(orderId));
+                items, tickets, photos(orderId), machineRuns(orderId),
+                withStaffNote ? Long.valueOf(j.getVersion()) : null, withStaffNote ? j.getAcceptedBy() : null);
     }
 
     private List<MachineRunView> machineRuns(UUID orderId) {

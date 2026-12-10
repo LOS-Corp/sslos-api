@@ -377,8 +377,11 @@ public final class LaundryControllers {
             private final List<@Size(max = 200) String> rejectedItems;
             @Size(max = 1000)
             private final String note;
+            /** Phiên bản đơn lúc mở form (LaundryView.version); đơn đã đổi thì 409 (UAT A7a). Bỏ trống: không kiểm. */
+            private final Long expectedVersion;
 
-            public QuoteBody(BigDecimal measuredWeightKg, List<@Valid QuoteItemBody> items, List<@Size(max = 200) String> rejectedItems, String note) {
+            public QuoteBody(BigDecimal measuredWeightKg, List<@Valid QuoteItemBody> items, List<@Size(max = 200) String> rejectedItems, String note, Long expectedVersion) {
+                this.expectedVersion = expectedVersion;
                 this.measuredWeightKg = measuredWeightKg;
                 this.items = items;
                 this.rejectedItems = rejectedItems;
@@ -604,7 +607,7 @@ public final class LaundryControllers {
                     items.add(new LaundryService.QuoteItem(i.getPriceItemId(), i.getQuantity()));
                 }
             }
-            laundry.quote(orderId, body.getMeasuredWeightKg(), items, body.getRejectedItems(), body.getNote());
+            laundry.quote(orderId, body.getMeasuredWeightKg(), items, body.getRejectedItems(), body.getNote(), body.getExpectedVersion());
             return job(orderId);
         }
 
@@ -912,8 +915,11 @@ public final class LaundryControllers {
         public static final class ConditionBody {
             @Size(max = 1000)
             private final String conditionNote;
+            /** Phiên bản đơn lúc mở ô ghi tình trạng; đơn đã đổi thì 409 (UAT A7a). */
+            private final Long expectedVersion;
 
-            public ConditionBody(String conditionNote) {
+            public ConditionBody(String conditionNote, Long expectedVersion) {
+                this.expectedVersion = expectedVersion;
                 this.conditionNote = conditionNote;
             }
         }
@@ -949,7 +955,7 @@ public final class LaundryControllers {
         @PutMapping("/api/staff/laundry-jobs/{orderId}/condition")
         @Operation(summary = "Ghi tình trạng đồ lúc nhận (khách xem được và được báo); bỏ trống để xóa")
         public LaundryViews.LaundryView condition(@PathVariable UUID orderId, @Valid @RequestBody ConditionBody body) {
-            photos.setCondition(orderId, body.getConditionNote());
+            photos.setCondition(orderId, body.getConditionNote(), body.getExpectedVersion());
             return laundryViews.view(orderId, false, true);
         }
 
