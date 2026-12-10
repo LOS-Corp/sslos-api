@@ -3,6 +3,8 @@ package com.laundry.order;
 import com.laundry.audit.AuditService;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
+import com.laundry.notification.Notification;
+import com.laundry.notification.NotificationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.EqualsAndHashCode;
@@ -46,6 +48,7 @@ public class DrumCheckService {
     private final BookingSupport support;
     private final OrderEventLog events;
     private final AuditService audit;
+    private final NotificationService notifications;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
@@ -148,6 +151,13 @@ public class DrumCheckService {
                 Order o = found.get();
                 events.record(o.getId(), "DRUM_CHECKED", o.getStatus(), o.getStatus(),
                         Map.of("machine", code, "result", result));
+                // UAT A3c: khách từng chỉ nhận "nhân viên sẽ lấy đồ ra cất giữ" rồi không được báo lồng trống.
+                // Có đồ bỏ quên thì FoundItemService đã báo riêng (FOUND_ITEM_NOTICE).
+                if ("EMPTY".equals(result)) {
+                    notifications.order(o, Notification.Type.UNLOAD_OVERDUE, "Lồng máy " + code + " đã được kiểm tra",
+                            "Nhân viên đã kiểm tra lồng máy " + code + " của đơn " + o.getCode() + ": không còn đồ của bạn trong máy."
+                                    + " Nếu bạn thấy thiếu đồ, gửi báo lỗi cho cửa hàng.", null);
+                }
             }
         }
         return pending.size();
