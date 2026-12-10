@@ -62,9 +62,12 @@ public class OrderViews {
         private final String interruptionReason;
         private final /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
                           Instant unloadDeadlineAt;
+        /** Hết giờ lấy đồ, nhân viên chưa xem lồng: đồ có thể còn trong máy dù đơn đã hoàn tất (UAT A4). */
+        private final boolean drumCheckPending;
 
         public LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, String machineName, long priceAmount, int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt, Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, int extraMinutes, String interruptionReason, /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
-                          Instant unloadDeadlineAt) {
+                          Instant unloadDeadlineAt, boolean drumCheckPending) {
+            this.drumCheckPending = drumCheckPending;
             this.legNo = legNo;
             this.machineType = machineType;
             this.machineId = machineId;
@@ -326,7 +329,7 @@ public class OrderViews {
                     codes.get(l.getMachineId()), names.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
                     l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
                     l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
-                    l.getInterruptionReason(), unloadDeadline(l, unloadMinutes)));
+                    l.getInterruptionReason(), unloadDeadline(l, unloadMinutes), drumCheckPending(l)));
         }
         IntentView pendingView = IntentView.of(pending);
         List<ReceiptView> receipts = new ArrayList<>();
@@ -352,6 +355,11 @@ public class OrderViews {
                 o.getCancellationKind(), o.getCancelReason(), o.getCreatedAt(), o.getCompletedAt(), o.getCancelledAt(),
                 legViews, pendingView, receipts, laundryView, trackToken, found,
                 o.getDiscountAmount(), voucherCode, customer);
+    }
+
+    /** Lượt đã hết giờ lấy đồ mà nhân viên chưa xem lồng ({@link DrumCheckService}). */
+    static boolean drumCheckPending(OrderLeg l) {
+        return l.getDrumCheckDueAt() != null && l.getDrumCheckedAt() == null;
     }
 
     static Instant unloadDeadline(OrderLeg l, int unloadMinutes) {

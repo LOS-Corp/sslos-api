@@ -70,8 +70,11 @@ public class TrackController {
         private final Instant expectedEndAt;
         private final Instant finishedAt;
         private final Instant unloadDeadlineAt;
+        /** Đồ có thể còn trong máy: nhân viên chưa xem lồng (UAT A4). */
+        private final boolean drumCheckPending;
 
-        public TrackLeg(int legNo, Machine.Type machineType, String machineCode, String machineName, OrderLeg.Status status, int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, Instant unloadDeadlineAt) {
+        public TrackLeg(int legNo, Machine.Type machineType, String machineCode, String machineName, OrderLeg.Status status, int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, Instant unloadDeadlineAt, boolean drumCheckPending) {
+            this.drumCheckPending = drumCheckPending;
             this.legNo = legNo;
             this.machineType = machineType;
             this.machineCode = machineCode;
@@ -219,7 +222,7 @@ public class TrackController {
         for (OrderLeg l : ls) {
             trackLegs.add(new TrackLeg(l.getLegNo(), l.getMachineType(), codes.get(l.getMachineId()), names.get(l.getMachineId()), l.getStatus(),
                     l.getCycleMinutes() + l.getExtraMinutes(), l.getActivationExpiresAt(), l.getStartedAt(),
-                    l.getExpectedEndAt(), l.getFinishedAt(), OrderViews.unloadDeadline(l, unloadMinutes)));
+                    l.getExpectedEndAt(), l.getFinishedAt(), OrderViews.unloadDeadline(l, unloadMinutes), OrderViews.drumCheckPending(l)));
         }
         TrackLaundry laundry = null;
         if (o.getService() == Order.Service.LAUNDRY) {
