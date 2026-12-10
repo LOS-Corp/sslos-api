@@ -80,9 +80,15 @@ public final class IssueControllers {
         private final IssueReport.Target target;
         private final String reporterName;
         private final String reporterContact;
+        /** Mã ngắn khách được đưa khi gửi (6 ký tự đầu của id, viết hoa), để cửa hàng tìm khi khách đọc mã (UAT OWN-01). */
+        private final String reference;
+        /** Số tiền khách đã trả cho đơn gắn với yêu cầu; null khi không gắn đơn (UAT OWN-02). */
+        private final Long orderPaidAmount;
 
-        public IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId, String orderCode, String description, IssueReport.Status status, String response, Instant resolvedAt, Instant createdAt, Instant updatedAt, IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName, String reporterContact) {
+        public IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId, String orderCode, String description, IssueReport.Status status, String response, Instant resolvedAt, Instant createdAt, Instant updatedAt, IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName, String reporterContact, Long orderPaidAmount) {
             this.id = id;
+            this.reference = reference(id);
+            this.orderPaidAmount = orderPaidAmount;
             this.category = category;
             this.machineId = machineId;
             this.machineCode = machineCode;
@@ -201,6 +207,7 @@ public final class IssueControllers {
     public static class KioskIssueController {
         private final IssueReportRepository issues;
         private final MachineRepository machines;
+        private final OrderRepository orders;
 
         @Getter
         @EqualsAndHashCode
@@ -214,12 +221,16 @@ public final class IssueControllers {
             private final String description;
             @Pattern(regexp = "^0\\d{9,10}$", message = "Số điện thoại không hợp lệ")
             private final String phone;
+            /** Mã đơn khách nhập (không bắt buộc), để gắn yêu cầu vào đơn (UAT KIO-08). */
+            @Size(max = 20)
+            private final String orderCode;
 
-            public CreateBody(IssueReport.Category category, UUID machineId, String description, String phone) {
+            public CreateBody(IssueReport.Category category, UUID machineId, String description, String phone, String orderCode) {
                 this.category = category;
                 this.machineId = machineId;
                 this.description = description;
                 this.phone = phone;
+                this.orderCode = orderCode;
             }
         }
 
@@ -245,9 +256,20 @@ public final class IssueControllers {
         @Transactional
         public Created create(@Valid @RequestBody CreateBody body) {
             if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
+            String phone = body.getPhone() == null || body.getPhone().isBlank() ? null : body.getPhone().strip();
+            // Hoàn tiền làm tay ngoài hệ thống (sslos-api 3e607e4): không có số điện thoại thì cửa hàng không có cách trả tiền.
+            if (body.getCategory() == IssueReport.Category.REFUND && phone == null) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Để lại số điện thoại để cửa hàng liên hệ hoàn tiền");
+            }
+            UUID orderId = null;
+            if (body.getOrderCode() != null && !body.getOrderCode().isBlank()) {
+                orderId = orders.findByCode(body.getOrderCode().strip().toUpperCase()).map(Order::getId)
+                        .orElseThrow(() -> BusinessException.notFound("đơn"));
+            }
             IssueReport r = new IssueReport();
             r.setKioskId(Actor.kiosk().getId());
-            r.setContactPhone(body.getPhone() == null || body.getPhone().isBlank() ? null : body.getPhone().strip());
+            r.setContactPhone(phone);
+            r.setOrderId(orderId);
             r.setReporterRole(IssueReport.ReporterRole.CUSTOMER);
             r.setCategory(body.getCategory());
             r.setTarget(IssueReport.routeFor(body.getCategory(), IssueReport.ReporterRole.CUSTOMER));
@@ -483,14 +505,14 @@ public final class IssueControllers {
                         label = "đã được xử lý";
                         break;
                     case REJECTED:
-                        label = "đã được xem xét";
+                        label = "đã bị từ chối";
                         break;
                     default:
                         label = "đã cập nhật";
                         break;
                 }
                 notifications.enqueue(Notification.Type.ISSUE_UPDATED, r.getOrderId(), r.getReporterId(),
-                        "Báo lỗi " + label, response != null ? response : "Cửa hàng đã tiếp nhận báo lỗi của bạn.", null,
+                        (r.getCategory() == IssueReport.Category.REFUND ? "Yêu cầu hoàn tiền " : "Báo lỗi ") + label, response != null ? response : "Cửa hàng đã tiếp nhận báo lỗi của bạn.", null,
                         "issue:" + r.getId() + ":" + status);
             }
             return r;
@@ -515,10 +537,12 @@ public final class IssueControllers {
                 }
             }
             String orderCode = null;
+            Long orderPaid = null;
             if (r.getOrderId() != null) {
                 Optional<Order> order = orders.findById(r.getOrderId());
                 if (order.isPresent()) {
                     orderCode = order.get().getCode();
+                    orderPaid = order.get().getPaidAmount();
                 }
             }
             User reporter = null;
@@ -547,7 +571,7 @@ public final class IssueControllers {
             }
             return new IssueView(r.getId(), r.getCategory(), r.getMachineId(), machineCode, r.getOrderId(), orderCode,
                     r.getDescription(), r.getStatus(), r.getResponse(), r.getResolvedAt(), r.getCreatedAt(),
-                    r.getUpdatedAt(), r.getReporterRole(), r.getTarget(), name, contact);
+                    r.getUpdatedAt(), r.getReporterRole(), r.getTarget(), name, contact, orderPaid);
         }
     }
 }
