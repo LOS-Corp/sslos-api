@@ -108,8 +108,8 @@ public class FoundItemService {
     // ==================================================================================
 
     /**
-     * Đơn có thể là chủ đồ: lượt đã chạy xong trên máy, mới nhất trước. Lượt đã có đồ bỏ quên ghi nhận ở máy này (sau khi
-     * lượt xong) thì không gợi ý lại: đồ của lượt đó đã được lấy ra, dù đang giữ, đã trả hay đã thanh lý.
+     * Đơn có thể là chủ đồ: lượt đã chạy xong trên máy, mới nhất trước. Lượt đã có đồ ghi nhận vẫn được gợi ý (thêm món thứ
+     * hai, UAT ST1-14) kèm số món; lượt khách còn trong giờ lấy đồ có {@code pickupEndsAt} và chưa ghi nhận được (UAT A3a).
      */
     @Getter
     @EqualsAndHashCode
@@ -122,8 +122,14 @@ public class FoundItemService {
         private final Instant finishedAt;
         private final String customerName;
         private final String phoneLast4;
+        /** Khách còn giờ lấy đồ tới lúc này: chưa ghi nhận đồ cho đơn được. Null = đã hết giờ hoặc khách đã check-out. */
+        private final Instant pickupEndsAt;
+        /** Số lần đã ghi nhận đồ của lượt này ở máy này. */
+        private final int foundItems;
 
-        public Candidate(UUID orderId, String orderCode, Order.Service service, OrderLeg.Status legStatus, Instant finishedAt, String customerName, String phoneLast4) {
+        public Candidate(UUID orderId, String orderCode, Order.Service service, OrderLeg.Status legStatus, Instant finishedAt, String customerName, String phoneLast4, Instant pickupEndsAt, int foundItems) {
+            this.pickupEndsAt = pickupEndsAt;
+            this.foundItems = foundItems;
             this.orderId = orderId;
             this.orderCode = orderCode;
             this.service = service;
@@ -243,23 +249,32 @@ public class FoundItemService {
         }
     }
 
+    /** Hết giờ lấy đồ của lượt (giờ xong + số phút lấy đồ của đơn) nếu khách còn trong giờ đó; null khi đã hết hoặc đã check-out. */
+    static Instant pickupEndsAt(OrderLeg.Status status, Instant finishedAt, int unloadMinutes, Instant now) {
+        if (status != OrderLeg.Status.AWAITING_UNLOAD || finishedAt == null) return null;
+        Instant ends = finishedAt.plus(Duration.ofMinutes(unloadMinutes));
+        return now.isBefore(ends) ? ends : null;
+    }
+
     @Transactional(readOnly = true)
     public List<Candidate> candidates(UUID machineId) {
         Optional<Machine> machine = machines.findById(machineId);
         if (!machine.isPresent()) {
             throw BusinessException.notFound("máy");
         }
-        String sql = "select o.id, l.status, l.finished_at from order_legs l join orders o on o.id = l.order_id\n"
+        String sql = "select o.id, l.status, l.finished_at,\n"
+                + "  (select count(*) from found_items f where f.order_id = l.order_id\n"
+                + "     and f.machine_id = l.machine_id and f.found_at >= l.finished_at)\n"
+                + "from order_legs l join orders o on o.id = l.order_id\n"
                 + "where l.machine_id = ? and l.finished_at is not null and l.finished_at > ? and o.service <> 'LAUNDRY'\n"
-                + "  and not exists (select 1 from found_items f where f.order_id = l.order_id\n"
-                + "                  and f.machine_id = l.machine_id and f.found_at >= l.finished_at)\n"
                 + "order by l.finished_at desc limit 5\n";
         RowMapper<Object[]> rowMapper = new RowMapper<Object[]>() {
             @Override
             public Object[] mapRow(ResultSet rs, int rowNum) throws SQLException {
-                return new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant()};
+                return new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant(), rs.getInt(4)};
             }
         };
+        Instant now = clock.instant();
         List<Object[]> rows = jdbc.query(sql, rowMapper, machineId,
                 Timestamp.from(clock.instant().minus(CANDIDATE_WINDOW)));
         // Các đơn của những lượt vừa xong (không trùng, giữ thứ tự)
@@ -278,8 +293,10 @@ public class FoundItemService {
                 continue;
             }
             Order o = byId.get((UUID) r[0]);
-            out.add(new Candidate(o.getId(), o.getCode(), o.getService(), OrderLeg.Status.valueOf((String) r[1]),
-                    (Instant) r[2], name(o, people), last4(o, people)));
+            OrderLeg.Status legStatus = OrderLeg.Status.valueOf((String) r[1]);
+            Instant pickupEnds = pickupEndsAt(legStatus, (Instant) r[2], support.policy(o).getUnloadMinutes(), now);
+            out.add(new Candidate(o.getId(), o.getCode(), o.getService(), legStatus,
+                    (Instant) r[2], name(o, people), last4(o, people), pickupEnds, (Integer) r[3]));
         }
         return out;
     }
@@ -395,6 +412,17 @@ public class FoundItemService {
             if (!usedMachine) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED,
                         "Đơn " + o.getCode() + " không dùng máy " + m.getCode());
+            }
+            // Khách còn giờ lấy đồ đã hứa: không ghi nhận đồ (sẽ cắt giờ lấy đồ, khách mất check-out), UAT A3a.
+            int unloadMinutes = support.policy(o).getUnloadMinutes();
+            for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+                Instant ends = machineId.equals(l.getMachineId())
+                        ? pickupEndsAt(l.getStatus(), l.getFinishedAt(), unloadMinutes, clock.instant()) : null;
+                if (ends != null) {
+                    throw new BusinessException(ErrorCode.ORDER_STATE, "Khách đơn " + o.getCode() + " còn giờ lấy đồ tới "
+                            + DateTimeFormatter.ofPattern("HH:mm").withZone(store.settings().zone()).format(ends)
+                            + ". Chờ hết giờ hoặc khách check-out rồi ghi nhận.");
+                }
             }
         }
         Instant now = clock.instant();

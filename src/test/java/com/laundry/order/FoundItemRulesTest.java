@@ -54,4 +54,16 @@ class FoundItemRulesTest {
         assertThat(FoundItemService.nextReminderAt(item(14, 3), 3)).isBefore(f.getDisposeAfter());
         assertThat(FoundItemService.nextReminderAt(item(1, 1), 1)).isEqualTo(FOUND.plus(Duration.ofHours(12)));
     }
+
+    @Test
+    void foundItemsWaitUntilThePromisedPickupTimeEnds() {
+        // UAT A3a: máy xong 01:04:44, lấy đồ 2 phút → khách còn tới 01:06:44; ghi nhận lúc 01:05:50 phải chờ.
+        Instant done = Instant.parse("2026-12-09T18:04:44Z");
+        Instant ends = done.plus(Duration.ofMinutes(2));
+        assertThat(FoundItemService.pickupEndsAt(OrderLeg.Status.AWAITING_UNLOAD, done, 2, Instant.parse("2026-12-09T18:05:50Z")))
+                .isEqualTo(ends);
+        assertThat(FoundItemService.pickupEndsAt(OrderLeg.Status.AWAITING_UNLOAD, done, 2, ends)).isNull();
+        // Khách đã check-out (lượt DONE): ghi nhận được ngay.
+        assertThat(FoundItemService.pickupEndsAt(OrderLeg.Status.DONE, done, 2, Instant.parse("2026-12-09T18:05:00Z"))).isNull();
+    }
 }
