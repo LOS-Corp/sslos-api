@@ -19,9 +19,13 @@ public final class UserDtos {
     private UserDtos() {
     }
 
-    /** Ít nhất 8 ký tự, có chữ hoa, chữ thường và số. */
-    public static final String PASSWORD_REGEX = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d).{8,72}$";
-    public static final String PASSWORD_MESSAGE = "Mật khẩu tối thiểu 8 ký tự, gồm chữ hoa, chữ thường và số";
+    /**
+     * Quy tắc mật khẩu chung (UAT 11/12, người dùng chọn bắt ký tự đặc biệt ở mọi nơi): 8–72 ký tự, có chữ thường, chữ hoa,
+     * số và ký tự đặc biệt. Chỉ áp khi đặt mật khẩu mới; mật khẩu cũ vẫn đăng nhập được. Web khách, web quản lý chép lại
+     * đúng quy tắc và câu báo lỗi này.
+     */
+    public static final String PASSWORD_REGEX = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[^A-Za-z\\d]).{8,72}$";
+    public static final String PASSWORD_MESSAGE = "Mật khẩu 8–72 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt";
 
     /**
      * Email tạo tài khoản: @Email mặc định nhận cả "s@a" (không có đuôi tên miền), không gửi thư tới được.

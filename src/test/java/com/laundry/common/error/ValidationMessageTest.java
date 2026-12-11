@@ -48,7 +48,7 @@ class ValidationMessageTest {
 
     @Test
     void emailWithoutDomainSuffixIsRejected() throws Exception {
-        ApiError body = invalid(new AuthController.RegisterRequest("An", "s@a", "0901234567", "Abcdef12"));
+        ApiError body = invalid(new AuthController.RegisterRequest("An", "s@a", "0901234567", "Abcdef12!"));
         assertThat(body.getFields()).containsOnlyKeys("email");
         assertThat(body.getMessage()).isEqualTo(UserDtos.EMAIL_MESSAGE);
     }
@@ -56,13 +56,13 @@ class ValidationMessageTest {
     @Test
     void normalEmailIsAccepted() {
         assertThat(validator.validate(new AuthController.RegisterRequest("An", "an.nguyen@fpt.edu.vn", "0901234567",
-                "Abcdef12"))).isEmpty();
+                "Abcdef12!"))).isEmpty();
     }
 
     @Test
     void builtInConstraintsGetVietnameseTextWithTheFieldName() throws Exception {
         String longName = "x".repeat(121);
-        ApiError body = invalid(new AuthController.RegisterRequest(longName, "an@gmail.com", "", "Abcdef12"));
+        ApiError body = invalid(new AuthController.RegisterRequest(longName, "an@gmail.com", "", "Abcdef12!"));
         assertThat(body.getFields())
                 .containsEntry("fullName", "Họ tên tối đa 120 ký tự")
                 .containsEntry("phone", "Số điện thoại không được để trống");
@@ -73,7 +73,7 @@ class ValidationMessageTest {
     @Test
     void constraintViolationsAreTranslatedToo() {
         Set<? extends jakarta.validation.ConstraintViolation<?>> violations =
-                validator.validate(new AuthController.RegisterRequest("", "an@gmail.com", "0901234567", "Abcdef12"));
+                validator.validate(new AuthController.RegisterRequest("", "an@gmail.com", "0901234567", "Abcdef12!"));
         ResponseEntity<ApiError> response = handler.constraint(
                 new ConstraintViolationException(violations), request);
         assertThat(response.getStatusCode().value()).isEqualTo(400);
