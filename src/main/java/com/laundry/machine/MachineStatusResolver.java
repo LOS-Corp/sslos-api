@@ -29,7 +29,13 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class MachineStatusResolver {
 
-    public enum DisplayStatus { READY, RESERVED, AWAITING_START, RUNNING, AWAITING_UNLOAD, NEEDS_CHECK, ERROR, MAINTENANCE, OFFLINE, RETIRED }
+    /** SETUP (UAT B9a): máy đang lắp đặt (gắn bo / self-test), chưa đưa vào hoạt động nên chưa mở cho khách. */
+    public enum DisplayStatus { READY, RESERVED, AWAITING_START, RUNNING, AWAITING_UNLOAD, NEEDS_CHECK, ERROR, MAINTENANCE, OFFLINE, SETUP, RETIRED }
+
+    /** Máy đã từng mở cho khách: đang hoạt động hoặc đang bảo trì. Các bước lắp đặt khác chưa mở (UAT B9a). */
+    public static boolean opened(Machine.DeploymentStatus d) {
+        return d == null || d == Machine.DeploymentStatus.ACTIVE || d == Machine.DeploymentStatus.MAINTENANCE;
+    }
 
     @Getter
     @EqualsAndHashCode
@@ -134,6 +140,7 @@ public class MachineStatusResolver {
                     || m.getDeploymentStatus() == Machine.DeploymentStatus.MAINTENANCE
                     || (r != null && "MAINTENANCE".equals(r[0]))) status = DisplayStatus.MAINTENANCE;
             else if (!online) status = DisplayStatus.OFFLINE;
+            else if (!opened(m.getDeploymentStatus())) status = DisplayStatus.SETUP;
             else {
                 String leg = legs.get(m.getId());
                 if ("RUNNING".equals(leg)) status = DisplayStatus.RUNNING;

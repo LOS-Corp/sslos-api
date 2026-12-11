@@ -50,6 +50,19 @@ public class MachineService {
     }
 
     @Transactional(readOnly = true)
+    /** Danh sách cho khách (web khách, kiosk): bỏ máy đang lắp đặt, chưa đưa vào hoạt động (UAT B9a). */
+    public List<MachineView> listPublic() {
+        return publicOnly(list(false));
+    }
+
+    static List<MachineView> publicOnly(List<MachineView> all) {
+        List<MachineView> out = new ArrayList<>();
+        for (MachineView v : all) {
+            if (MachineStatusResolver.opened(v.getDeploymentStatus())) out.add(v);
+        }
+        return out;
+    }
+
     public List<MachineView> list(boolean includeRetired) {
         List<Machine> all = includeRetired ? machines.listAll() : machines.listInService();
         Map<UUID, MachineStatusResolver.Live> live = statusResolver.resolve(all);

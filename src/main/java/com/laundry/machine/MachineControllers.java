@@ -35,7 +35,7 @@ public final class MachineControllers {
         @GetMapping("/api/public/machines")
         @Operation(summary = "Máy đang phục vụ: số hiệu, sức chứa, giá, trạng thái hiện tại")
         public List<MachineView> list() {
-            return service.list(false);
+            return service.listPublic();
         }
     }
 
