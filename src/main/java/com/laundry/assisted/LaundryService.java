@@ -737,6 +737,19 @@ public class LaundryService {
      * Chặn ghi đè từ màn cũ (UAT A7a: hai nhân viên cùng làm một đơn, báo giá 3 kg trên màn cũ đè báo giá 4 kg đã gửi khách).
      * {@code expected} null: client cũ không gửi phiên bản, bỏ qua.
      */
+    /**
+     * Các nhóm theo kg không được cộng lại nhiều hơn số đã cân (UAT A7d: cân 4 kg, chia nhóm 7 kg, báo giá 132.000 đ thay vì
+     * 72.000 đ). Ít hơn thì cho qua: có thể chưa chia hết đồ hoặc có món không nhận giặt.
+     */
+    static void ensureGroupsWithinWeight(BigDecimal measuredWeightKg, BigDecimal groupedKg) {
+        if (measuredWeightKg == null || groupedKg == null) return;
+        if (groupedKg.compareTo(measuredWeightKg.add(new BigDecimal("0.001"))) > 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Các nhóm theo kg cộng lại "
+                    + groupedKg.stripTrailingZeros().toPlainString() + " kg, nhiều hơn số đã cân "
+                    + measuredWeightKg.stripTrailingZeros().toPlainString() + " kg");
+        }
+    }
+
     static void ensureVersion(LaundryJob j, Long expected, String hint) {
         if (expected != null && expected != j.getVersion()) {
             throw new BusinessException(ErrorCode.CONFLICT, "Đơn vừa được cập nhật (" + hint + "). Xem lại rồi làm tiếp.");
@@ -896,6 +909,7 @@ public class LaundryService {
         if (measured.signum() < 0 || measured.compareTo(new BigDecimal("999")) > 0) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khối lượng cân được không hợp lệ");
         }
+        ensureGroupsWithinWeight(measuredWeightKg, weighedKg);
         LaundryPricing.Quote q;
         try {
             q = LaundryPricing.quote(s.getLaundryWeightStepKg(), j.getExpressFeeAmount(), j.getExpressSurchargePercent(),
