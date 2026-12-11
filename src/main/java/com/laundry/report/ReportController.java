@@ -49,6 +49,8 @@ import java.util.UUID;
 public class ReportController {
 
     private static final int MAX_DAYS = 366;
+    /** Khoảng mặc định (ngày, tính cả hôm nay) của báo cáo doanh thu và danh sách giao dịch. */
+    static final int DEFAULT_DAYS = 30;
 
     private final JdbcTemplate jdbc;
     private final StoreService store;
@@ -71,9 +73,12 @@ public class ReportController {
         private final long completedOrders;
         private final long cancelledOrders;
         private final long noShowOrders;
+        /** Trung bình mỗi đơn có thu tiền trong kỳ = đã thu ÷ {@link #paidOrders} (UAT OWN-05). */
         private final long averageOrderVnd;
+        /** Số đơn có ít nhất một khoản tiền về trong kỳ (cùng cách đếm với bảng theo dịch vụ). */
+        private final long paidOrders;
 
-        public Totals(long machineRevenueVnd, long grossVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd) {
+        public Totals(long machineRevenueVnd, long grossVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd, long paidOrders) {
             this.machineRevenueVnd = machineRevenueVnd;
             this.grossVnd = grossVnd;
             this.runs = runs;
@@ -84,6 +89,7 @@ public class ReportController {
             this.cancelledOrders = cancelledOrders;
             this.noShowOrders = noShowOrders;
             this.averageOrderVnd = averageOrderVnd;
+            this.paidOrders = paidOrders;
         }
     }
 
@@ -198,7 +204,7 @@ public class ReportController {
         ZoneId zone = s.zone();
         LocalDate today = LocalDate.ofInstant(clock.instant(), zone);
         LocalDate end = to != null ? to : today;
-        LocalDate start = from != null ? from : end.minusDays(29);
+        LocalDate start = from != null ? from : end.minusDays(DEFAULT_DAYS - 1);
         if (end.isBefore(start)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Ngày kết thúc phải sau ngày bắt đầu");
         }
@@ -317,7 +323,8 @@ public class ReportController {
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status not in ('HOLD', 'EXPIRED')),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'COMPLETED'),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'CANCELLED'),\n"
-                + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'NO_SHOW')\n",
+                + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'NO_SHOW'),\n"
+                + "       (select count(distinct order_id) from payments where status = 'CAPTURED' and order_id is not null and received_at >= ? and received_at < ?)\n",
                 new RowMapper<Totals>() {
                     @Override
                     public Totals mapRow(ResultSet rs, int rowNum) throws SQLException {
@@ -325,11 +332,19 @@ public class ReportController {
                         long wash = rs.getLong(2);
                         long dry = rs.getLong(3);
                         long orders = rs.getLong(4);
-                        long averageOrder = orders == 0 ? 0 : Math.round(gross / (double) orders);
+                        long paidOrders = rs.getLong(8);
                         return new Totals(gross, gross, wash + dry, wash, dry, orders,
-                                rs.getLong(5), rs.getLong(6), rs.getLong(7), averageOrder);
+                                rs.getLong(5), rs.getLong(6), rs.getLong(7), averagePerPaidOrder(gross, paidOrders), paidOrders);
                     }
-                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
+                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
+    }
+
+    /**
+     * UAT OWN-05: trung bình chia cho đơn có thu tiền trong kỳ, không chia cho đơn hủy / không đến (không trả đồng nào), để
+     * khớp với bảng theo dịch vụ.
+     */
+    static long averagePerPaidOrder(long grossVnd, long paidOrders) {
+        return paidOrders <= 0 ? 0 : Math.round(grossVnd / (double) paidOrders);
     }
 
     /** Tổng số phút mở cửa trong khoảng ngày theo khung giờ OPEN (không trừ ngày nghỉ đột xuất). */
@@ -432,7 +447,8 @@ public class ReportController {
                                     @RequestParam(defaultValue = "50") int size) {
         ZoneId zone = store.settings().zone();
         LocalDate end = to != null ? to : LocalDate.ofInstant(clock.instant(), zone);
-        LocalDate start = from != null ? from : end.minusDays(6);
+        // UAT OWN-05: cùng mặc định 30 ngày với báo cáo doanh thu để hai thẻ đối chiếu được.
+        LocalDate start = from != null ? from : end.minusDays(DEFAULT_DAYS - 1);
         if (end.isBefore(start) || ChronoUnit.DAYS.between(start, end) >= MAX_DAYS) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khoảng ngày không hợp lệ (tối đa " + MAX_DAYS + " ngày)");
         }
