@@ -530,7 +530,7 @@ public class AvailabilityService {
             Duration length = walkInLength(m.getCycleMinutes(), p);
             Instant at = snap.earliestFree(m.getId(), now, latest, length);
             String reason = null;
-            if (at == null) reason = "Máy bận quá " + s.getKioskMaxWaitMinutes() + " phút";
+            if (at == null) reason = "Máy đã có lượt khác, phải chờ hơn " + s.getKioskMaxWaitMinutes() + " phút";
             else if (!cal.fitsOpen(at, at.plus(length).minus(Timeline.minutes(p.getCleanupMinutes())))) {
                 reason = "Không kịp xong trước giờ đóng cửa";
             }
