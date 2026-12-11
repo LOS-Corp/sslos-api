@@ -557,7 +557,7 @@ public final class LaundryControllers {
         @GetMapping("/api/staff/laundry-jobs/{orderId}")
         public DetailView get(@PathVariable UUID orderId) {
             Order o = find(orderId);
-            return new DetailView(views.view(o, false), laundryViews.view(orderId, false, true), events.history(orderId, true));
+            return new DetailView(views.staff(o), laundryViews.view(orderId, false, true), events.history(orderId, true));
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/collect")
@@ -692,8 +692,9 @@ public final class LaundryControllers {
             return new OpenedView(r.getCompartment(), r.getCommandId(), job(orderId));
         }
 
+        /** UAT OWN-06: kèm tên / số điện thoại khách như màn Đơn hàng. */
         private JobView job(UUID orderId) {
-            return new JobView(views.view(find(orderId), false), laundryViews.view(orderId, false, true));
+            return new JobView(views.staff(find(orderId)), laundryViews.view(orderId, false, true));
         }
 
         private Order find(UUID orderId) {
