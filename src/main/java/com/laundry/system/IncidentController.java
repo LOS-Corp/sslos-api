@@ -1,5 +1,6 @@
 package com.laundry.system;
 
+import com.laundry.common.Search;
 import com.laundry.audit.AuditService;
 import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
@@ -274,8 +275,8 @@ public class IncidentController {
             args.add(category.name());
         }
         if (q != null && !q.isBlank()) {
-            where.append(" and (lower(i.code) like ? or lower(i.title) like ?)");
-            String like = "%" + q.trim().toLowerCase() + "%";
+            where.append(" and (lower(i.code) like ? or " + Search.sql("i.title") + " like ?)");
+            String like = Search.like(q);
             args.add(like);
             args.add(like);
         }

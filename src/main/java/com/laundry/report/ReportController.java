@@ -1,5 +1,6 @@
 package com.laundry.report;
 
+import com.laundry.common.Search;
 import com.laundry.common.PageResponse;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
@@ -446,8 +447,8 @@ public class ReportController {
         List<Object> args = new ArrayList<>(List.of(a, b));
         if (q != null && !q.isBlank()) {
             filter += " and (lower(coalesce(reference, '')) like ? or lower(coalesce(order_code, '')) like ?"
-                    + " or lower(coalesce(note, '')) like ?)";
-            String like = "%" + q.trim().toLowerCase() + "%";
+                    + " or " + Search.sql("coalesce(note, '')") + " like ?)";
+            String like = Search.like(q);
             args.add(like);
             args.add(like);
             args.add(like);

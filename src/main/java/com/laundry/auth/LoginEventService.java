@@ -1,5 +1,6 @@
 package com.laundry.auth;
 
+import com.laundry.common.Search;
 import com.laundry.common.PageResponse;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -100,8 +101,8 @@ public class LoginEventService {
         StringBuilder where = new StringBuilder(" where true");
         List<Object> args = new ArrayList<>();
         if (q != null && !q.isBlank()) {
-            where.append(" and (lower(e.email) like ? or e.ip_address like ? or lower(u.full_name) like ?)");
-            String like = "%" + q.trim().toLowerCase() + "%";
+            where.append(" and (lower(e.email) like ? or e.ip_address like ? or " + Search.sql("u.full_name") + " like ?)");
+            String like = Search.like(q);
             args.add(like);
             args.add(like);
             args.add(like);

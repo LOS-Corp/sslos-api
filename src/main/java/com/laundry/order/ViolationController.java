@@ -1,5 +1,6 @@
 package com.laundry.order;
 
+import com.laundry.common.Search;
 import com.laundry.common.error.BusinessException;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
@@ -143,7 +144,7 @@ public class ViolationController {
         Instant now = clock.instant();
         Instant windowStart = now.minus(Duration.ofDays(s.getViolationWindowDays()));
         Instant since = now.minus(Duration.ofDays(s.getViolationWindowDays() + s.getViolationPenaltyDays()));
-        String like = "%" + (q == null ? "" : q.trim().toLowerCase()) + "%";
+        String like = Search.like(q);
 
         // Mốc thời gian các lần vi phạm của từng khách (cũ trước).
         final Map<UUID, List<Instant>> times = new HashMap<>();
@@ -175,7 +176,7 @@ public class ViolationController {
                 + "       v.last_at, u.booking_banned_until, u.booking_ban_reason\n"
                 + "from users u left join v on v.customer_id = u.id\n"
                 + "where (v.customer_id is not null or u.booking_banned_until > ?)\n"
-                + "  and (lower(u.full_name) like ? or lower(u.email) like ? or u.phone like ?)\n"
+                + "  and (" + Search.sql("u.full_name") + " like ? or lower(u.email) like ? or u.phone like ?)\n"
                 + "order by coalesce(v.recent, 0) desc, v.last_at desc nulls last\n"
                 + "limit 500\n";
         RowMapper<ViolatorView> violatorMapper = new RowMapper<ViolatorView>() {

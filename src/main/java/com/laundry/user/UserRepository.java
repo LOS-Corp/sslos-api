@@ -1,5 +1,6 @@
 package com.laundry.user;
 
+import com.laundry.common.Search;
 import com.laundry.security.Role;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -23,7 +24,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     @Query("select distinct u from User u left join u.roles r\n"
             + "where (:role is null or r = :role)\n"
-            + "  and (:q is null or lower(u.fullName) like lower(concat('%', :q, '%'))\n"
+            + "  and (:q is null or function('translate', lower(u.fullName), '" + Search.ACCENTED + "', '" + Search.PLAIN + "') like concat('%', :q, '%')\n"
             + "       or lower(u.email) like lower(concat('%', :q, '%')) or u.phone like concat('%', :q, '%'))\n")
     Page<User> search(Role role, String q, Pageable pageable);
 }

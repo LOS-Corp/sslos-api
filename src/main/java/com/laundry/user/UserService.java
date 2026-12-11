@@ -1,5 +1,6 @@
 package com.laundry.user;
 
+import com.laundry.common.Search;
 import com.laundry.audit.AuditService;
 import com.laundry.auth.RefreshTokenRepository;
 import com.laundry.common.Phones;
@@ -94,7 +95,7 @@ public class UserService {
     @Transactional(readOnly = true)
     public Page<User> search(Role role, String q, int page, int size) {
         // Không truyền null cho :q — Postgres không suy được kiểu tham số trong concat/lower và trả lỗi; "" khớp mọi dòng.
-        return users.search(role, q == null ? "" : q.trim(),
+        return users.search(role, Search.fold(q),
                 PageRequest.of(page, Math.min(size, 100), Sort.by("createdAt").descending()));
     }
 
