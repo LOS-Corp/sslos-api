@@ -24,7 +24,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     @Query("select distinct u from User u left join u.roles r\n"
             + "where (:role is null or r = :role)\n"
-            + "  and (:q is null or function('translate', lower(u.fullName), '" + Search.ACCENTED + "', '" + Search.PLAIN + "') like concat('%', :q, '%')\n"
+            + "  and (:q is null or cast(function('translate', lower(u.fullName), '" + Search.ACCENTED + "', '" + Search.PLAIN + "') as String) like concat('%', :q, '%')\n"
             + "       or lower(u.email) like lower(concat('%', :q, '%')) or u.phone like concat('%', :q, '%'))\n")
     Page<User> search(Role role, String q, Pageable pageable);
 }
