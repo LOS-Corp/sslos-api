@@ -41,7 +41,7 @@ import java.util.List;
 /**
  * Quyền theo tiền tố đường dẫn; quyền chi tiết (đơn của ai, vai trò chủ cửa hàng...) kiểm trong service.
  * <pre>
- * /api/public/**, /api/auth/(register|login|refresh|forgot-password|reset-password|resend-verification),
+ * /api/public/**, /api/auth/(register|login|refresh|forgot-password|reset-password[/check]|resend-verification),
  * GET /api/auth/verify-email   ai cũng gọi được
  * /api/devices/register/**   bo mạch tự đăng ký      /api/payments/payos/webhook, /api/payments/sepay/(ipn|checkout/*)
  * /api/kiosk/**   kiosk          /api/staff/**  nhân viên + chủ cửa hàng
@@ -141,7 +141,8 @@ public class SecurityConfig {
         auth
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login", "/api/auth/refresh",
-                        "/api/auth/forgot-password", "/api/auth/reset-password", "/api/auth/resend-verification")
+                        "/api/auth/forgot-password", "/api/auth/reset-password", "/api/auth/reset-password/check",
+                        "/api/auth/resend-verification")
                 .permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/auth/verify-email").permitAll()
                 .requestMatchers("/api/public/**").permitAll()

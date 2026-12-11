@@ -127,6 +127,18 @@ public class AuthController {
     @Getter
     @EqualsAndHashCode
     @ToString
+    public static final class ResetCheckRequest {
+        @NotBlank
+        private final String token;
+
+        public ResetCheckRequest(String token) {
+            this.token = token;
+        }
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
     public static final class ResetRequest {
         @NotBlank
         private final String token;
@@ -215,6 +227,13 @@ public class AuthController {
     public Map<String, String> forgot(@Valid @RequestBody ForgotRequest body) {
         service.forgotPassword(body.getEmail());
         return Map.of("message", "Nếu email đã đăng ký, bạn sẽ nhận được hướng dẫn đặt lại mật khẩu");
+    }
+
+    @PostMapping("/reset-password/check")
+    @Operation(summary = "Kiểm tra liên kết đặt lại mật khẩu khi mở trang (sai, đã dùng, hết hạn → 401 INVALID_TOKEN)")
+    public Map<String, Boolean> checkReset(@Valid @RequestBody ResetCheckRequest body) {
+        service.checkResetToken(body.getToken());
+        return Map.of("valid", true);
     }
 
     @PostMapping("/reset-password")

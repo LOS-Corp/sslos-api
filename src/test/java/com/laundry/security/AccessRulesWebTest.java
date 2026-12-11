@@ -42,7 +42,7 @@ class AccessRulesWebTest {
         }
 
         @PostMapping({"/api/admin/machines/{code}/pairing", "/api/admin/machines/{code}/commission",
-                "/api/payments/payos/webhook"})
+                "/api/payments/payos/webhook", "/api/auth/reset-password/check"})
         String post() {
             return "ok";
         }
@@ -69,6 +69,8 @@ class AccessRulesWebTest {
     void anonymousMayCallPublicEndpointsAndPaymentWebhook() throws Exception {
         expect(get("/api/public/probe"), 200);
         expect(post("/api/payments/payos/webhook"), 200);
+        // UAT B10c: trang đặt lại mật khẩu kiểm tra liên kết khi chưa đăng nhập.
+        expect(post("/api/auth/reset-password/check"), 200);
     }
 
     @Test

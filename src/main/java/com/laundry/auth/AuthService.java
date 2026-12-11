@@ -186,20 +186,34 @@ public class AuthService {
                 t.getExpiresAt(), ZoneId.of("Asia/Ho_Chi_Minh")));
     }
 
-    @Transactional
-    public void resetPassword(String rawToken, String newPassword) {
+    /** UAT B10c: câu báo riêng cho liên kết đặt lại mật khẩu (khách nhận liên kết, không phải "mã xác thực"). */
+    static final String RESET_LINK_INVALID = "Liên kết đặt lại mật khẩu không hợp lệ, đã được dùng hoặc đã hết hạn.";
+
+    /** UAT B10c: kiểm tra liên kết khi mở trang, trước khi người dùng nhập mật khẩu mới. Không đổi gì. */
+    @Transactional(readOnly = true)
+    public void checkResetToken(String rawToken) {
+        usableResetToken(rawToken, clock.instant());
+    }
+
+    private PasswordResetToken usableResetToken(String rawToken, Instant now) {
         Optional<PasswordResetToken> foundToken = resetTokens.findByTokenHash(Tokens.sha256Hex(rawToken));
         if (!foundToken.isPresent()) {
-            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+            throw new BusinessException(ErrorCode.INVALID_TOKEN, RESET_LINK_INVALID);
         }
         PasswordResetToken t = foundToken.get();
-        Instant now = clock.instant();
         if (t.getUsedAt() != null || t.getExpiresAt().isBefore(now)) {
-            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+            throw new BusinessException(ErrorCode.INVALID_TOKEN, RESET_LINK_INVALID);
         }
+        return t;
+    }
+
+    @Transactional
+    public void resetPassword(String rawToken, String newPassword) {
+        Instant now = clock.instant();
+        PasswordResetToken t = usableResetToken(rawToken, now);
         Optional<User> foundUser = users.findById(t.getUserId());
         if (!foundUser.isPresent()) {
-            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+            throw new BusinessException(ErrorCode.INVALID_TOKEN, RESET_LINK_INVALID);
         }
         User user = foundUser.get();
         user.setPasswordHash(passwordEncoder.encode(newPassword));
