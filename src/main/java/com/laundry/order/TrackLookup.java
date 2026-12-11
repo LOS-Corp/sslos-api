@@ -60,7 +60,7 @@ public class TrackLookup {
                     "Nhập sai quá nhiều lần. Vui lòng thử lại sau " + WINDOW_MINUTES + " phút.");
         }
         // Số sai định dạng là lỗi gõ, không phải dò: báo ngay, không tính lần sai.
-        String phone = Phones.normalize(rawPhone);
+        String phone = Phones.normalizeForLookup(rawPhone);
         String normalizedCode = code == null ? "" : code.trim().toUpperCase();
         Optional<Order> found = normalizedCode.isEmpty() ? Optional.<Order>empty() : orders.findByCode(normalizedCode);
         if (found.isPresent() && matches(found.get(), accountPhone(found.get()), phone)) {

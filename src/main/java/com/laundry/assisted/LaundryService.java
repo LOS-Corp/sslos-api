@@ -144,7 +144,7 @@ public class LaundryService {
         try {
             phone = Phones.normalize(rawPhone);
         } catch (RuntimeException e) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số điện thoại không hợp lệ");
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, Phones.INVALID);
         }
         // Trùng SĐT một tài khoản thì đơn gắn vào tài khoản đó.
         UUID customerId = null;
