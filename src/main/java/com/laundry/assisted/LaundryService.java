@@ -476,7 +476,9 @@ public class LaundryService {
     /** Khách quét vé locker (hoặc nhập mã đơn + 4 số cuối điện thoại) tại kiosk. */
     @Transactional
     public LockerScan scan(UUID kioskId, String ticketToken, String orderCode, String phoneLast4) {
-        LockerAssignment found = findTicket(ticketToken, orderCode, phoneLast4);
+        Found lookup = findTicket(ticketToken, orderCode, phoneLast4);
+        if (lookup.ticket == null) return withoutTicket(lookup.order, lookup.job);
+        LockerAssignment found = lookup.ticket;
         Order o = orders.lock(found.getOrderId()).get();
         LaundryJob j = jobs.locked(o.getId());
         LockerAssignment a = assignments.lock(found.getId()).get();
@@ -528,13 +530,50 @@ public class LaundryService {
         return new LockerScan(LockerOutcome.OPENED, o, a.getPurpose(), compartment, null, null, message);
     }
 
-    private LockerAssignment findTicket(String ticketToken, String orderCode, String phoneLast4) {
+    /** Vé tìm được; tra bằng mã đơn mà đơn không có vé đang hiệu lực thì ticket null, kèm đơn để báo trạng thái. */
+    private static final class Found {
+        private final LockerAssignment ticket;
+        private final Order order;
+        private final LaundryJob job;
+
+        private Found(LockerAssignment ticket, Order order, LaundryJob job) {
+            this.ticket = ticket;
+            this.order = order;
+            this.job = job;
+        }
+    }
+
+    /**
+     * Tra mã đơn khi không có vé đang hiệu lực: nhân viên đã lấy đồ khỏi tủ, chưa cất đồ sạch vào ngăn trả. Báo trạng thái
+     * thay vì lỗi "Đơn không có vé locker đang hiệu lực" (UAT A7c); kiosk hiện báo giá và số còn phải trả khi nhận đồ.
+     * Không mở ngăn, không tạo phiếu trả tiền.
+     */
+    static LockerScan withoutTicket(Order o, LaundryJob j) {
+        switch (j.getStage()) {
+            case DROPPED_OFF:
+            case RECEIVED:
+            case QUOTED:
+            case PROCESSING:
+                return new LockerScan(LockerOutcome.NOT_READY, o, LockerAssignment.Purpose.PICK_UP, null, j.getDueAt(), null,
+                        "Cửa hàng đang giặt đồ của bạn");
+            case PICKED_UP:
+            case CANCELLED:
+            case UNCLAIMED:
+                return new LockerScan(LockerOutcome.USED, o, LockerAssignment.Purpose.PICK_UP, null, null, null,
+                        "Đơn đã kết thúc");
+            default:
+                return new LockerScan(LockerOutcome.USED, o, LockerAssignment.Purpose.DROP_OFF, null, null, null,
+                        "Đơn chưa có ngăn tủ, mời gặp nhân viên");
+        }
+    }
+
+    private Found findTicket(String ticketToken, String orderCode, String phoneLast4) {
         if (ticketToken != null && !ticketToken.isBlank()) {
             Optional<LockerAssignment> ticket = assignments.findByTicketTokenHash(QrCodes.hash(ticketToken));
             if (!ticket.isPresent()) {
                 throw BusinessException.notFound("vé locker");
             }
-            return ticket.get();
+            return new Found(ticket.get(), null, null);
         }
         if (orderCode == null || phoneLast4 == null || !phoneLast4.matches("\\d{4}")) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Quét vé locker, hoặc nhập mã đơn và 4 số cuối điện thoại");
@@ -557,10 +596,8 @@ public class LaundryService {
         LockerAssignment.Purpose purpose = j.getStage() == LaundryJob.Stage.READY
                 ? LockerAssignment.Purpose.PICK_UP : LockerAssignment.Purpose.DROP_OFF;
         Optional<LockerAssignment> ticket = assignments.findFirstByOrderIdAndPurposeAndActiveTrue(o.getId(), purpose);
-        if (!ticket.isPresent()) {
-            throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn không có vé locker đang hiệu lực");
-        }
-        return ticket.get();
+        if (!ticket.isPresent()) return new Found(null, o, j);
+        return new Found(ticket.get(), null, null);
     }
 
     // ==================================================================================
