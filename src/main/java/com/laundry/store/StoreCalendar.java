@@ -131,6 +131,16 @@ public final class StoreCalendar {
         return out;
     }
 
+    /** Lịch nghỉ chứa thời điểm t (startsAt ≤ t < endsAt); null nếu t không rơi vào lịch nghỉ nào. */
+    public Closure closureAt(Instant t) {
+        for (Closure c : closures) {
+            if (!c.getStartsAt().isAfter(t) && c.getEndsAt().isAfter(t)) {
+                return c;
+            }
+        }
+        return null;
+    }
+
     public boolean closed(Instant start, Instant end) {
         for (Closure c : closures) {
             if (c.getStartsAt().isBefore(end) && c.getEndsAt().isAfter(start)) {

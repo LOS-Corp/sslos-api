@@ -25,6 +25,7 @@ import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
 import com.laundry.security.Actor;
 import com.laundry.store.StoreService;
+import com.laundry.store.StoreCalendar;
 import com.laundry.store.StoreSettings;
 import com.laundry.user.User;
 import com.laundry.user.UserRepository;
@@ -44,6 +45,8 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -177,6 +180,20 @@ public class LaundryService {
         return perKg.get(0);
     }
 
+    private static final DateTimeFormatter CLOSURE_TIME = DateTimeFormatter.ofPattern("HH:mm dd/MM");
+
+    /**
+     * UAT CU1-10: giờ gửi đồ giặt hộ không được rơi vào lịch nghỉ của cửa hàng (cả "Gửi ngay" lúc đang nghỉ).
+     * Câu báo nêu khoảng nghỉ theo giờ cửa hàng để khách chọn giờ khác.
+     */
+    static void requireNotClosed(StoreCalendar calendar, Instant dropOffAt) {
+        StoreCalendar.Closure c = calendar.closureAt(dropOffAt);
+        if (c == null) return;
+        ZoneId zone = calendar.zone();
+        throw new BusinessException(ErrorCode.STORE_CLOSED, "Cửa hàng nghỉ từ " + CLOSURE_TIME.format(c.getStartsAt().atZone(zone))
+                + " đến " + CLOSURE_TIME.format(c.getEndsAt().atZone(zone)) + ". Chọn giờ gửi đồ khác.");
+    }
+
     /** {@code kioskId} khác null: đơn đặt ngay tại kiosk (khách vãng lai, {@code guestPhone}). */
     private Order book(UUID customerId, UUID kioskId, String guestPhone, Instant dropOffAt, boolean express,
                        boolean ironingRequested, String note) {
@@ -193,6 +210,7 @@ public class LaundryService {
             throw new BusinessException(ErrorCode.ADVANCE_LIMIT,
                     "Chỉ đặt trước tối đa " + s.getMaxAdvanceBookingHours() + " giờ");
         }
+        requireNotClosed(store.calendar(), t);
         if (customerId != null) {
             Optional<User> customer = users.findById(customerId);
             if (customer.isPresent() && customer.get().bookingBanned(now)) {
