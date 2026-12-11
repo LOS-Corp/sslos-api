@@ -24,6 +24,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -179,11 +180,28 @@ public class DeviceAssetService {
     /** Duyệt bo (đối chiếu mã XT như cũ) và ghi tài sản trong cùng một giao dịch: thiếu một trong hai thì không có gì. */
     @Transactional
     public DeviceAdminService.DeviceView approve(String deviceId, String fingerprint, AssetInput input) {
+        if (input != null) {
+            requireWarrantyNotPast(input.getWarrantyUntil(), LocalDate.now(SHOP_ZONE));
+        }
         DeviceAdminService.DeviceView approved = devices.approve(deviceId, fingerprint);
         if (input != null) {
             update(deviceId, input, "Xác nhận tài sản khi duyệt bo");
         }
         return approved;
+    }
+
+    static final ZoneId SHOP_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    static final String WARRANTY_PAST_MESSAGE =
+            "Ngày hết bảo hành đã qua. Chọn ngày từ hôm nay trở đi, hoặc chọn Không có bảo hành.";
+
+    /**
+     * UAT B9d: duyệt bo mới mà ghi "còn bảo hành" thì hạn phải từ hôm nay trở đi. Sửa tài sản bo đã duyệt vẫn lưu được ngày
+     * đã qua (bảo hành hết thật), nên quy tắc chỉ áp ở bước duyệt.
+     */
+    static void requireWarrantyNotPast(LocalDate warrantyUntil, LocalDate today) {
+        if (warrantyUntil != null && warrantyUntil.isBefore(today)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, WARRANTY_PAST_MESSAGE);
+        }
     }
 
     @Transactional(readOnly = true)
