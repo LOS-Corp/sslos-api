@@ -25,6 +25,7 @@ import lombok.ToString;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -181,11 +182,11 @@ public class PromotionService {
     @Transactional(readOnly = true)
     public List<PromotionView> list() {
         final Map<UUID, long[]> usage = new HashMap<>();
-        jdbc.query("select promotion_id, count(*), coalesce(sum(discount_amount), 0) from promotion_redemptions\n"
-                + "group by promotion_id", new RowCallbackHandler() {
+        jdbc.query("select r.promotion_id, " + USAGE_COLUMNS + " from promotion_redemptions r join orders o on o.id = r.order_id\n"
+                + "group by r.promotion_id", new RowCallbackHandler() {
             @Override
             public void processRow(ResultSet rs) throws SQLException {
-                usage.put(rs.getObject(1, UUID.class), new long[]{rs.getLong(2), rs.getLong(3)});
+                usage.put(rs.getObject(1, UUID.class), new long[]{rs.getLong(2), rs.getLong(3), rs.getLong(4)});
             }
         });
         ZoneId zone = store.settings().zone();
@@ -193,7 +194,7 @@ public class PromotionService {
         List<PromotionView> out = new ArrayList<>();
         for (Promotion p : promotions.findAllByOrderByCreatedAtDesc()) {
             long[] u = usage.get(p.getId());
-            out.add(view(p, u == null ? 0 : u[0], u == null ? 0 : u[1], zone, now));
+            out.add(view(p, u == null ? 0 : u[0], u == null ? 0 : u[1], u == null ? 0 : u[2], zone, now));
         }
         return out;
     }
@@ -219,7 +220,7 @@ public class PromotionService {
         apply(p, body.getTerms(), zone, 0);
         promotions.saveAndFlush(p);
         audit.user("PROMOTION_CREATED", "promotion", p.getId().toString(), reason, null, snapshot(p));
-        return view(p, 0, 0, zone, clock.instant());
+        return view(p, 0, 0, 0, zone, clock.instant());
     }
 
     /** Sửa điều kiện (không đổi mã). Đơn đã dùng mã giữ số tiền đã giảm. */
@@ -280,22 +281,35 @@ public class PromotionService {
 
     private PromotionView view(UUID id, ZoneId zone) {
         Promotion p = get(id);
-        Map<String, Object> u = jdbc.queryForMap("select count(*) n, coalesce(sum(discount_amount), 0) s\n"
-                + "from promotion_redemptions where promotion_id = ?", id);
-        return view(p, ((Number) u.get("n")).longValue(), ((Number) u.get("s")).longValue(), zone, clock.instant());
+        long[] u = jdbc.queryForObject("select " + USAGE_COLUMNS + " from promotion_redemptions r join orders o on o.id = r.order_id\n"
+                + "where r.promotion_id = ?", new RowMapper<long[]>() {
+            @Override
+            public long[] mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return new long[]{rs.getLong(1), rs.getLong(2), rs.getLong(3)};
+            }
+        }, id);
+        return view(p, u[0], u[1], u[2], zone, clock.instant());
     }
 
-    static PromotionView view(Promotion p, long used, long discountVnd, ZoneId zone, Instant now) {
+    /**
+     * Lượt đã dùng (đơn đã thanh toán), lượt đang giữ (đơn HOLD chờ thanh toán) và tiền đã giảm trên các đơn đã thanh
+     * toán (UAT B7b). Lượt đang giữ vẫn tính vào giới hạn số lượt; đơn hủy / hết giữ chỗ thì lượt được trả (xóa bản ghi).
+     */
+    private static final String USAGE_COLUMNS = "count(*) filter (where o.status <> 'HOLD'),\n"
+            + "       count(*) filter (where o.status = 'HOLD'),\n"
+            + "       coalesce(sum(r.discount_amount) filter (where o.status <> 'HOLD'), 0)\n";
+
+    static PromotionView view(Promotion p, long used, long held, long discountVnd, ZoneId zone, Instant now) {
         State state;
         if (!now.isBefore(p.getEndsAt())) state = State.ENDED;
         else if (!p.isActive()) state = State.PAUSED;
         else if (now.isBefore(p.getStartsAt())) state = State.SCHEDULED;
-        else if (p.getMaxUses() != null && used >= p.getMaxUses()) state = State.EXHAUSTED;
+        else if (p.getMaxUses() != null && used + held >= p.getMaxUses()) state = State.EXHAUSTED;
         else state = State.RUNNING;
         return new PromotionView(p.getId(), p.getCode(), p.getName(), p.getDiscountType(), p.getAmountVnd(),
                 p.getPercent(), p.getMaxDiscountVnd(), p.getMinOrderVnd(), LocalDate.ofInstant(p.getStartsAt(), zone),
                 LocalDate.ofInstant(p.getEndsAt(), zone).minusDays(1), p.getMaxUses(), p.getPerCustomerLimit(),
-                p.isActive(), state, used, discountVnd, p.getCreatedAt());
+                p.isActive(), state, used, held, discountVnd, p.getCreatedAt());
     }
 
     private static Map<String, Object> snapshot(Promotion p) {
@@ -352,12 +366,13 @@ public class PromotionService {
         private final int perCustomerLimit;
         private final boolean active;
         private final State state;
-        /** Số đơn đang dùng / đã dùng mã và tổng tiền đã giảm trên các đơn đó. */
+        /** Lượt đã dùng (đơn đã thanh toán), lượt đang giữ cho đơn chờ thanh toán, tiền đã giảm trên đơn đã thanh toán. */
         private final long usedCount;
+        private final long heldCount;
         private final long discountVnd;
         private final Instant createdAt;
 
-        public PromotionView(UUID id, String code, String name, Promotion.DiscountType type, Long amountVnd, Integer percent, Long maxDiscountVnd, long minOrderVnd, LocalDate startDate, LocalDate endDate, Integer maxUses, int perCustomerLimit, boolean active, State state, long usedCount, long discountVnd, Instant createdAt) {
+        public PromotionView(UUID id, String code, String name, Promotion.DiscountType type, Long amountVnd, Integer percent, Long maxDiscountVnd, long minOrderVnd, LocalDate startDate, LocalDate endDate, Integer maxUses, int perCustomerLimit, boolean active, State state, long usedCount, long heldCount, long discountVnd, Instant createdAt) {
             this.id = id;
             this.code = code;
             this.name = name;
@@ -373,6 +388,7 @@ public class PromotionService {
             this.active = active;
             this.state = state;
             this.usedCount = usedCount;
+            this.heldCount = heldCount;
             this.discountVnd = discountVnd;
             this.createdAt = createdAt;
         }

@@ -48,6 +48,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -115,8 +116,10 @@ public class VoucherService {
         private final String sourceOrderCode;
         private final String usedOrderCode;
         private final String revokeReason;
+        /** USED nhưng đơn dùng mã còn chờ thanh toán (HOLD): mã đang được giữ, chưa thật sự dùng (UAT B7b). */
+        private final boolean held;
 
-        public VoucherView(UUID id, String code, long amount, State state, Instant issuedAt, Instant expiresAt, Instant usedAt, String sourceOrderCode, String usedOrderCode, String revokeReason) {
+        public VoucherView(UUID id, String code, long amount, State state, Instant issuedAt, Instant expiresAt, Instant usedAt, String sourceOrderCode, String usedOrderCode, String revokeReason, boolean held) {
             this.id = id;
             this.code = code;
             this.amount = amount;
@@ -127,6 +130,7 @@ public class VoucherService {
             this.sourceOrderCode = sourceOrderCode;
             this.usedOrderCode = usedOrderCode;
             this.revokeReason = revokeReason;
+            this.held = held;
         }
     }
 
@@ -146,8 +150,9 @@ public class VoucherService {
         private final String revokeReason;
         private final String customerName;
         private final String phoneLast4;
+        private final boolean held;
 
-        public StaffVoucherView(UUID id, String code, long amount, State state, Instant issuedAt, Instant expiresAt, Instant usedAt, String sourceOrderCode, String usedOrderCode, String revokeReason, String customerName, String phoneLast4) {
+        public StaffVoucherView(UUID id, String code, long amount, State state, Instant issuedAt, Instant expiresAt, Instant usedAt, String sourceOrderCode, String usedOrderCode, String revokeReason, String customerName, String phoneLast4, boolean held) {
             this.id = id;
             this.code = code;
             this.amount = amount;
@@ -160,6 +165,7 @@ public class VoucherService {
             this.revokeReason = revokeReason;
             this.customerName = customerName;
             this.phoneLast4 = phoneLast4;
+            this.held = held;
         }
     }
 
@@ -179,8 +185,10 @@ public class VoucherService {
         private final long expired;
         private final long voided;
         private final long discountVnd;
+        /** Mã đang giữ cho đơn chờ thanh toán; không tính vào {@code used} và {@code discountVnd} (UAT B7b). */
+        private final long held;
 
-        public Summary(long issued, long pending, long active, long used, long revoked, long expired, long voided, long discountVnd) {
+        public Summary(long issued, long pending, long active, long used, long revoked, long expired, long voided, long discountVnd, long held) {
             this.issued = issued;
             this.pending = pending;
             this.active = active;
@@ -189,6 +197,7 @@ public class VoucherService {
             this.expired = expired;
             this.voided = voided;
             this.discountVnd = discountVnd;
+            this.held = held;
         }
     }
 
@@ -550,7 +559,7 @@ public class VoucherService {
     @Transactional(readOnly = true)
     public List<VoucherView> mine(UUID customerId) {
         List<Voucher> list = vouchers.findByCustomerIdOrderByIssuedAtDesc(customerId);
-        Map<UUID, String> codes = orderCodes(list);
+        OrderRefs codes = orderCodes(list);
         Instant now = clock.instant();
         List<VoucherView> out = new ArrayList<>();
         for (Voucher v : list) {
@@ -585,7 +594,7 @@ public class VoucherService {
         }
         Page<Voucher> result = vouchers.search(status, state == State.ACTIVE, state == State.EXPIRED, now, q,
                 PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
-        final Map<UUID, String> codes = orderCodes(result.getContent());
+        final OrderRefs codes = orderCodes(result.getContent());
         // Khách của các mã trong trang (không trùng, giữ thứ tự)
         Set<UUID> customerIds = new LinkedHashSet<>();
         for (Voucher v : result.getContent()) {
@@ -606,7 +615,7 @@ public class VoucherService {
                 return new StaffVoucherView(b.getId(), b.getCode(), b.getAmount(), b.getState(), b.getIssuedAt(),
                         b.getExpiresAt(), b.getUsedAt(), b.getSourceOrderCode(), b.getUsedOrderCode(),
                         b.getRevokeReason(), u != null ? u.getFullName() : "Khách vãng lai",
-                        phone == null ? null : Phones.lastFour(phone));
+                        phone == null ? null : Phones.lastFour(phone), b.isHeld());
             }
         });
     }
@@ -616,18 +625,19 @@ public class VoucherService {
         String sql = "select count(*) filter (where activated_at is not null),\n"
                 + "       count(*) filter (where status = 'PENDING'),\n"
                 + "       count(*) filter (where status = 'ISSUED' and expires_at > now()),\n"
-                + "       count(*) filter (where status = 'USED'),\n"
+                + "       count(*) filter (where status = 'USED' and not " + HELD_SQL + "),\n"
                 + "       count(*) filter (where status = 'REVOKED' and activated_at is not null),\n"
                 + "       count(*) filter (where status = 'ISSUED' and expires_at <= now()),\n"
                 + "       count(*) filter (where status = 'REVOKED' and activated_at is null),\n"
                 + "       coalesce((select sum(o.discount_amount) from orders o join vouchers v on v.id = o.voucher_id\n"
-                + "                 where v.used_order_id = o.id), 0)\n"
+                + "                 where v.used_order_id = o.id and o.status <> 'HOLD'), 0),\n"
+                + "       count(*) filter (where status = 'USED' and " + HELD_SQL + ")\n"
                 + "from vouchers\n";
         return jdbc.queryForObject(sql, new RowMapper<Summary>() {
             @Override
             public Summary mapRow(ResultSet rs, int rowNum) throws SQLException {
                 return new Summary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5),
-                        rs.getLong(6), rs.getLong(7), rs.getLong(8));
+                        rs.getLong(6), rs.getLong(7), rs.getLong(8), rs.getLong(9));
             }
         });
     }
@@ -665,7 +675,10 @@ public class VoucherService {
 
     // ==================================================================================
 
-    private VoucherView view(Voucher v, Map<UUID, String> codes, Instant now) {
+    /** Mã USED mà đơn dùng mã còn chờ thanh toán (HOLD). */
+    private static final String HELD_SQL = "exists (select 1 from orders h where h.id = vouchers.used_order_id and h.status = 'HOLD')";
+
+    private VoucherView view(Voucher v, OrderRefs codes, Instant now) {
         State state;
         switch (v.getStatus()) {
             case PENDING:
@@ -684,10 +697,26 @@ public class VoucherService {
                 throw new IllegalStateException("Unexpected value: " + v.getStatus());
         }
         return new VoucherView(v.getId(), display(v.getCode()), v.getAmount(), state, v.getIssuedAt(), v.getExpiresAt(),
-                v.getUsedAt(), codes.get(v.getSourceOrderId()), codes.get(v.getUsedOrderId()), v.getRevokeReason());
+                v.getUsedAt(), codes.get(v.getSourceOrderId()), codes.get(v.getUsedOrderId()), v.getRevokeReason(),
+                state == State.USED && v.getUsedOrderId() != null && codes.held.contains(v.getUsedOrderId()));
     }
 
-    private Map<UUID, String> orderCodes(Collection<Voucher> list) {
+    /** Mã đơn theo id, và các đơn còn chờ thanh toán (HOLD) để biết mã đang được giữ (UAT B7b). */
+    private static final class OrderRefs {
+        private final Map<UUID, String> codes;
+        private final Set<UUID> held;
+
+        private OrderRefs(Map<UUID, String> codes, Set<UUID> held) {
+            this.codes = codes;
+            this.held = held;
+        }
+
+        String get(UUID orderId) {
+            return orderId == null ? null : codes.get(orderId);
+        }
+    }
+
+    private OrderRefs orderCodes(Collection<Voucher> list) {
         // Đơn sinh ra mã và đơn dùng mã (không trùng, giữ thứ tự)
         Set<UUID> ids = new LinkedHashSet<>();
         for (Voucher v : list) {
@@ -699,13 +728,15 @@ public class VoucherService {
             }
         }
         if (ids.isEmpty()) {
-            return Map.of();
+            return new OrderRefs(Map.of(), Set.of());
         }
         Map<UUID, String> codes = new HashMap<>();
+        Set<UUID> held = new HashSet<>();
         for (Order o : orders.findAllById(new ArrayList<>(ids))) {
             codes.put(o.getId(), o.getCode());
+            if (o.getStatus() == Order.Status.HOLD) held.add(o.getId());
         }
-        return codes;
+        return new OrderRefs(codes, held);
     }
 
     /** Mã đang được đơn {@code o} dùng: về lại ISSUED. */
