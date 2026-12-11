@@ -68,8 +68,11 @@ class RequestValidationTest {
                 "0901234567"))).isEmpty();
         assertThat(invalidFields(new KioskController.WalkInBody(Order.Service.WASH, UUID.randomUUID(), null, " ")))
                 .containsExactly("phone");
+        // UAT B8a: số nước ngoài gõ trên kiosk dài tới 17 ký tự (00 + 15 số), như bước giặt hộ (tối đa 20).
         assertThat(invalidFields(new KioskController.WalkInBody(Order.Service.WASH, null, null,
-                "1".repeat(17)))).containsExactly("phone");
+                "00" + "6".repeat(15)))).isEmpty();
+        assertThat(invalidFields(new KioskController.WalkInBody(Order.Service.WASH, null, null,
+                "1".repeat(21)))).containsExactly("phone");
         assertThat(invalidFields(new KioskController.WalkInBody(null, null, null, "0901234567")))
                 .containsExactly("service");
     }

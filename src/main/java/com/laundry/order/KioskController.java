@@ -66,7 +66,7 @@ public class KioskController {
         private final UUID washerId;
         private final UUID dryerId;
         @NotBlank(message = "Nhập số điện thoại để đặt máy")
-        @Size(max = 16)
+        @Size(max = 20) // như bước giặt hộ: số nước ngoài gõ 00 + tối đa 15 số trên bàn phím kiosk (UAT B8a)
         private final String phone;
 
         public WalkInBody(Order.Service service, UUID washerId, UUID dryerId, String phone) {
