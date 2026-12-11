@@ -104,16 +104,22 @@ public class PaymentGateways {
      * form có chữ ký sang SePay; không có chuỗi VietQR (kiosk hiện QR của link để khách mở bằng điện thoại).
      */
     public Created create(PaymentIntent.Gateway g, long code, long amount, String description, Instant expiresAt) {
+        return create(g, code, amount, description, expiresAt, null);
+    }
+
+    /** Như trên; {@code urls} là trang trả xong / huỷ riêng của phiếu (null = mặc định của cổng). */
+    public Created create(PaymentIntent.Gateway g, long code, long amount, String description, Instant expiresAt,
+                          PaymentRedirects.Urls urls) {
         if (simulated(g)) {
             String name = g.name().toLowerCase(Locale.ROOT);
             return new Created(g, "sim://" + name + "/" + code, "SIMULATED|" + code + "|" + amount, null);
         }
         if (g == PaymentIntent.Gateway.SEPAY) {
             // Link trang thanh toán công khai của SePay (mở được trên điện thoại); lỗi thì dùng trang nội bộ của backend.
-            String url = sepay.initCheckout(code, amount, description);
+            String url = sepay.initCheckout(code, amount, description, urls);
             return new Created(g, url != null ? url : sepay.checkoutLink(code), null, null);
         }
-        PayOsGateway.Link link = payos.create(code, amount, description, expiresAt);
+        PayOsGateway.Link link = payos.create(code, amount, description, expiresAt, urls);
         return new Created(g, link.getCheckoutUrl(), link.getQrCode(), link.getPaymentLinkId());
     }
 

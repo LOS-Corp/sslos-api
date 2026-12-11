@@ -323,6 +323,12 @@ public class KioskController {
         return OrderViews.IntentView.of(payments.switchGateway(intentId, body.getGateway()));
     }
 
+    @PostMapping("/payments/{intentId}/renew")
+    @Operation(summary = "Tạo lại link thanh toán cùng cổng sau khi khách bấm Huỷ trên trang SePay / payOS (UAT B8c)")
+    public OrderViews.IntentView renewPayment(@PathVariable UUID intentId) {
+        return OrderViews.IntentView.of(payments.renewLink(intentId));
+    }
+
     @PostMapping("/scan")
     @Operation(summary = "Quét QR đơn / biên nhận (hoặc mã đơn + 4 số cuối SĐT): check-in, thu phần còn lại, kích hoạt máy")
     public ScanView scan(@RequestBody ScanBody body) {

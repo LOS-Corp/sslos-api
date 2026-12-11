@@ -119,6 +119,14 @@ public class SePayGateway {
 
     /** Các trường của form thanh toán (đúng thứ tự tài liệu), kèm chữ ký. */
     public Map<String, String> checkoutForm(long code, long amount, String description) {
+        return checkoutForm(code, amount, description, null);
+    }
+
+    /** Như trên; {@code urls} khác null thì dùng trang trả xong / lỗi / huỷ riêng (phiếu kiosk, UAT B8c). */
+    public Map<String, String> checkoutForm(long code, long amount, String description, PaymentRedirects.Urls urls) {
+        String success = urls != null ? urls.getSuccess() : props.getSuccessUrl();
+        String error = urls != null ? urls.getError() : props.getErrorUrl();
+        String cancel = urls != null ? urls.getCancel() : props.getCancelUrl();
         Map<String, String> f = new LinkedHashMap<>();
         f.put("order_amount", Long.toString(amount));
         f.put("merchant", props.getMerchantId().trim());
@@ -126,9 +134,9 @@ public class SePayGateway {
         f.put("operation", "PURCHASE");
         f.put("order_description", description);
         f.put("order_invoice_number", invoice(code));
-        if (SePayProperties.notBlank(props.getSuccessUrl())) f.put("success_url", props.getSuccessUrl().trim());
-        if (SePayProperties.notBlank(props.getErrorUrl())) f.put("error_url", props.getErrorUrl().trim());
-        if (SePayProperties.notBlank(props.getCancelUrl())) f.put("cancel_url", props.getCancelUrl().trim());
+        if (SePayProperties.notBlank(success)) f.put("success_url", success.trim());
+        if (SePayProperties.notBlank(error)) f.put("error_url", error.trim());
+        if (SePayProperties.notBlank(cancel)) f.put("cancel_url", cancel.trim());
         f.put("signature", sign(f, props.getSecretKey().trim()));
         return f;
     }
@@ -160,9 +168,13 @@ public class SePayGateway {
      * không cần backend có địa chỉ công khai. Lỗi / SePay không chuyển tiếp: null (dùng trang nội bộ thay thế).
      */
     public String initCheckout(long code, long amount, String description) {
+        return initCheckout(code, amount, description, null);
+    }
+
+    public String initCheckout(long code, long amount, String description, PaymentRedirects.Urls urls) {
         if (!props.configured()) return null;
         StringBuilder body = new StringBuilder();
-        Map<String, String> form = checkoutForm(code, amount, description);
+        Map<String, String> form = checkoutForm(code, amount, description, urls);
         for (Map.Entry<String, String> field : form.entrySet()) {
             if (!body.isEmpty()) body.append('&');
             String encodedName = URLEncoder.encode(field.getKey(), StandardCharsets.UTF_8);

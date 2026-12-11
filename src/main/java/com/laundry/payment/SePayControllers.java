@@ -45,6 +45,7 @@ public final class SePayControllers {
         private final PaymentIntentRepository intents;
         private final OrderRepository orders;
         private final SePayGateway sepay;
+        private final PaymentRedirects redirects;
         private final SePayProperties props;
         private final JdbcTemplate jdbc;
         private final ObjectMapper mapper;
@@ -73,7 +74,8 @@ public final class SePayControllers {
             if (order.isPresent() && order.get().getCode() != null) {
                 orderCode = order.get().getCode();
             }
-            Map<String, String> form = sepay.checkoutForm(code, intent.getGatewayAmount(), "Thanh toan don " + orderCode);
+            Map<String, String> form = sepay.checkoutForm(code, intent.getGatewayAmount(), "Thanh toan don " + orderCode,
+                    redirects.forIntent(intent));
             StringBuilder inputs = new StringBuilder();
             for (Map.Entry<String, String> field : form.entrySet()) {
                 inputs.append("<input type=\"hidden\" name=\"").append(HtmlUtils.htmlEscape(field.getKey()))

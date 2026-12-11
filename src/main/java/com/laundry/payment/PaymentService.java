@@ -48,6 +48,7 @@ public class PaymentService {
     private final OrderRepository orders;
     private final WalletService wallets;
     private final PaymentGateways gateways;
+    private final PaymentRedirects redirects;
     private final ApplicationEventPublisher events;
     private final JdbcTemplate jdbc;
     private final Clock clock;
@@ -112,7 +113,8 @@ public class PaymentService {
         }
         Long code = jdbc.queryForObject("select nextval('payos_order_code_seq')", Long.class);
         intent.setPayosOrderCode(code);
-        PaymentGateways.Created link = gateways.create(code, intent.getGatewayAmount(), "SSLOS " + order.getCode(), expiresAt);
+        PaymentGateways.Created link = gateways.create(gateways.active(), code, intent.getGatewayAmount(), "SSLOS " + order.getCode(), expiresAt,
+                redirects.forIntent(intent));
         intent.setGateway(link.getGateway());
         intent.setCheckoutUrl(link.getCheckoutUrl());
         intent.setQrCode(link.getQrCode());
@@ -186,6 +188,21 @@ public class PaymentService {
      */
     @Transactional
     public PaymentIntent switchGateway(UUID intentId, PaymentIntent.Gateway gateway) {
+        return relink(intentId, gateway, false, "Khách đổi cổng thanh toán");
+    }
+
+    /**
+     * Khách bấm Huỷ trên trang SePay / payOS rồi chọn "Thanh toán lại" ở kiosk (UAT B8c): link cũ ở cổng đã bị huỷ nên tạo
+     * link mới cùng cổng, cùng số tiền và hạn; link cũ bị huỷ ở cổng.
+     */
+    @Transactional
+    public PaymentIntent renewLink(UUID intentId) {
+        Optional<PaymentIntent> found = intents.findById(intentId);
+        if (!found.isPresent()) throw BusinessException.notFound("phiếu thu");
+        return relink(intentId, found.get().getGateway(), true, "Khách thanh toán lại sau khi huỷ trên cổng");
+    }
+
+    private PaymentIntent relink(UUID intentId, PaymentIntent.Gateway gateway, boolean force, final String reason) {
         if (gateway == null || !gateways.available().contains(gateway)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Cổng thanh toán này chưa được bật");
         }
@@ -197,7 +214,7 @@ public class PaymentService {
         if (i.getStatus() != PaymentIntent.Status.PENDING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Phiếu thanh toán không còn chờ trả");
         }
-        if (i.getGatewayAmount() == 0 || gateway == i.getGateway()) return i;
+        if (i.getGatewayAmount() == 0 || (!force && gateway == i.getGateway())) return i;
         if (!clock.instant().isBefore(i.getExpiresAt())) throw new BusinessException(ErrorCode.PAYMENT_EXPIRED);
         final PaymentIntent.Gateway oldGateway = i.getGateway();
         final Long oldCode = i.getPayosOrderCode();
@@ -207,7 +224,8 @@ public class PaymentService {
             orderCode = order.get().getCode();
         }
         Long code = jdbc.queryForObject("select nextval('payos_order_code_seq')", Long.class);
-        PaymentGateways.Created link = gateways.create(gateway, code, i.getGatewayAmount(), "SSLOS " + orderCode, i.getExpiresAt());
+        PaymentGateways.Created link = gateways.create(gateway, code, i.getGatewayAmount(), "SSLOS " + orderCode, i.getExpiresAt(),
+                redirects.forIntent(i));
         i.setPayosOrderCode(code);
         i.setGateway(link.getGateway());
         i.setCheckoutUrl(link.getCheckoutUrl());
@@ -216,7 +234,7 @@ public class PaymentService {
         AfterCommit.run(new Runnable() {
             @Override
             public void run() {
-                gateways.cancel(oldGateway, oldCode, "Khách đổi cổng thanh toán");
+                gateways.cancel(oldGateway, oldCode, reason);
             }
         });
         return i;

@@ -77,18 +77,25 @@ public class PayOsGateway {
 
     /** Tạo link thanh toán có số tiền cố định và hạn {@code expiresAt}. */
     public Link create(long orderCode, long amount, String description, Instant expiresAt) {
+        return create(orderCode, amount, description, expiresAt, null);
+    }
+
+    /** Như trên; {@code urls} khác null thì dùng trang trả xong / huỷ riêng (phiếu kiosk, UAT B8c). */
+    public Link create(long orderCode, long amount, String description, Instant expiresAt, PaymentRedirects.Urls urls) {
+        String returnUrl = urls != null ? urls.getSuccess() : props.getReturnUrl();
+        String cancelUrl = urls != null ? urls.getCancel() : props.getCancelUrl();
         if (simulated()) {
             return new Link("sim://payos/" + orderCode, "SIMULATED|" + orderCode + "|" + amount, "sim-" + orderCode);
         }
         String desc = description.length() > 25 ? description.substring(0, 25) : description;
-        String data = "amount=" + amount + "&cancelUrl=" + props.getCancelUrl() + "&description=" + desc
-                + "&orderCode=" + orderCode + "&returnUrl=" + props.getReturnUrl();
+        String data = "amount=" + amount + "&cancelUrl=" + cancelUrl + "&description=" + desc
+                + "&orderCode=" + orderCode + "&returnUrl=" + returnUrl;
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("orderCode", orderCode);
         body.put("amount", amount);
         body.put("description", desc);
-        body.put("cancelUrl", props.getCancelUrl());
-        body.put("returnUrl", props.getReturnUrl());
+        body.put("cancelUrl", cancelUrl);
+        body.put("returnUrl", returnUrl);
         body.put("expiredAt", expiresAt.getEpochSecond());
         body.put("signature", Tokens.hmacSha256Hex(props.getChecksumKey(), data));
         try {
