@@ -46,6 +46,9 @@ public class AuthService {
 
     @Value("${app.jwt.refresh-expiration-seconds}")
     private long refreshSeconds;
+    /** Khoảng chờ tối thiểu giữa hai email đặt lại mật khẩu của cùng một tài khoản (UAT B10b). */
+    static final long RESET_RESEND_SECONDS = 60;
+
     @Value("${app.auth.reset-token-expiration-seconds}")
     private long resetSeconds;
     @Value("${app.auth.reset-url}")
@@ -165,6 +168,13 @@ public class AuthService {
             return;
         }
         Instant now = clock.instant();
+        // UAT B10b: mỗi tài khoản chỉ nhận một email đặt lại mật khẩu mỗi 60 giây (tải lại trang hay đổi email không lách
+        // được). Vẫn trả lời như mọi lần để không lộ email nào có tồn tại; liên kết đã gửi trước đó vẫn dùng được.
+        Optional<PasswordResetToken> latest = resetTokens.findFirstByUserIdOrderByExpiresAtDesc(user.getId());
+        if (latest.isPresent() && latest.get().getExpiresAt().minusSeconds(resetSeconds)
+                .isAfter(now.minusSeconds(RESET_RESEND_SECONDS))) {
+            return;
+        }
         resetTokens.invalidateAll(user.getId(), now);
         String raw = Tokens.random(32);
         PasswordResetToken t = new PasswordResetToken();
