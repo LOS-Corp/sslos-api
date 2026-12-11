@@ -15,6 +15,9 @@ public interface PasswordResetTokenRepository extends JpaRepository<PasswordRese
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<PasswordResetToken> findByTokenHash(String tokenHash);
 
+    /** Đọc không khoá: chỉ để kiểm tra liên kết khi mở trang (giao dịch chỉ đọc, UAT B10c). */
+    Optional<PasswordResetToken> readByTokenHash(String tokenHash);
+
     /** Liên kết được cấp gần nhất (expiresAt = lúc cấp + thời hạn cố định), kể cả đã bị huỷ. */
     Optional<PasswordResetToken> findFirstByUserIdOrderByExpiresAtDesc(UUID userId);
 

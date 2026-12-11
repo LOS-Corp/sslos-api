@@ -39,6 +39,7 @@ class ResetLinkCheckTest {
 
     ResetLinkCheckTest() {
         when(resetTokens.findByTokenHash(anyString())).thenReturn(Optional.empty());
+        when(resetTokens.readByTokenHash(anyString())).thenReturn(Optional.empty());
     }
 
     private void token(String raw, Instant expiresAt, Instant usedAt) {
@@ -48,6 +49,7 @@ class ResetLinkCheckTest {
         t.setExpiresAt(expiresAt);
         t.setUsedAt(usedAt);
         when(resetTokens.findByTokenHash(Tokens.sha256Hex(raw))).thenReturn(Optional.of(t));
+        when(resetTokens.readByTokenHash(Tokens.sha256Hex(raw))).thenReturn(Optional.of(t));
     }
 
     private void assertRefused(String raw) {

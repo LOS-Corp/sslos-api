@@ -192,11 +192,14 @@ public class AuthService {
     /** UAT B10c: kiểm tra liên kết khi mở trang, trước khi người dùng nhập mật khẩu mới. Không đổi gì. */
     @Transactional(readOnly = true)
     public void checkResetToken(String rawToken) {
-        usableResetToken(rawToken, clock.instant());
+        usable(resetTokens.readByTokenHash(Tokens.sha256Hex(rawToken)), clock.instant());
     }
 
     private PasswordResetToken usableResetToken(String rawToken, Instant now) {
-        Optional<PasswordResetToken> foundToken = resetTokens.findByTokenHash(Tokens.sha256Hex(rawToken));
+        return usable(resetTokens.findByTokenHash(Tokens.sha256Hex(rawToken)), now);
+    }
+
+    private PasswordResetToken usable(Optional<PasswordResetToken> foundToken, Instant now) {
         if (!foundToken.isPresent()) {
             throw new BusinessException(ErrorCode.INVALID_TOKEN, RESET_LINK_INVALID);
         }
