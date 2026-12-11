@@ -497,6 +497,7 @@ public class FoundItemService {
     @Transactional
     public StaffView giveBack(UUID id, String rawNote) {
         FoundItem f = stored(id);
+        requireReceiver(f, rawNote);
         Instant now = clock.instant();
         f.setStatus(FoundItem.Status.RETURNED);
         f.setReturnedAt(now);
@@ -517,6 +518,18 @@ public class FoundItemService {
                 Map.of("status", "RETURNED"));
         return staffViews(List.of(f)).get(0);
     }
+
+    /**
+     * UAT ST1-11: đồ chưa rõ chủ không có đơn để đối chiếu, nên phải ghi người nhận (tên, số điện thoại) vào ghi chú nội bộ để
+     * truy lại khi trả nhầm / bị nhận vơ.
+     */
+    static void requireReceiver(FoundItem f, String rawNote) {
+        if (f.getOrderId() == null && (rawNote == null || rawNote.isBlank())) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, RECEIVER_REQUIRED);
+        }
+    }
+
+    static final String RECEIVER_REQUIRED = "Đồ chưa rõ chủ: ghi tên và số điện thoại người nhận.";
 
     /** Quá hạn giữ mà không ai nhận: nhân viên thanh lý. */
     @Transactional

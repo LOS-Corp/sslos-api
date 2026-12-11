@@ -77,4 +77,18 @@ class FoundItemRulesTest {
         assertThat(FoundItemService.appendNote("giữ nguyên", "  ")).isEqualTo("giữ nguyên");
         assertThat(FoundItemService.appendNote("x".repeat(400), "y".repeat(200))).hasSize(500).endsWith("y".repeat(200));
     }
+
+    @Test
+    void anUnownedItemNeedsTheReceiverBeforeItIsHandedOver() {
+        // UAT ST1-11: đồ chưa rõ chủ không có đơn để đối chiếu, phải ghi người nhận.
+        FoundItem unowned = item(5, 0);
+        assertThatThrownBy(() -> FoundItemService.requireReceiver(unowned, "  "))
+                .hasMessage(FoundItemService.RECEIVER_REQUIRED);
+        assertThatThrownBy(() -> FoundItemService.requireReceiver(unowned, null))
+                .hasMessage(FoundItemService.RECEIVER_REQUIRED);
+        FoundItemService.requireReceiver(unowned, "Chị Lan 0901234567");
+        FoundItem owned = item(5, 0);
+        owned.setOrderId(java.util.UUID.randomUUID());
+        FoundItemService.requireReceiver(owned, null);
+    }
 }
