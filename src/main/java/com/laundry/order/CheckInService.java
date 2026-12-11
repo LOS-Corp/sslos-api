@@ -210,7 +210,7 @@ public class CheckInService {
             case CANCELLED:
             case NO_SHOW:
             case EXPIRED:
-                throw new BusinessException(ErrorCode.ORDER_STATE, "Mã QR đã hết hiệu lực");
+                throw new BusinessException(ErrorCode.ORDER_STATE, closedMessage(o));
             default:
                 break;
         }
@@ -380,6 +380,33 @@ public class CheckInService {
             return "?";
         }
         return machineCode;
+    }
+
+    /**
+     * Đơn đã kết thúc: nói rõ trạng thái và giờ (UAT B8e). Khách có thể gõ mã đơn chứ không quét QR, nên không nhắc tới QR.
+     */
+    static String closedMessage(Order o) {
+        String code = o.getCode() == null ? "" : " " + o.getCode();
+        Instant cancelled = o.getCancelledAt();
+        switch (o.getStatus()) {
+            case COMPLETED:
+                return "Đơn" + code + " đã hoàn tất" + at(o.getCompletedAt())
+                        + ". Nếu còn quên đồ, vui lòng gặp nhân viên hoặc chọn Gặp sự cố.";
+            case CANCELLED:
+                return "Đơn" + code + " đã bị huỷ" + at(cancelled) + ".";
+            case NO_SHOW:
+                return "Đơn" + code + " đã kết thúc" + at(cancelled) + " vì quá giờ check-in.";
+            case EXPIRED:
+                return "Đơn" + code + " đã hết hạn thanh toán" + at(cancelled) + ".";
+            default:
+                return "Đơn" + code + " đã kết thúc.";
+        }
+    }
+
+    private static String at(Instant t) {
+        // Kèm ngày: khách có thể quay lại hôm sau.
+        return t == null ? "" : " lúc " + java.time.format.DateTimeFormatter.ofPattern("HH:mm 'ngày' dd/MM")
+                .withZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).format(t);
     }
 
     private static String hhmm(Instant t) {
