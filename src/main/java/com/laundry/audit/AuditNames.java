@@ -27,17 +27,31 @@ class AuditNames {
 
     private final NamedParameterJdbcTemplate jdbc;
 
-    /** entity_type → câu tra tên theo danh sách id (:ids, uuid). */
-    private static final Map<String, String> ENTITY_SQL = Map.of(
-            "machine", "select id::text as id, code as label from machines where id in (:ids)",
-            "price_profile", "select id::text as id, name as label from price_profiles where id in (:ids)",
-            "locker", "select id::text as id, coalesce(name, code) as label from lockers where id in (:ids)",
-            "kiosk", "select id::text as id, coalesce(name, code) as label from kiosks where id in (:ids)",
-            "user", "select id::text as id, full_name as label from users where id in (:ids)",
-            "order", "select id::text as id, code as label from orders where id in (:ids)",
-            "payment", "select p.id::text as id, 'Đơn ' || o.code as label from payment_intents p join orders o on o.id = p.order_id where p.id in (:ids)",
-            "machine_brand", "select id::text as id, name as label from machine_brands where id in (:ids)",
-            "machine_model", "select id::text as id, name as label from machine_models where id in (:ids)");
+    /**
+     * entity_type → câu tra tên theo danh sách id (:ids, uuid). UAT B4: thêm sự cố, mã khuyến mãi, yêu cầu của khách
+     * (mã 6 ký tự như IssueControllers.reference), đồ bỏ quên, bo thiết bị và ngày nghỉ để nhật ký không hiện UUID.
+     */
+    static final Map<String, String> ENTITY_SQL = Map.ofEntries(
+            Map.entry("machine", "select id::text as id, code as label from machines where id in (:ids)"),
+            Map.entry("price_profile", "select id::text as id, name as label from price_profiles where id in (:ids)"),
+            Map.entry("locker", "select id::text as id, coalesce(name, code) as label from lockers where id in (:ids)"),
+            Map.entry("kiosk", "select id::text as id, coalesce(name, code) as label from kiosks where id in (:ids)"),
+            Map.entry("user", "select id::text as id, full_name as label from users where id in (:ids)"),
+            Map.entry("order", "select id::text as id, code as label from orders where id in (:ids)"),
+            Map.entry("payment", "select p.id::text as id, 'Đơn ' || o.code as label from payment_intents p join orders o on o.id = p.order_id where p.id in (:ids)"),
+            Map.entry("machine_brand", "select id::text as id, name as label from machine_brands where id in (:ids)"),
+            Map.entry("machine_model", "select id::text as id, name as label from machine_models where id in (:ids)"),
+            Map.entry("incident", "select id::text as id, code as label from incidents where id in (:ids)"),
+            Map.entry("promotion", "select id::text as id, 'Mã khuyến mãi ' || code as label from promotions where id in (:ids)"),
+            Map.entry("issue_report", "select id::text as id, 'Yêu cầu ' || upper(left(id::text, 6)) as label from issue_reports where id in (:ids)"),
+            Map.entry("found_item", "select id::text as id, 'Đồ bỏ quên: ' || left(description, 40) as label from found_items where id in (:ids)"),
+            Map.entry("device", "select d.id::text as id, 'Bo ' || d.id || coalesce(' · máy ' || m.code, ' · tủ ' || coalesce(l.name, l.code), '') as label"
+                    + " from devices d left join machines m on m.id = d.machine_id left join lockers l on l.id = d.locker_id where d.id in (:ids)"),
+            Map.entry("store_closure", "select id::text as id, 'Ngày nghỉ ' || to_char(starts_at at time zone 'Asia/Ho_Chi_Minh', 'DD/MM/YYYY') as label"
+                    + " from store_closures where id in (:ids)"));
+
+    /** Loại có id dạng chữ (bo thiết bị: ESP-…), không phải uuid. */
+    static final Set<String> TEXT_ID_TYPES = Set.of("device");
 
     @Getter
     @EqualsAndHashCode
@@ -70,7 +84,7 @@ class AuditNames {
     Names of(Collection<AuditLog> logs) {
         Set<UUID> userIds = new HashSet<>();
         Set<UUID> kioskIds = new HashSet<>();
-        Map<String, Set<UUID>> byType = new HashMap<>();
+        Map<String, Set<Object>> byType = new HashMap<>();
         for (AuditLog l : logs) {
             if (l.getActorUserId() != null) userIds.add(l.getActorUserId());
             if ("KIOSK".equals(l.getActorType())) {
@@ -80,9 +94,9 @@ class AuditNames {
                 }
             }
             if (l.getEntityType() != null && ENTITY_SQL.containsKey(l.getEntityType())) {
-                UUID entityId = uuid(l.getEntityId());
+                Object entityId = TEXT_ID_TYPES.contains(l.getEntityType()) ? l.getEntityId() : uuid(l.getEntityId());
                 if (entityId != null) {
-                    Set<UUID> ids = byType.get(l.getEntityType());
+                    Set<Object> ids = byType.get(l.getEntityType());
                     if (ids == null) {
                         ids = new HashSet<>();
                         byType.put(l.getEntityType(), ids);
@@ -97,14 +111,14 @@ class AuditNames {
             users.put(UUID.fromString(e.getKey()), e.getValue());
         }
         Map<String, Map<String, String>> entities = new HashMap<>();
-        for (Map.Entry<String, Set<UUID>> e : byType.entrySet()) {
+        for (Map.Entry<String, Set<Object>> e : byType.entrySet()) {
             String type = e.getKey();
             entities.put(type, lookup(ENTITY_SQL.get(type), e.getValue()));
         }
         return new Names(users, lookup(ENTITY_SQL.get("kiosk"), kioskIds), entities);
     }
 
-    private Map<String, String> lookup(String sql, Set<UUID> ids) {
+    private Map<String, String> lookup(String sql, Set<?> ids) {
         Map<String, String> out = new HashMap<>();
         if (ids.isEmpty()) return out;
         List<Map<String, Object>> rows = jdbc.queryForList(sql, new MapSqlParameterSource("ids", ids));
