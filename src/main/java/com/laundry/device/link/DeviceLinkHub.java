@@ -284,6 +284,14 @@ public class DeviceLinkHub {
         if (session == null || session.deviceId == null) return;
         try {
             LinkState link = registry.getObject().linkState(session.deviceId);
+            if (link.getState() == LinkState.State.HELLO_REQUIRED) {
+                // Bo vừa bị xóa khỏi hệ thống: quên phiên cũ để lời chào kế tiếp được bắt tay lại như bo mới.
+                byDevice.remove(session.deviceId, connection);
+                session.deviceId = null;
+                session.link = null;
+                write(connection, link);
+                return;
+            }
             session.link = link;
             write(connection, link);
             if (link.getState() == LinkState.State.REVOKED) accounts.getObject().disable(session.deviceId);
