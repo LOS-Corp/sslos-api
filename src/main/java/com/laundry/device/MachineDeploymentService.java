@@ -333,14 +333,28 @@ public class MachineDeploymentService {
 
     // ---- Nội bộ ----
 
-    /** Gửi SELF_TEST rồi chuyển máy sang TESTING; bo offline thì ném lỗi và máy giữ nguyên bước. */
+    /**
+     * Gửi SELF_TEST rồi chuyển máy sang TESTING; bo offline thì ném lỗi và máy giữ nguyên bước. Bo còn giữ lỗi cũ thì từ
+     * chối self-test, nên khởi động lại bo trước (bo đang chạy tự từ chối lệnh này).
+     */
     private DeviceCommand sendSelfTest(Machine m, DeviceCommand.Source source, String reason) {
-        DeviceCommand c = commands.send(commands.machineTarget(m.getId()), new DeviceCommandService.Spec(SELF_TEST,
+        DeviceCommandService.Target target = commands.machineTarget(m.getId());
+        if (boardInError(m.getId())) {
+            commands.trySend(target, new DeviceCommandService.Spec("RESET", Map.of(), source,
+                    "Xóa lỗi cũ trước khi self-test", null, null, null));
+        }
+        DeviceCommand c = commands.send(target, new DeviceCommandService.Spec(SELF_TEST,
                 Map.of("buttonTimeoutSeconds", buttonSeconds), source, reason, null, null, null));
         m.setDeploymentStatus(DeploymentStatus.TESTING);
         m.setSelfTestCommandId(c.getId());
         m.setSelfTestRequestedAt(clock.instant());
         return c;
+    }
+
+    private boolean boardInError(UUID machineId) {
+        Device d = boundDevice(machineId);
+        if (d == null || d.getLastStatus() == null) return false;
+        return "ERROR".equalsIgnoreCase(mapper.readTree(d.getLastStatus()).path("status").asString(""));
     }
 
     private void record(Machine m, boolean passed, String detail) {
