@@ -27,6 +27,9 @@ public enum ErrorCode {
     SAME_PASSWORD(HttpStatus.BAD_REQUEST, "Mật khẩu mới phải khác mật khẩu hiện tại."),
     BOOKING_BANNED(HttpStatus.FORBIDDEN, "Tài khoản đang bị tạm khóa quyền đặt lịch do vi phạm"),
 
+    // Kiosk
+    KIOSK_DISABLED(HttpStatus.FORBIDDEN, "Kiosk này đang tạm ngừng, vui lòng liên hệ nhân viên"),
+
     // Cửa hàng / máy
     STORE_NOT_READY(HttpStatus.CONFLICT, "Cửa hàng chưa sẵn sàng nhận đặt"),
     STORE_CLOSED(HttpStatus.CONFLICT, "Ngoài giờ mở cửa"),

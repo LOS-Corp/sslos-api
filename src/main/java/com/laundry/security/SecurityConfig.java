@@ -200,7 +200,7 @@ public class SecurityConfig {
         return source;
     }
 
-    private static void write(ObjectMapper mapper, HttpServletRequest req, HttpServletResponse res, ErrorCode code)
+    static void write(ObjectMapper mapper, HttpServletRequest req, HttpServletResponse res, ErrorCode code)
             throws IOException {
         res.setStatus(code.status().value());
         res.setContentType(MediaType.APPLICATION_JSON_VALUE);

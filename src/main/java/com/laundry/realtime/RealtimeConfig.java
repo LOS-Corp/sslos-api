@@ -153,7 +153,7 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
     Principal authenticate(String header, String kioskKey) {
         if (kioskKey != null && !kioskKey.isBlank()) {
             Actor.Kiosk kiosk = kioskAuth.authenticate(kioskKey.trim());
-            if (kiosk == null) {
+            if (kiosk == null && !kioskAuth.disabled(kioskKey)) {
                 kiosk = kioskAuth.openKiosk();
             }
             if (kiosk == null) {

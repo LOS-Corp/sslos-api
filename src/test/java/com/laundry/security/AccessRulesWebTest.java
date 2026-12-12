@@ -128,6 +128,17 @@ class AccessRulesWebTest {
         expect(get("/api/kiosk/probe").header(AuthFilter.KIOSK_HEADER, "good-key"), 200);
     }
 
+    /** G45: kiosk bị tắt phải phân biệt được với khóa sai, kẻo kiosk xóa khóa và kẹt ở màn ghép. */
+    @Test
+    void aDisabledKioskGetsItsOwnCodeAndDoesNotFallBackToTheSharedKiosk() throws Exception {
+        when(kioskAuth.openKiosk()).thenReturn(new Actor.Kiosk(UUID.randomUUID(), "KIOSK"));
+        when(kioskAuth.disabled("off-key")).thenReturn(true);
+        String body = mvc.perform(get("/api/kiosk/probe").header(AuthFilter.KIOSK_HEADER, "off-key"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isForbidden())
+                .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        org.assertj.core.api.Assertions.assertThat(body).contains("\"code\":\"KIOSK_DISABLED\"");
+    }
+
     @Test
     void validBearerTokenAuthenticatesButRevokedTokenIsTreatedAsAnonymous() throws Exception {
         Actor.User owner = new Actor.User(UUID.randomUUID(), "owner@sslos.test", Set.of(Role.OWNER), 1);

@@ -79,7 +79,7 @@ public class KioskPairingController {
     }
 
     @PostMapping("/api/public/kiosk-pairings/{id}/status")
-    @Operation(summary = "Kiosk hỏi trạng thái mã ghép; khi đã duyệt thì trả khóa kiosk đúng một lần")
+    @Operation(summary = "Kiosk hỏi trạng thái mã ghép; khi đã duyệt thì trả khóa kiosk, hỏi lại vẫn có cho tới khi mã hết hạn")
     public KioskPairingService.Status status(@PathVariable UUID id, @Valid @RequestBody PollBody body) {
         return service.poll(id, body.getPollToken());
     }

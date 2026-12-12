@@ -89,6 +89,21 @@ public class KioskAuthService {
         return new Actor.Kiosk(kiosk.getId(), kiosk.getCode());
     }
 
+    /**
+     * Kiosk mà khóa này thuộc về (hoặc kiosk dùng chung ở chế độ không khóa) đang bị Quản trị viên tắt. Khác với khóa sai:
+     * khóa vẫn còn hiệu lực, bật lại là kiosk dùng tiếp nên kiosk không được xóa khóa.
+     */
+    @Transactional(readOnly = true)
+    public boolean disabled(String apiKey) {
+        if (apiKey != null && !apiKey.isBlank()) {
+            Optional<Kiosk> owner = kiosks.findByApiKeyHash(Tokens.sha256Hex(apiKey.trim()));
+            if (owner.isPresent()) return !owner.get().isActive();
+        }
+        if (requireKey) return false;
+        Optional<Kiosk> shared = kiosks.findByCode(OPEN_KIOSK_CODE);
+        return shared.isPresent() && !shared.get().isActive();
+    }
+
     private void touch(Kiosk k) {
         long now = clock.millis();
         Long last = lastTouch.get(k.getId());

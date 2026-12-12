@@ -31,7 +31,8 @@ import java.util.UUID;
  * <ol>
  *   <li>Kiosk chưa cài gọi {@link #start()}: nhận mã 6 số (hiện to trên màn hình) và poll token (giữ trong máy).</li>
  *   <li>Quản trị viên nhập mã trên trang quản lý, chọn kiosk: {@link #approve} cấp khóa mới cho kiosk đó.</li>
- *   <li>Kiosk hỏi {@link #poll} bằng poll token: nhận khóa đúng một lần rồi lưu như trước.</li>
+ *   <li>Kiosk hỏi {@link #poll} bằng poll token: nhận khóa rồi lưu như trước. Mạng rớt đúng lúc nhận thì hỏi lại vẫn có khóa, tới
+ *       khi mã hết hạn.</li>
  * </ol>
  * Mã chỉ để Quản trị viên chỉ ra "màn hình kiosk này"; không ai lấy được khóa nếu không giữ poll token, và mã không
  * tự cấp quyền gì khi chưa có người duyệt. Mã hết hạn sau {@link #TTL}.
@@ -67,7 +68,7 @@ public class KioskPairingService {
         }
     }
 
-    /** Trạng thái cho kiosk: PENDING / EXPIRED / APPROVED (kèm khóa, chỉ lần đầu) / CLAIMED. */
+    /** Trạng thái cho kiosk: PENDING / EXPIRED / APPROVED (kèm khóa, tới khi mã hết hạn) / CLAIMED (khóa đã bị thu hồi). */
     @Getter
     @EqualsAndHashCode
     @ToString
@@ -123,10 +124,10 @@ public class KioskPairingService {
         throw new BusinessException(ErrorCode.CONFLICT, "Chưa tạo được mã ghép, vui lòng thử lại");
     }
 
-    /** Kiosk hỏi trạng thái; khóa trả đúng một lần (lần sau là CLAIMED, không kèm khóa). */
+    /** Kiosk hỏi trạng thái; đã duyệt thì lần nào hỏi cũng kèm khóa cho tới khi mã hết hạn hoặc khóa bị thu hồi. */
     @Transactional
     public Status poll(UUID pairingId, String pollToken) {
-        List<Map<String, Object>> rows = jdbc.queryForList("select p.poll_token_hash, p.status, p.expires_at, p.issued_key, k.code as kiosk_code, k.name as kiosk_name\n"
+        List<Map<String, Object>> rows = jdbc.queryForList("select p.poll_token_hash, p.status, p.expires_at, p.issued_key, k.api_key_hash, k.code as kiosk_code, k.name as kiosk_name\n"
                 + "from kiosk_pairings p left join kiosks k on k.id = p.kiosk_id\n"
                 + "where p.id = :id for update of p\n", Map.of("id", pairingId));
         if (rows.isEmpty() || pollToken == null || !sameHash((String) rows.get(0).get("poll_token_hash"), Tokens.sha256Hex(pollToken))) {
@@ -139,9 +140,16 @@ public class KioskPairingService {
         String kioskCode = (String) row.get("kiosk_code");
         String kioskName = (String) row.get("kiosk_name");
         if ("APPROVED".equals(status) && row.get("issued_key") != null && !expired) {
-            jdbc.update("update kiosk_pairings set status = 'CLAIMED', issued_key = null, claimed_at = :now where id = :id",
+            String key = (String) row.get("issued_key");
+            if (!Tokens.sha256Hex(key).equals(row.get("api_key_hash"))) {
+                // Khóa đã bị thu hồi trước khi mã hết hạn: không đưa lại khóa cũ.
+                jdbc.update("update kiosk_pairings set status = 'CLAIMED', issued_key = null where id = :id",
+                        Map.of("id", pairingId));
+                return new Status("CLAIMED", expiresAt, null, kioskCode, kioskName);
+            }
+            jdbc.update("update kiosk_pairings set claimed_at = coalesce(claimed_at, :now) where id = :id",
                     Map.of("id", pairingId, "now", Timestamp.from(clock.instant())));
-            return new Status("APPROVED", expiresAt, (String) row.get("issued_key"), kioskCode, kioskName);
+            return new Status("APPROVED", expiresAt, key, kioskCode, kioskName);
         }
         if ("CLAIMED".equals(status)) {
             return new Status("CLAIMED", expiresAt, null, kioskCode, kioskName);

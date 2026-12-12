@@ -1,5 +1,6 @@
 package com.laundry.security;
 
+import com.laundry.common.error.ErrorCode;
 import com.laundry.kiosk.KioskAuthService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -11,6 +12,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -22,6 +24,7 @@ import java.util.List;
  *   <li>{@code Authorization: Bearer <JWT>}: người dùng (khách, nhân viên, chủ cửa hàng, quản trị);</li>
  *   <li>{@code X-Kiosk-Key: <khóa>}: kiosk tại cửa hàng (ROLE_KIOSK).</li>
  * </ul>
+ * Kiosk đang bị tắt thì mọi request /api/kiosk/** trả KIOSK_DISABLED.
  * Token sai thì bỏ qua (request thành ẩn danh); quyền do SecurityConfig quyết định.
  */
 @Component
@@ -33,6 +36,7 @@ public class AuthFilter extends OncePerRequestFilter {
     private final JwtService jwtService;
     private final KioskAuthService kioskAuth;
     private final TokenGate tokenGate;
+    private final ObjectMapper mapper;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -57,6 +61,10 @@ public class AuthFilter extends OncePerRequestFilter {
                 kiosk = kioskAuth.authenticate(kioskKey.trim());
             }
             if (kiosk == null && request.getRequestURI().startsWith("/api/kiosk/")) {
+                if (kioskAuth.disabled(kioskKey)) {
+                    SecurityConfig.write(mapper, request, response, ErrorCode.KIOSK_DISABLED);
+                    return;
+                }
                 kiosk = kioskAuth.openKiosk();
             }
             if (kiosk != null) {
