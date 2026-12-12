@@ -2,6 +2,7 @@ package com.laundry.notification;
 
 import com.laundry.common.PageResponse;
 import com.laundry.security.Actor;
+import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -72,6 +73,13 @@ public class NotificationController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void read(@PathVariable UUID id) {
         service.markRead(id, Actor.userId());
+    }
+
+    @PostMapping("/api/notifications/read-all")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Khách mở hộp thông báo: mọi tin tới lúc upTo (giờ của tin mới nhất đang hiện) là đã đọc")
+    public void readAll(@RequestParam Instant upTo) {
+        service.markAllRead(Actor.userId(), upTo);
     }
 
     @Component

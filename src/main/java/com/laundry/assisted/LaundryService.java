@@ -320,16 +320,18 @@ public class LaundryService {
                 }
                 notifications.order(o, Notification.Type.ORDER_CONFIRMED, "Đã nhận đơn giặt hộ",
                         "Đơn " + o.getCode() + ":" + where + " Bỏ đồ vào ngăn rồi đóng cửa. Nhận đồ tại kiosk bằng mã đơn "
-                                + "và 4 số cuối điện thoại.", null);
+                                + "và 4 số cuối điện thoại. Đã nhận " + Money.format(o.getPaidAmount()) + ".", null);
                 return;
             }
             notifications.order(o, Notification.Type.ORDER_CONFIRMED, "Đặt giặt hộ thành công",
                     "Đơn " + o.getCode() + ": mời bạn quét vé gửi đồ tại kiosk từ " + hhmm(o.getScheduledStartAt())
-                            + " đến " + hhmm(j.getDropOffDeadlineAt()) + "." + where, null);
+                            + " đến " + hhmm(j.getDropOffDeadlineAt()) + "." + where
+                            + " Đã nhận " + Money.format(o.getPaidAmount()) + ".", null);
             return;
         }
         if (o.fullyPaid() && o.isOpen()) {
             events.record(o.getId(), "PAID_IN_FULL", o.getStatus(), o.getStatus(), Map.of("paid", o.getPaidAmount()));
+            notifications.paidInFull(o);
             PaymentIntent intent = payments.intent(e.getIntentId());
             // Trả nốt ngay tại kiosk khi quét vé nhận đồ: tiền về đủ thì mở ngăn luôn.
             if (intent.getKioskId() != null && j.getStage() == LaundryJob.Stage.READY) {

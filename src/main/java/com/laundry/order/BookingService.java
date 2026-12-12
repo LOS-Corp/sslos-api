@@ -227,6 +227,7 @@ public class BookingService {
             confirm(o, now);
         } else if (purpose == PaymentIntent.Purpose.BALANCE && o.fullyPaid() && o.isOpen()) {
             events.record(o.getId(), "PAID_IN_FULL", o.getStatus(), o.getStatus(), Map.of("paid", o.getPaidAmount()));
+            notifications.paidInFull(o);
             PaymentIntent intent = payments.intent(e.getIntentId());
             // Trả nốt tại kiosk lúc check-in: tiền về đủ thì kích hoạt máy luôn (§8.1 bước 4).
             if (intent.getKioskId() != null && !now.isAfter(o.getCheckinDeadlineAt())) {

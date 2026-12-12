@@ -40,6 +40,8 @@ public class NotificationService {
 
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
+
     private final NotificationRepository repository;
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -81,11 +83,36 @@ public class NotificationService {
                 "order:" + o.getId() + ":" + type + (at == null ? "" : ":" + at.getEpochSecond()));
     }
 
+    /** " Đã nhận 6.000 đ, còn 24.000 đ." cho đơn đặt trước; đơn kiosk đã có tin "Đã thanh toán" riêng (UAT CU2-11). */
+    private static String paidLine(Order o) {
+        if (o.getChannel() != Order.Channel.APP || o.getPaidAmount() <= 0) return "";
+        return " Đã nhận " + Money.format(o.getPaidAmount())
+                + (o.remainingAmount() > 0 ? ", còn " + Money.format(o.remainingAmount()) : "") + ".";
+    }
+
+    /** Trả nốt xong (tự giặt, giặt hộ). Khóa kèm số tiền: phí lưu tủ phát sinh rồi trả tiếp thì vẫn có tin mới. */
+    public void paidInFull(Order o) {
+        enqueue(Notification.Type.PAYMENT_RECEIVED, o.getId(), o.getCustomerId(), "Đã trả đủ tiền",
+                "Đơn " + o.getCode() + ": đã nhận đủ " + Money.format(o.getPaidAmount()) + ".", null,
+                "order:" + o.getId() + ":PAID_IN_FULL:" + o.getPaidAmount());
+    }
+
+    /** Check-in lượt đặt trước. Chỉ trong app, không email: khách đang đứng ở máy và chỉ có vài phút để bấm START. */
+    public void checkedIn(Order o, String machineCode, Instant startBefore) {
+        if (o.getCustomerId() == null || o.getChannel() != Order.Channel.APP) return;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("title", "Check-in thành công");
+        payload.put("body", "Đơn " + o.getCode() + ": máy " + machineCode + " đã sẵn sàng, bấm START trước "
+                + TIME.format(startBefore) + ".");
+        insert(o.getCustomerId(), o.getId(), Notification.Type.ORDER_CONFIRMED, Notification.Channel.IN_APP,
+                mapper.writeValueAsString(payload), Timestamp.from(clock.instant()), "order:" + o.getId() + ":CHECKED_IN");
+    }
+
     /** Đặt / thanh toán thành công + nhắc trước T 30', đúng T, ân hạn còn 5' (đơn đặt trước, §7.6). */
     public void confirmed(Order o) {
         order(o, Notification.Type.ORDER_CONFIRMED, "Đặt lượt thành công",
-                "Đơn " + o.getCode() + " lúc " + HHMM.format(o.getScheduledStartAt()) + ". Đến kiosk quét QR để check-in.",
-                null);
+                "Đơn " + o.getCode() + " lúc " + HHMM.format(o.getScheduledStartAt()) + ". Đến kiosk quét QR để check-in."
+                        + paidLine(o), null);
         if (o.getChannel() == Order.Channel.APP) {
             Instant t = o.getScheduledStartAt();
             Instant now = clock.instant();
@@ -124,6 +151,11 @@ public class NotificationService {
     @Transactional
     public void markRead(UUID id, UUID userId) {
         repository.markRead(id, userId, clock.instant());
+    }
+
+    @Transactional
+    public void markAllRead(UUID userId, Instant upTo) {
+        repository.markAllRead(userId, upTo, clock.instant());
     }
 
     /**

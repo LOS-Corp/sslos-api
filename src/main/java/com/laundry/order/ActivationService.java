@@ -109,7 +109,10 @@ public class ActivationService {
         leg.setActivationCount(leg.getActivationCount() + 1);
         Order.Status before = order.getStatus();
         if (order.getStatus() == Order.Status.CONFIRMED) order.setStatus(Order.Status.IN_PROGRESS);
-        if (order.getCheckedInAt() == null) order.setCheckedInAt(now);
+        if (order.getCheckedInAt() == null) {
+            order.setCheckedInAt(now);
+            notifications.checkedIn(order, m.getCode(), expires);
+        }
         notifications.cancelReminders(order.getId());
         events.record(order.getId(), "LEG_ACTIVATED", before, order.getStatus(),
                 Map.of("legNo", leg.getLegNo(), "machine", m.getCode(), "expiresAt", expires.toString(),

@@ -31,8 +31,9 @@ class ActivationTransitionTest {
     final DeviceCommandService commands = mock(DeviceCommandService.class);
     final MachineRepository machines = mock(MachineRepository.class);
     final BookingSupport support = mock(BookingSupport.class);
+    final NotificationService notifications = mock(NotificationService.class);
     final ActivationService activation = new ActivationService(commands, machines, support, mock(OrderEventLog.class),
-            mock(NotificationService.class), mock(MqttProperties.class), Clock.fixed(NOW, ZoneOffset.UTC));
+            notifications, mock(MqttProperties.class), Clock.fixed(NOW, ZoneOffset.UTC));
 
     final Machine washer = new Machine();
     final Order o = new Order();
@@ -69,6 +70,9 @@ class ActivationTransitionTest {
         assertThat(leg.getActivationCount()).isEqualTo(1);
         assertThat(o.getStatus()).isEqualTo(Order.Status.IN_PROGRESS);
         assertThat(o.getCheckedInAt()).isEqualTo(NOW);
+        // UAT CU2-11: báo check-in một lần; kích hoạt lại (khách chưa kịp bấm START) không báo thêm.
+        activation.activate(o, leg, com.laundry.device.DeviceCommand.Source.KIOSK, null, null, 3);
+        verify(notifications).checkedIn(o, "W01", NOW.plusSeconds(180));
     }
 
     /** Máy mất kết nối: lệnh không gửi được, chặng vẫn SCHEDULED và đơn vẫn CONFIRMED. */
@@ -80,6 +84,7 @@ class ActivationTransitionTest {
         assertThat(r.getProblem()).contains("mất kết nối");
         assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.SCHEDULED);
         assertThat(o.getStatus()).isEqualTo(Order.Status.CONFIRMED);
+        verify(notifications, never()).checkedIn(any(), any(), any());
     }
 
     /** Máy chưa đưa vào hoạt động (đang chờ tự kiểm tra) không được kích hoạt, không gửi lệnh nào. */

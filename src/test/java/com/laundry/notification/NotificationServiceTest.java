@@ -1,5 +1,6 @@
 package com.laundry.notification;
 
+import com.laundry.order.Order;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -51,6 +52,57 @@ class NotificationServiceTest {
                 eq("IN_APP"), anyString(), any(), eq("order:1"));
         verify(jdbc).update(startsWith("insert into notifications"), any(), eq(user), any(), eq("ORDER_CONFIRMED"),
                 eq("EMAIL"), anyString(), any(), eq("order:1:email"));
+    }
+
+    /** UAT CU2-11: khách biết đã trả bao nhiêu, còn bao nhiêu; trả đủ và check-in có tin riêng. */
+    @Test
+    void customerIsToldAboutPaymentsAndCheckIn() {
+        Order o = new Order();
+        o.setCode("9MMWSW");
+        o.setCustomerId(UUID.randomUUID());
+        o.setChannel(Order.Channel.APP);
+        o.setScheduledStartAt(NOW);
+        o.setTotalAmount(30000);
+        o.setPaidAmount(6000);
+        service.confirmed(o);
+        assertThat(payload("order:" + o.getId() + ":ORDER_CONFIRMED")).contains("Đã nhận 6.000 đ, còn 24.000 đ.");
+
+        o.setPaidAmount(30000);
+        service.paidInFull(o);
+        assertThat(payload("order:" + o.getId() + ":PAID_IN_FULL:30000")).contains("Đơn 9MMWSW: đã nhận đủ 30.000 đ.");
+
+        service.checkedIn(o, "W-004", NOW.plusSeconds(180));
+        assertThat(payload("order:" + o.getId() + ":CHECKED_IN")).contains("máy W-004 đã sẵn sàng, bấm START trước 10:03.");
+        // Check-in không gửi email.
+        verify(jdbc, never()).update(anyString(), any(), any(), any(), any(), any(), any(), any(),
+                eq("order:" + o.getId() + ":CHECKED_IN:email"));
+    }
+
+    private String payload(String dedupeKey) {
+        ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).update(startsWith("insert into notifications"), any(), any(), any(), any(), eq("IN_APP"), json.capture(), any(),
+                eq(dedupeKey));
+        return json.getValue();
+    }
+
+    @Test
+    void walkInAndGuestOrdersGetNoCheckInNotice() {
+        Order walkIn = new Order();
+        walkIn.setChannel(Order.Channel.KIOSK);
+        walkIn.setCustomerId(UUID.randomUUID());
+        service.checkedIn(walkIn, "W-004", NOW);
+        Order guest = new Order();
+        guest.setChannel(Order.Channel.APP);
+        service.checkedIn(guest, "W-004", NOW);
+        verifyNoInteractions(jdbc);
+    }
+
+    @Test
+    void openingTheInboxReadsOnlyWhatWasShown() {
+        UUID user = UUID.randomUUID();
+        Instant newestShown = NOW.minusSeconds(30);
+        service.markAllRead(user, newestShown);
+        verify(repository).markAllRead(user, newestShown, NOW);
     }
 
     @Test

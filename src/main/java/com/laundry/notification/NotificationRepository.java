@@ -30,4 +30,11 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
     @Modifying
     @Query("update Notification n set n.readAt = :at where n.id = :id and n.userId = :userId and n.readAt is null")
     int markRead(UUID id, UUID userId, Instant at);
+
+    /** Chỉ các tin đã hiện trong hộp (SENT) tới lúc {@code upTo}; nhắc lịch chưa gửi giữ nguyên chưa đọc. */
+    @Modifying
+    @Query("update Notification n set n.readAt = :at where n.userId = :userId and n.readAt is null"
+            + " and n.channel = com.laundry.notification.Notification.Channel.IN_APP"
+            + " and n.status = com.laundry.notification.Notification.Status.SENT and n.scheduledAt <= :upTo")
+    int markAllRead(UUID userId, Instant upTo, Instant at);
 }
