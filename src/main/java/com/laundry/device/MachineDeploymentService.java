@@ -6,14 +6,13 @@ import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.device.link.DeviceLinkHub;
 import com.laundry.device.link.DeviceNotConnectedException;
+import com.laundry.machine.EquipmentUsage;
 import com.laundry.machine.Machine;
 import com.laundry.machine.Machine.DeploymentStatus;
 import com.laundry.machine.MachineAvailabilityChanged;
 import com.laundry.machine.MachineRepository;
 import com.laundry.machine.MachineReservationRepository;
 import com.laundry.security.Actor;
-import com.laundry.order.OrderLeg;
-import com.laundry.order.OrderLegRepository;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -48,9 +47,6 @@ public class MachineDeploymentService {
     /** Bước được chạy (lại) self-test; khớp SELF_TESTABLE của web quản lý. */
     static final Set<DeploymentStatus> SELF_TESTABLE = EnumSet.of(DeploymentStatus.PROVISIONED,
             DeploymentStatus.TEST_FAILED, DeploymentStatus.TEST_PASSED, DeploymentStatus.MAINTENANCE);
-    /** Lượt còn mở trên máy: đang chờ START, đang chạy, chờ lấy đồ hoặc đã đặt chưa tới giờ. */
-    private static final List<OrderLeg.Status> OPEN_LEGS = List.of(OrderLeg.Status.SCHEDULED,
-            OrderLeg.Status.ACTIVATED, OrderLeg.Status.RUNNING, OrderLeg.Status.AWAITING_UNLOAD);
     /** Ngoài thời gian chờ bấm START, firmware cần thêm vài giây (còi, động cơ/quạt); quá hạn này thì coi như không có kết quả. */
     private static final long RESULT_GRACE_SECONDS = 90;
     static final String SELF_TEST = "SELF_TEST";
@@ -59,7 +55,7 @@ public class MachineDeploymentService {
     private final DeviceRepository devices;
     private final DeviceAdminService deviceAdmin;
     private final DeviceCommandService commands;
-    private final OrderLegRepository legs;
+    private final EquipmentUsage usage;
     private final MachineReservationRepository reservations;
     private final DeviceLinkHub hub;
     private final AuditService audit;
@@ -221,7 +217,7 @@ public class MachineDeploymentService {
         if (m.getDeploymentStatus() != DeploymentStatus.ACTIVE) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Chỉ máy đang hoạt động mới đưa vào bảo trì được");
         }
-        requireNoOpenLegs(m, "đưa vào bảo trì");
+        usage.requireNoCustomerOrBooking(m.getId());
         m.setDeploymentStatus(DeploymentStatus.MAINTENANCE);
         m.setMaintenanceSince(clock.instant());
         audit.user("MACHINE_MAINTENANCE_STARTED", "machine", m.getId().toString(), reason,
@@ -238,7 +234,7 @@ public class MachineDeploymentService {
         if (d == null) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " chưa gắn thiết bị");
         }
-        requireNoOpenLegs(m, "hủy liên kết thiết bị");
+        usage.requireNoCustomerOrBooking(m.getId());
         deviceAdmin.revoke(d.getId(), "Hủy liên kết từ mục Lắp đặt máy " + m.getCode());
     }
 
@@ -347,13 +343,6 @@ public class MachineDeploymentService {
         m.setLastSelfTestPassed(passed);
         m.setLastSelfTestDetail(detail);
         m.setDeploymentStatus(passed ? DeploymentStatus.TEST_PASSED : DeploymentStatus.TEST_FAILED);
-    }
-
-    private void requireNoOpenLegs(Machine m, String action) {
-        if (!legs.onMachine(m.getId(), OPEN_LEGS).isEmpty()) {
-            throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " còn lượt đã đặt, đang chờ START,"
-                    + " đang chạy hoặc chờ lấy đồ; không thể " + action + ". Đợi xong hoặc chuyển các lượt sang máy khác rồi thử lại.");
-        }
     }
 
     /** Bo đang gắn với máy; null nếu chưa có. */

@@ -39,6 +39,7 @@ public class MachineService {
     private final ApplicationEventPublisher events;
     private final JdbcTemplate jdbc;
     private final com.laundry.realtime.RealtimePublisher realtime;
+    private final EquipmentUsage usage;
     private final Clock clock;
 
     public Machine get(UUID id) {
@@ -187,6 +188,7 @@ public class MachineService {
         Machine m = locked.get();
         Machine.AdminStatus before = m.getAdminStatus();
         if (before == status) return view(id);
+        if (status != Machine.AdminStatus.ACTIVE) usage.requireNotRunning(id);
         m.setAdminStatus(status);
         m.setStatusReason(status == Machine.AdminStatus.ACTIVE ? null : reason);
         m.setStatusChangedAt(clock.instant());

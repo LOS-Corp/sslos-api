@@ -8,11 +8,10 @@ import com.laundry.common.error.ErrorCode;
 import com.laundry.device.link.DeviceLinkHub;
 import com.laundry.locker.Locker;
 import com.laundry.locker.LockerRepository;
+import com.laundry.machine.EquipmentUsage;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineAvailabilityChanged;
 import com.laundry.machine.MachineRepository;
-import com.laundry.order.OrderLeg;
-import com.laundry.order.OrderLegRepository;
 import com.laundry.security.Actor;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -38,7 +37,7 @@ public class DeviceAdminService {
     private final DeviceRepository devices;
     private final MachineRepository machines;
     private final LockerRepository lockers;
-    private final OrderLegRepository legs;
+    private final EquipmentUsage usage;
     private final MqttAccountService accounts;
     private final DeviceCommandRepository commandRepository;
     private final DeviceLinkHub hub;
@@ -173,8 +172,12 @@ public class DeviceAdminService {
             }
         }
         UUID oldMachine = d.getMachineId();
+        UUID oldLocker = d.getLockerId();
         if (oldMachine != null && !oldMachine.equals(machineId)) {
-            requireIdle(oldMachine);
+            usage.requireNoCustomerOrBooking(oldMachine);
+        }
+        if (oldLocker != null && !oldLocker.equals(lockerId)) {
+            usage.requireLockerEmpty(oldLocker);
         }
         d.setMachineId(machineId);
         d.setLockerId(lockerId);
@@ -207,7 +210,10 @@ public class DeviceAdminService {
         if (d.getLinkState() != Device.LinkState.BOUND) throw new BusinessException(ErrorCode.DEVICE_STATE, "Bo chưa gắn");
         UUID machineId = d.getMachineId();
         if (machineId != null) {
-            requireIdle(machineId);
+            usage.requireNoCustomerOrBooking(machineId);
+        }
+        if (d.getLockerId() != null) {
+            usage.requireLockerEmpty(d.getLockerId());
         }
         d.setMachineId(null);
         d.setLockerId(null);
@@ -224,7 +230,8 @@ public class DeviceAdminService {
     /**
      * Thay thiết bị (máy thật) đang đứng ở một máy/tủ trong hệ thống bằng thiết bị dự phòng, trong một giao dịch:
      * máy trong hệ thống giữ nguyên mã, QR, giá, lịch đặt và không bị đánh dấu ngừng phục vụ; thiết bị cũ về trạng thái
-     * đã duyệt, chưa gắn (đem đi bảo hành, sửa). Từ chối khi máy đang có khách.
+     * đã duyệt, chưa gắn (đem đi bảo hành, sửa). Từ chối khi máy đang có khách hoặc đang chạy giặt
+     * hộ, kẻo lượt đó không còn ai báo kết thúc; đơn đã đặt thì giữ nguyên, thiết bị mới phục vụ tiếp.
      */
     @Transactional
     public DeviceView replace(String oldId, String newId, String rawReason) {
@@ -246,7 +253,7 @@ public class DeviceAdminService {
                     + " không thay được cho thiết bị " + old.getDeviceType());
         }
         UUID machineId = old.getMachineId(), lockerId = old.getLockerId();
-        if (machineId != null) requireIdle(machineId);
+        if (machineId != null) usage.requireNoCustomer(machineId);
         old.setMachineId(null);
         old.setLockerId(null);
         old.setLinkState(Device.LinkState.VERIFIED);
@@ -267,21 +274,6 @@ public class DeviceAdminService {
         notifyBoard(oldId);
         notifyBoard(newId);
         return view(spare);
-    }
-
-    /** Máy có khách đang chờ bấm START, đang chạy hoặc chờ lấy đồ: không đổi thiết bị, kẻo lượt đó không còn ai báo kết thúc. */
-    private void requireIdle(UUID machineId) {
-        List<OrderLeg> busy = legs.onMachine(machineId, List.of(OrderLeg.Status.ACTIVATED, OrderLeg.Status.RUNNING,
-                OrderLeg.Status.AWAITING_UNLOAD));
-        if (!busy.isEmpty()) {
-            Optional<Machine> foundMachine = machines.findById(machineId);
-            String code = "?";
-            if (foundMachine.isPresent() && foundMachine.get().getCode() != null) {
-                code = foundMachine.get().getCode();
-            }
-            throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + code + " đang có khách (chờ bấm START, đang chạy"
-                    + " hoặc chờ lấy đồ). Đợi xong lượt, hoặc chuyển máy sang Bảo trì cho các đơn chưa chạy, rồi thử lại.");
-        }
     }
 
     /**
