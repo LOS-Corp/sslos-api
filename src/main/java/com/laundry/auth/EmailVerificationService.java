@@ -55,6 +55,13 @@ public class EmailVerificationService {
                 t.getExpiresAt(), ZONE));
     }
 
+    /** Liên kết gửi gần nhất đã hết hạn (hoặc chưa từng gửi). */
+    @Transactional(readOnly = true)
+    public boolean linkExpired(User user) {
+        Optional<EmailVerificationToken> last = tokens.findFirstByUserIdOrderByCreatedAtDesc(user.getId());
+        return !last.isPresent() || last.get().getExpiresAt().isBefore(clock.instant());
+    }
+
     /** Gửi lại nếu tài khoản chưa xác thực và lần gửi trước đã cách đủ {@link #RESEND_SECONDS} giây. */
     @Transactional
     public boolean sendIfDue(User user) {

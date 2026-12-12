@@ -22,6 +22,19 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     boolean existsByPhone(String phone);
 
+    /**
+     * Khóa dòng tài khoản tới hết giao dịch: làm mới phiên và đăng xuất mọi phiên chạy lần lượt. Không chặn các bảng khác
+     * trỏ tới tài khoản (nhật ký đăng nhập ghi ở giao dịch riêng).
+     */
+    @Query(value = "select cast(id as varchar) from users where id = :id for no key update", nativeQuery = true)
+    String lockRow(UUID id);
+
+    /** Tài khoản đã có đơn hoặc giao dịch ví. */
+    @Query(value = "select exists (select 1 from orders where customer_id = :id)\n"
+            + "    or exists (select 1 from wallet_transactions where user_id = :id)\n"
+            + "    or exists (select 1 from wallet_withdrawals where user_id = :id)", nativeQuery = true)
+    boolean hasActivity(UUID id);
+
     @Query("select distinct u from User u left join u.roles r\n"
             + "where (:role is null or r = :role)\n"
             + "  and (:q is null or cast(function('translate', lower(u.fullName), '" + Search.ACCENTED + "', '" + Search.PLAIN + "') as String) like concat('%', :q, '%')\n"

@@ -1,5 +1,6 @@
 package com.laundry.auth;
 
+import com.laundry.common.Phones;
 import com.laundry.common.Tokens;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
@@ -8,6 +9,7 @@ import com.laundry.notification.EmailTemplates;
 import com.laundry.security.JwtService;
 import com.laundry.security.Role;
 import com.laundry.user.User;
+import com.laundry.user.UserDtos;
 import com.laundry.user.UserDtos.UserView;
 import com.laundry.user.UserRepository;
 import com.laundry.user.UserService;
@@ -79,8 +81,14 @@ public class AuthService {
     /** Khách tự đăng ký: chưa bấm liên kết xác thực trong email thì chưa đăng nhập được. */
     @Transactional
     public UserView register(String fullName, String email, String phone, String password) {
-        User user = userService.create(fullName, email, phone, password, EnumSet.of(Role.CUSTOMER));
-        user.setEmailVerifiedAt(null);
+        Optional<User> holder = users.findByPhone(Phones.normalize(phone));
+        User user;
+        if (holder.isPresent() && verification.linkExpired(holder.get()) && userService.unusedAndUnverified(holder.get())) {
+            user = userService.replaceUnverified(holder.get(), fullName, email, password);
+        } else {
+            user = userService.create(fullName, email, phone, password, EnumSet.of(Role.CUSTOMER));
+            user.setEmailVerifiedAt(null);
+        }
         verification.send(user);
         return UserView.of(user);
     }
@@ -119,6 +127,10 @@ public class AuthService {
     /** Xoay vòng: token cũ bị thu hồi; dùng lại một token đã thu hồi = bị lộ, thu hồi cả chuỗi. */
     @Transactional(noRollbackFor = BusinessException.class)
     public AuthTokens refresh(String rawToken, String userAgent, String ip) {
+        // Khóa tài khoản trước token (cùng thứ tự với UserService.endSessions): đổi mật khẩu cùng lúc thì hoặc token này đã
+        // bị thu hồi, hoặc token mới phát ra kịp nằm trong danh sách bị thu hồi.
+        Optional<UUID> owner = refreshTokens.findUserId(Tokens.sha256Hex(rawToken));
+        if (owner.isPresent()) users.lockRow(owner.get());
         Optional<RefreshToken> foundToken = refreshTokens.findByTokenHash(Tokens.sha256Hex(rawToken));
         if (!foundToken.isPresent()) {
             throw new BusinessException(ErrorCode.INVALID_TOKEN);
@@ -219,6 +231,8 @@ public class AuthService {
             throw new BusinessException(ErrorCode.INVALID_TOKEN, RESET_LINK_INVALID);
         }
         User user = foundUser.get();
+        UserDtos.requirePasswordFits(newPassword);
+        resetTokens.invalidateAll(user.getId(), now);
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         t.setUsedAt(now);
         if (user.getEmailVerifiedAt() == null) {
@@ -238,10 +252,12 @@ public class AuthService {
         if (!passwordEncoder.matches(current, user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.WRONG_PASSWORD);
         }
+        UserDtos.requirePasswordFits(next);
         // Kiểm sau mật khẩu hiện tại. Đặt lại mật khẩu (quên, Quản trị viên đặt) không áp quy tắc này (UAT E4).
         if (passwordEncoder.matches(next, user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.SAME_PASSWORD);
         }
+        resetTokens.invalidateAll(userId, clock.instant()); // liên kết "quên mật khẩu" đã gửi trước đó không dùng được nữa
         user.setPasswordHash(passwordEncoder.encode(next));
         userService.endSessions(user);
         return issue(user, UUID.randomUUID(), userAgent, ip);

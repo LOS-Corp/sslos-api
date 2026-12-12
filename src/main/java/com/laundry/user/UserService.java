@@ -2,6 +2,7 @@ package com.laundry.user;
 
 import com.laundry.common.Search;
 import com.laundry.audit.AuditService;
+import com.laundry.auth.PasswordResetTokenRepository;
 import com.laundry.auth.RefreshTokenRepository;
 import com.laundry.common.Phones;
 import com.laundry.common.Reasons;
@@ -36,6 +37,7 @@ public class UserService {
 
     private final UserRepository users;
     private final RefreshTokenRepository refreshTokens;
+    private final PasswordResetTokenRepository resetTokens;
     private final PasswordEncoder passwordEncoder;
     private final WalletService wallets;
     private final AuditService audit;
@@ -64,6 +66,7 @@ public class UserService {
         if (users.existsByPhone(phone)) {
             throw new BusinessException(ErrorCode.PHONE_TAKEN);
         }
+        UserDtos.requirePasswordFits(password);
         User u = new User();
         u.setFullName(fullName.trim());
         u.setEmail(normalizedEmail);
@@ -76,6 +79,34 @@ public class UserService {
             wallets.open(u.getId());
         }
         return u;
+    }
+
+    /**
+     * Khách gõ nhầm email lúc đăng ký thì không tự vào được, còn số điện thoại bị giữ. Đăng ký lại bằng số đó được dùng
+     * chính tài khoản cũ với tên, email, mật khẩu mới. Nơi gọi đã kiểm liên kết xác thực của tài khoản cũ hết hạn.
+     */
+    @Transactional
+    public User replaceUnverified(User old, String fullName, String email, String password) {
+        String normalizedEmail = email.trim().toLowerCase();
+        Optional<User> sameEmail = users.findByEmail(normalizedEmail);
+        if (sameEmail.isPresent() && !sameEmail.get().getId().equals(old.getId())) {
+            throw new BusinessException(ErrorCode.EMAIL_TAKEN);
+        }
+        UserDtos.requirePasswordFits(password);
+        resetTokens.invalidateAll(old.getId(), clock.instant());
+        old.setFullName(fullName.trim());
+        old.setEmail(normalizedEmail);
+        old.setPasswordHash(passwordEncoder.encode(password));
+        old.setCreatedAt(clock.instant());
+        endSessions(old);
+        return users.saveAndFlush(old);
+    }
+
+    /** Tài khoản khách chưa xác thực email, chưa có đơn và giao dịch ví nào. */
+    @Transactional(readOnly = true)
+    public boolean unusedAndUnverified(User u) {
+        return u.getEmailVerifiedAt() == null && u.isActive() && u.roleSet().equals(EnumSet.of(Role.CUSTOMER))
+                && !users.hasActivity(u.getId());
     }
 
     @Transactional
@@ -150,6 +181,8 @@ public class UserService {
     @Transactional
     public void adminResetPassword(UUID id, String password, String reason) {
         User u = get(id);
+        UserDtos.requirePasswordFits(password);
+        resetTokens.invalidateAll(id, clock.instant()); // liên kết "quên mật khẩu" đã gửi trước đó không dùng được nữa
         u.setPasswordHash(passwordEncoder.encode(password));
         endSessions(u);
         audit.user("USER_PASSWORD_RESET", "user", id.toString(), Reasons.require(reason), null, null);
@@ -250,6 +283,8 @@ public class UserService {
      */
     @Transactional
     public void endSessions(User u) {
+        // Thiết bị đang làm mới phiên phải xong trước, nếu không token nó vừa nhận sẽ thoát khỏi lệnh thu hồi bên dưới.
+        users.lockRow(u.getId());
         refreshTokens.revokeAll(u.getId(), clock.instant());
         u.bumpTokenVersion();
         events.publishEvent(new SessionsEndedEvent(u.getId()));

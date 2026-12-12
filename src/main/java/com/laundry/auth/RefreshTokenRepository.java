@@ -15,6 +15,10 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<RefreshToken> findByTokenHash(String tokenHash);
 
+    /** Chủ của token, không khóa, không nạp token: để khóa tài khoản trước rồi mới khóa token. */
+    @Query("select t.userId from RefreshToken t where t.tokenHash = :tokenHash")
+    Optional<UUID> findUserId(String tokenHash);
+
     @Modifying
     @Query("update RefreshToken t set t.revokedAt = :at where t.userId = :userId and t.revokedAt is null")
     int revokeAll(UUID userId, Instant at);

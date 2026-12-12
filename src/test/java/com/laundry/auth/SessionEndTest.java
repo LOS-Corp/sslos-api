@@ -54,13 +54,14 @@ class SessionEndTest {
     final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(4);
     final UserRepository users = mock(UserRepository.class);
     final RefreshTokenRepository refreshTokens = mock(RefreshTokenRepository.class);
+    final PasswordResetTokenRepository resetTokens = mock(PasswordResetTokenRepository.class);
     final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     final TokenGate gate = new TokenGate(jdbc, clock);
     final JwtService jwt = new JwtService("0123456789abcdef0123456789abcdef-test", "laundry", 900, clock);
-    final UserService userService = new UserService(users, refreshTokens, encoder, mock(WalletService.class),
+    final UserService userService = new UserService(users, refreshTokens, resetTokens, encoder, mock(WalletService.class),
             mock(AuditService.class), clock, events);
-    final AuthService auth = new AuthService(users, userService, refreshTokens, mock(PasswordResetTokenRepository.class),
+    final AuthService auth = new AuthService(users, userService, refreshTokens, resetTokens,
             encoder, jwt, mock(EmailSender.class), mock(LoginEventService.class), mock(EmailVerificationService.class),
             clock);
     final User user = new User();
@@ -106,6 +107,8 @@ class SessionEndTest {
         assertThat(usable(fresh.getAccessToken())).isTrue();
         assertThat(fresh.getRefreshToken()).isNotBlank();
         verify(refreshTokens).revokeAll(eq(user.getId()), any(Instant.class));
+        // G77: liên kết "quên mật khẩu" đã gửi trước đó cũng hết dùng được.
+        verify(resetTokens).invalidateAll(eq(user.getId()), any(Instant.class));
         // Đăng nhập lại bằng mật khẩu mới cũng dùng được.
         assertThat(usable(auth.login("an@gmail.com", "NewPass1", "B", "2.2.2.2").getAccessToken())).isTrue();
     }
@@ -133,6 +136,19 @@ class SessionEndTest {
         verify(refreshTokens, never()).revokeAll(any(UUID.class), any(Instant.class));
     }
 
+    /** G70: 44 chữ có dấu là 88 byte, bộ mã hóa không nhận; phải báo câu rõ thay vì lỗi hệ thống. */
+    @Test
+    void aPasswordOverTheByteLimitIsExplained() {
+        String tooLong = "Aa1@" + "ă".repeat(40);
+        assertThatThrownBy(() -> auth.changePassword(user.getId(), "OldPass1", tooLong, "A", "1.1.1.1"))
+                .hasMessageContaining("Mật khẩu quá dài")
+                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.VALIDATION_FAILED);
+        assertThatThrownBy(() -> userService.adminResetPassword(user.getId(), tooLong, "Khách quên"))
+                .hasMessageContaining("Mật khẩu quá dài");
+        assertThatThrownBy(() -> userService.create("Bình", "binh@gmail.com", "0907654321", tooLong, EnumSet.of(Role.STAFF)))
+                .hasMessageContaining("Mật khẩu quá dài");
+    }
+
     @Test
     void logoutEndsEveryDevice() {
         String token = auth.login("an@gmail.com", "OldPass1", "A", "1.1.1.1").getAccessToken();
@@ -154,6 +170,7 @@ class SessionEndTest {
         String first = auth.login("an@gmail.com", "OldPass1", "A", "1.1.1.1").getAccessToken();
         userService.adminResetPassword(user.getId(), "Reset123", "Khách quên mật khẩu");
         assertThat(usable(first)).isFalse();
+        verify(resetTokens).invalidateAll(eq(user.getId()), any(Instant.class));
 
         String second = auth.login("an@gmail.com", "Reset123", "A", "1.1.1.1").getAccessToken();
         userService.updateRoles(user.getId(), EnumSet.of(Role.OWNER), "Lên chủ cửa hàng");

@@ -34,6 +34,14 @@ public final class UserDtos {
     public static final String PASSWORD_REGEX = "^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)(?=.*[^A-Za-z\\d]).{8,72}$";
     public static final String PASSWORD_MESSAGE = "Mật khẩu 8–72 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt";
 
+    /** Bộ mã hóa mật khẩu nhận tối đa 72 byte; chữ có dấu chiếm 2-3 byte nên đếm ký tự ở PASSWORD_REGEX là chưa đủ. */
+    public static void requirePasswordFits(String password) {
+        if (password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+            throw new com.laundry.common.error.BusinessException(com.laundry.common.error.ErrorCode.VALIDATION_FAILED,
+                    "Mật khẩu quá dài. Chữ có dấu tính nhiều hơn một ký tự, hãy chọn mật khẩu ngắn hơn hoặc không dấu.");
+        }
+    }
+
     /**
      * Email tạo tài khoản: @Email mặc định nhận cả "s@a" (không có đuôi tên miền), không gửi thư tới được.
      * Bắt buộc phần tên miền có dấu chấm và đuôi từ 2 chữ cái trở lên.
