@@ -9,6 +9,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,8 +29,8 @@ public final class PaymentControllers {
     }
 
     /**
-     * Webhook payOS. Luôn trả 200 cho payOS (kể cả khi bỏ qua), để payOS không gửi lại vô hạn;
-     * chữ ký sai thì chỉ lưu lại, không ghi nhận tiền.
+     * Webhook payOS. Trả 200 khi đã xử lý hoặc bỏ qua; ghi tiền gặp lỗi thì trả 500 để payOS gửi lại, và lần gửi lại được
+     * xử lý tiếp vì tin chưa xong (UAT G18). Chữ ký sai thì chỉ lưu lại, không ghi nhận tiền.
      */
     @RestController
     @RequiredArgsConstructor
@@ -42,7 +43,7 @@ public final class PaymentControllers {
         private final ObjectMapper mapper;
 
         @PostMapping("/api/payments/payos/webhook")
-        public Map<String, Object> webhook(@RequestBody JsonNode body) {
+        public ResponseEntity<Map<String, Object>> webhook(@RequestBody JsonNode body) {
             JsonNode data = body.path("data");
             String signature = body.path("signature").asString(null);
             boolean valid = gateway.verify(data, signature);
@@ -50,14 +51,17 @@ public final class PaymentControllers {
             String reference = data.path("reference").asString("");
             String key = orderCode + ":" + reference;
             List<Long> ids = jdbc.queryForList("insert into payment_webhook_events (provider, event_key, signature_valid, payload)\n"
-                    + "values ('PAYOS', ?, ?, cast(? as jsonb)) on conflict (provider, event_key) do nothing returning id\n",
+                    + "values ('PAYOS', ?, ?, cast(? as jsonb)) on conflict (provider, event_key) do update set\n"
+                    + "  signature_valid = excluded.signature_valid, payload = excluded.payload, error = null\n"
+                    + "where payment_webhook_events.processed_at is null\n"
+                    + "  and (excluded.signature_valid or not payment_webhook_events.signature_valid) returning id\n",
                     Long.class, key, valid, mapper.writeValueAsString(body));
-            if (ids.isEmpty()) return Map.of("success", true, "duplicate", true);
+            if (ids.isEmpty()) return ResponseEntity.ok(Map.of("success", true, "duplicate", true));
             long eventId = ids.get(0);
             if (!valid) {
                 log.warn("payOS webhook with invalid signature for orderCode {}", orderCode);
                 jdbc.update("update payment_webhook_events set error = 'invalid signature' where id = ?", eventId);
-                return Map.of("success", true);
+                return ResponseEntity.ok(Map.of("success", true));
             }
             boolean paid = "00".equals(body.path("code").asString("")) && "00".equals(data.path("code").asString("00"));
             try {
@@ -72,8 +76,9 @@ public final class PaymentControllers {
                 log.error("payOS webhook {} failed", key, e);
                 jdbc.update("update payment_webhook_events set error = ? where id = ?",
                         String.valueOf(e.getMessage()).substring(0, Math.min(500, String.valueOf(e.getMessage()).length())), eventId);
+                return ResponseEntity.internalServerError().body(Map.of("success", false));
             }
-            return Map.of("success", true);
+            return ResponseEntity.ok(Map.of("success", true));
         }
     }
 

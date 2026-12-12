@@ -51,6 +51,7 @@ public class DryerExtensionService {
     private final PaymentService payments;
     private final NotificationService notifications;
     private final DeviceCommandService commands;
+    private final MachineRunService runs;
     private final OrderEventLog events;
     private final Clock clock;
 
@@ -145,12 +146,17 @@ public class DryerExtensionService {
         ext.setStatus(DryerExtension.Status.PAID);
         o.setTotalAmount(o.getTotalAmount() + ext.getPriceAmount());
         o.setDepositAmount(Math.min(o.getDepositAmount(), o.getTotalAmount()));
+        if (leg.getStatus() != OrderLeg.Status.RUNNING) {
+            // Tiền về khi lượt đã xong: không gửi lệnh, máy có thể đang chạy cho khách sau (UAT G19).
+            fail(ext, o, leg, "Máy sấy đã chạy xong trước khi nhận được tiền");
+            return;
+        }
         UUID commandId = UUID.randomUUID();
         ext.setDeviceCommandId(commandId);
         boolean sent = false;
         try {
             sent = commands.trySend(commands.machineTarget(leg.getMachineId()), new DeviceCommandService.Spec(commandId,
-                    "EXTEND_CYCLE", Map.of("extraSeconds", ext.getMinutes() * 60), DeviceCommand.Source.SYSTEM, null,
+                    "EXTEND_CYCLE", Map.of("extraSeconds", ext.getMinutes() * 60, "runId", leg.getId().toString()), DeviceCommand.Source.SYSTEM, null,
                     leg.getId(), null, null));
         } catch (RuntimeException ex) {
             log.warn("EXTEND_CYCLE for {} not sent: {}", o.getCode(), ex.getMessage());
@@ -203,6 +209,7 @@ public class DryerExtensionService {
             leg.setExtraMinutes(leg.getExtraMinutes() + ext.getMinutes());
             if (leg.getExpectedEndAt() != null) {
                 leg.setExpectedEndAt(leg.getExpectedEndAt().plus(Duration.ofMinutes(ext.getMinutes())));
+                if (leg.getStatus() == OrderLeg.Status.RUNNING) runs.remindEnding(o, leg, clock.instant());
             }
             events.record(o.getId(), "DRYER_EXTENDED", o.getStatus(), o.getStatus(),
                     Map.of("minutes", ext.getMinutes()));
@@ -238,7 +245,11 @@ public class DryerExtensionService {
         events.record(o.getId(), "DRYER_EXTENSION_FAILED", o.getStatus(), o.getStatus(), Map.of("why", why));
     }
 
+    /** Trả lại phần giờ máy đã giữ thêm. Lượt đã xong thì khoảng giữ đã tính lại theo giờ xong thật, không trừ nữa (UAT G19). */
     private void giveBack(OrderLeg leg, int minutes) {
+        if (leg.getStatus() != OrderLeg.Status.RUNNING) {
+            return;
+        }
         MachineReservation r = support.reservation(leg);
         Instant end = r.getEndsAt().minus(Duration.ofMinutes(minutes));
         Instant newEnd;

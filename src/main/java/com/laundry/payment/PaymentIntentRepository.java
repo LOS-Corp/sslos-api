@@ -19,9 +19,13 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
     /** Đọc phiếu theo mã (không khóa), cho trang chuyển sang SePay. */
     Optional<PaymentIntent> findByPayosOrderCode(Long payosOrderCode);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select i from PaymentIntent i where i.payosOrderCode = :code")
-    Optional<PaymentIntent> lockByOrderCode(long code);
+    /** Phiếu đang mang mã này, hoặc mang mã này trước khi khách đổi cổng (chỉ đọc id: phải khóa đơn trước khi khóa phiếu). */
+    @Query(value = "select id from payment_intents where payos_order_code = :code\n"
+            + "union select payment_intent_id from payment_intent_old_codes where order_code = :code limit 1", nativeQuery = true)
+    Optional<UUID> idByOrderCode(long code);
+
+    @Query("select i.orderId from PaymentIntent i where i.id = :id")
+    Optional<UUID> orderIdOf(UUID id);
 
     List<PaymentIntent> findByOrderIdOrderByCreatedAt(UUID orderId);
 

@@ -40,6 +40,7 @@ public class ReassignmentService {
     private final MachineRepository machines;
     private final BookingSupport support;
     private final BookingService booking;
+    private final ActivationService activation;
     private final NotificationService notifications;
     private final DeviceCommandService devices;
     private final OrderEventLog events;
@@ -164,6 +165,7 @@ public class ReassignmentService {
         if (target == null) {
             return false;
         }
+        releaseStart(leg, reason);
         support.move(leg, target.getId(), start, endOn(o, leg, target, currentEnd, now));
         applyMachine(o, leg, target, now);
         String message = "Đơn " + o.getCode() + " chuyển từ máy " + fromCode + " sang máy " + target.getCode() + ".";
@@ -174,12 +176,25 @@ public class ReassignmentService {
         return true;
     }
 
+    /** Như {@link #reassign} nhưng không có máy thay thì giữ nguyên lượt; false = chưa chuyển. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean moveIfFree(Order o, OrderLeg leg, String reason) {
+        return moveToFree(o, leg, reason);
+    }
+
+    /** Trước khi lượt rời máy: thu quyền START còn hiệu lực trên máy cũ để khách sau mở được máy đó (UAT G24). */
+    public void releaseStart(OrderLeg leg, String reason) {
+        if (leg.getStatus() == OrderLeg.Status.ACTIVATED) {
+            activation.revoke(leg, reason);
+        }
+    }
+
     /** Máy {@code m} phải trống tới lúc này mới nhận được lượt ({@link Timeline#endAfterSwitch}). */
     public Instant endOn(Order o, OrderLeg leg, Machine m, Instant currentEnd, Instant now) {
         OrderPolicy p = support.policy(o);
         Instant deadline = Timeline.deadlineAfterSwitch(leg.getStartDeadlineAt(), o.getCheckedInAt() != null, now, p);
         boolean comboDryer = o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2;
-        return Timeline.endAfterSwitch(currentEnd, deadline, comboDryer, m.getCycleMinutes(), p);
+        return Timeline.endAfterSwitch(currentEnd, deadline, comboDryer, m.getCycleMinutes() + leg.getExtraMinutes(), p);
     }
 
     /** Như {@link #applyMachine(OrderLeg, Machine)}, kèm gia hạn bấm START cho khách đã check-in (UAT G1). */
@@ -201,6 +216,8 @@ public class ReassignmentService {
         if (leg.getStatus() == OrderLeg.Status.ACTIVATED) {
             leg.setStatus(OrderLeg.Status.SCHEDULED);
         }
+        // Máy mới chưa từ chối lần nào: MachineRunService.activateDryerIfDue mở ngay.
+        leg.setActivationExpiresAt(null);
     }
 
     /** Nhóm ưu tiên theo giá: 0 cùng giá, 1 đắt hơn, 2 rẻ hơn. */

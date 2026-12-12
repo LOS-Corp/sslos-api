@@ -105,7 +105,7 @@ public class BookingService {
         o.setCheckinDeadlineAt(start.plus(Duration.ofMinutes(p.getGraceMinutes())));
         long total = totalPrice(chosen);
         o.setTotalAmount(total);
-        o.setDepositAmount(Money.percentRoundedUp(total, p.getDepositPercent(), p.getDepositRoundingVnd()));
+        o.setDepositAmount(BookingSupport.deposit(total, p));
         orders.saveAndFlush(o);
         createLegs(o, chosen, start, p);
         events.record(o.getId(), "CREATED", null, Order.Status.HOLD, Map.of("channel", "APP", "service", service,
@@ -167,7 +167,7 @@ public class BookingService {
         requireServiceEnabled(s, service);
         Instant now = clock.instant();
         OrderPolicy p = OrderPolicy.from(s, 100);
-        List<AvailabilityService.Option> options = availability.walkIn(service);
+        List<AvailabilityService.Option> options = availability.walkIn(service, washerId);
         List<Machine> chosen = new ArrayList<>();
         Instant washerAt = null;
         for (Machine.Type type : List.of(Machine.Type.WASHER, Machine.Type.DRYER)) {
@@ -234,10 +234,20 @@ public class BookingService {
             notifications.paidInFull(o);
             PaymentIntent intent = payments.intent(e.getIntentId());
             // Trả nốt tại kiosk lúc check-in: tiền về đủ thì kích hoạt máy luôn (§8.1 bước 4).
-            if (intent.getKioskId() != null && !now.isAfter(o.getCheckinDeadlineAt())) {
+            if (intent.getKioskId() != null && !now.isAfter(o.getCheckinDeadlineAt().plusSeconds(PaymentService.LATE_TOLERANCE_SECONDS))) {
                 safeActivate(o, DeviceCommand.Source.KIOSK, intent.getKioskId());
             }
         }
+    }
+
+    /** Phiếu của đơn đặt ngay ở kiosk đóng mà chưa trả (cổng không tạo được mã): nhả máy ngay, không chờ hết giữ chỗ. */
+    @EventListener
+    @Transactional
+    public void onIntentExpired(PaymentEvents.IntentExpired e) {
+        if (e.getPurpose() != PaymentIntent.Purpose.FULL && e.getPurpose() != PaymentIntent.Purpose.LAUNDRY_MINIMUM) return;
+        Order o = orders.lock(e.getOrderId()).get();
+        if (o.getChannel() != Order.Channel.KIOSK || o.getStatus() != Order.Status.HOLD || o.getPaidAmount() > 0) return;
+        close(o, Order.CancellationKind.UNPAID, Order.Status.EXPIRED, "Chưa thanh toán", null);
     }
 
     /**
@@ -343,7 +353,8 @@ public class BookingService {
     public void expireHold(UUID orderId) {
         Optional<Order> found = orders.lock(orderId);
         Order o = found.isPresent() ? found.get() : null;
-        if (o == null || o.getStatus() != Order.Status.HOLD || o.getHoldExpiresAt().isAfter(clock.instant())) return;
+        if (o == null || o.getStatus() != Order.Status.HOLD
+                || o.getHoldExpiresAt().plusSeconds(PaymentService.LATE_TOLERANCE_SECONDS).isAfter(clock.instant())) return;
         close(o, Order.CancellationKind.UNPAID, Order.Status.EXPIRED, "Hết thời gian giữ chỗ", null);
     }
 
@@ -391,6 +402,11 @@ public class BookingService {
         }
         Order o = found.get();
         if (!o.isOpen()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đã kết thúc");
+        for (OrderLeg l : support.legs(o.getId())) {
+            if (l.getStatus() == OrderLeg.Status.RUNNING) {
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Máy đang chạy. Dừng máy trước rồi mới hủy đơn");
+            }
+        }
         Order.CancellationKind kind = storeFault ? Order.CancellationKind.STORE_FAULT : CancellationRules.cancel(o);
         close(o, kind, Order.Status.CANCELLED, reason, reason);
         audit.user("ORDER_CANCELLED_BY_STAFF", "order", orderId.toString(), reason, null,
@@ -416,6 +432,7 @@ public class BookingService {
         Order.CancellationKind before = o.getCancellationKind();
         o.setCancellationKind(Order.CancellationKind.STORE_FAULT);
         orders.saveAndFlush(o);
+        vouchers.releaseOnClose(o);   // lỗi cửa hàng mà máy chưa chạy: trả lại mã giảm giá như khi hủy vì lỗi cửa hàng
         events.record(o.getId(), "VIOLATION_WAIVED", o.getStatus(), o.getStatus(),
                 Map.of("from", before.name(), "reason", reason));
         audit.user("ORDER_VIOLATION_WAIVED", "order", orderId.toString(), reason,
@@ -438,7 +455,7 @@ public class BookingService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelLeg(Order o, OrderLeg leg, String why) {
-        if (leg.getStatus() == OrderLeg.Status.ACTIVATED) activation.revoke(leg, null, why);
+        if (leg.getStatus() == OrderLeg.Status.ACTIVATED) activation.revoke(leg, why);
         // Bỏ lượt đang gián đoạn mà máy vẫn bán tiếp: đồ có thể còn trong lồng (UAT G4).
         boolean drumCheck = leg.getStatus() == OrderLeg.Status.INTERRUPTED && leg.getStartedAt() != null
                 && support.reservation(leg).isActive();
@@ -478,15 +495,14 @@ public class BookingService {
                 Map.of("legNo", leg.getLegNo(), "machine", machines.findById(leg.getMachineId()).map(Machine::getCode).orElse("?")));
     }
 
-    /** Mọi chặng đã xong / bị hủy: đơn hoàn tất. */
+    /** Mọi chặng đã xong / bị hủy: đơn hoàn tất. Lượt bị gián đoạn còn chờ khách chạy lại hoặc bỏ (UAT G7). */
     @Transactional(propagation = Propagation.MANDATORY)
     public void completeIfDone(Order o) {
         if (!o.isOpen()) return;
         List<OrderLeg> legs = support.legs(o.getId());
         boolean closed = true;
         for (OrderLeg l : legs) {
-            boolean finished = l.getStatus() == OrderLeg.Status.DONE
-                    || l.getStatus() == OrderLeg.Status.CANCELLED || l.getStatus() == OrderLeg.Status.INTERRUPTED;
+            boolean finished = l.getStatus() == OrderLeg.Status.DONE || l.getStatus() == OrderLeg.Status.CANCELLED;
             if (!finished) {
                 closed = false;
                 break;
@@ -514,15 +530,17 @@ public class BookingService {
         Order o = found.isPresent() ? found.get() : null;
         if (o == null || (o.getStatus() != Order.Status.CONFIRMED && o.getStatus() != Order.Status.IN_PROGRESS)) return;
         Instant now = clock.instant();
-        if (!now.isAfter(o.getCheckinDeadlineAt())) return;
+        // Trả nốt sát hạn: tiền còn được nhận trễ thêm 30 giây rồi mở máy, chưa coi là không đến (UAT G17).
+        if (!now.isAfter(o.getCheckinDeadlineAt().plusSeconds(PaymentService.LATE_TOLERANCE_SECONDS))) return;
         List<OrderLeg> legs = support.legs(o.getId());
         if (anyLegRan(legs)) {
             return;
         }
-        // Vừa kích hoạt lần cuối trong ân hạn: khách còn thời hạn bấm START.
+        // Vừa kích hoạt lần cuối trong ân hạn: khách còn thời hạn bấm START (cộng ít giây chờ tin máy đã chạy).
         for (OrderLeg l : legs) {
             if (l.getStatus() == OrderLeg.Status.ACTIVATED
-                    && l.getActivationExpiresAt() != null && l.getActivationExpiresAt().isAfter(now)) {
+                    && l.getActivationExpiresAt() != null
+                    && l.getActivationExpiresAt().plus(MachineRunService.START_REPORT_GRACE).isAfter(now)) {
                 return;
             }
         }
@@ -602,7 +620,8 @@ public class BookingService {
             OrderLeg leg = legs.get(i);
             Machine m = chosen.get(i);
             if (!m.getMachineType().equals(leg.getMachineType())) throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH);
-            if (m.getPriceVnd() != leg.getPriceAmount()) {
+            // Giữ nguyên máy: giá lượt đã chốt lúc đặt, chủ đổi giá sau đó không ảnh hưởng (UAT G32).
+            if (!m.getId().equals(leg.getMachineId()) && m.getPriceVnd() != leg.getPriceAmount()) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Đổi giờ chỉ chọn được máy cùng giá");
             }
             Timeline.Window win = i == 0 ? Timeline.firstLeg(start, m.getCycleMinutes(), p)
@@ -634,7 +653,7 @@ public class BookingService {
         Instant now = clock.instant();
         for (OrderLeg leg : support.legs(o.getId())) {
             if (leg.notStarted()) {
-                if (leg.getStatus() == OrderLeg.Status.ACTIVATED) activation.revoke(leg, null, why);
+                if (leg.getStatus() == OrderLeg.Status.ACTIVATED) activation.revoke(leg, why);
                 leg.setStatus(OrderLeg.Status.CANCELLED);
                 support.release(leg);
             }

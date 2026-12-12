@@ -50,6 +50,7 @@ public class StaffOrderService {
     @Transactional
     public Order stop(UUID orderId, int legNo, boolean storeFault, String rawReason) {
         String reason = Reasons.require(rawReason);
+        support.lockSchedule();
         Order o = lockOrder(orderId);
         OrderLeg leg = leg(o, legNo);
         if (leg.getStatus() != OrderLeg.Status.RUNNING) {
@@ -62,11 +63,12 @@ public class StaffOrderService {
         }
         if (storeFault) {
             leg.setStatus(OrderLeg.Status.INTERRUPTED);
+            leg.setFinishedAt(clock.instant());
         } else {
-            leg.setStatus(OrderLeg.Status.AWAITING_UNLOAD);
+            // Lượt coi như đã dùng xong: báo khách lấy đồ, giặt + sấy thì mở máy sấy (UAT G6).
+            runs.finish(leg);
         }
         leg.setInterruptionReason(reason);
-        leg.setFinishedAt(clock.instant());
         if (online) {
             commands.send(commands.machineTarget(leg.getMachineId()), new DeviceCommandService.Spec("STOP", Map.of(),
                     DeviceCommand.Source.STAFF, reason, leg.getId(), null, null));
@@ -95,8 +97,8 @@ public class StaffOrderService {
         java.util.List<Machine> candidates = onlineAlternatives(leg);
         java.util.List<SwitchOption> result = new ArrayList<>();
         for (Machine m : candidates) {
-            Instant end = now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + p.getUnloadMinutes()
-                    + p.getCleanupMinutes()));
+            Instant end = now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + leg.getExtraMinutes()
+                    + p.getUnloadMinutes() + p.getCleanupMinutes()));
             ScheduleSnapshot snap = support.snapshot(java.util.List.of(m.getId()), now, end);
             if (!snap.free(m.getId(), now, end, o.getId())) {
                 continue;
@@ -120,8 +122,8 @@ public class StaffOrderService {
         Machine m = sameTypeSellable(machineId, leg);
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
-        Instant end = now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + p.getUnloadMinutes()
-                + p.getCleanupMinutes()));
+        Instant end = now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + leg.getExtraMinutes()
+                + p.getUnloadMinutes() + p.getCleanupMinutes()));
         if (!support.snapshot(java.util.List.of(machineId), now, end).free(machineId, now, end, o.getId())) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE);
         }
@@ -242,6 +244,7 @@ public class StaffOrderService {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE);
         }
         String from = machineCode(leg.getMachineId());
+        reassignment.releaseStart(leg, reason);
         support.move(leg, machineId, start, end);
         reassignment.applyMachine(o, leg, m, now);
         orders.saveAndFlush(o);

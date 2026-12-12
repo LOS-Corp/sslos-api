@@ -29,7 +29,10 @@ public class PayOsSync {
         if (payos.simulated()) return;
         List<Map<String, Object>> pending = jdbc.queryForList("select payos_order_code from payment_intents\n"
                 + "where status = 'PENDING' and gateway = 'PAYOS' and payos_order_code is not null\n"
-                + "  and expires_at > now() - interval '2 minutes'\n");
+                + "  and expires_at > now() - interval '2 minutes'\n"
+                + "union all select c.order_code from payment_intent_old_codes c\n"
+                + "join payment_intents i on i.id = c.payment_intent_id\n"
+                + "where i.status = 'PENDING' and c.gateway = 'PAYOS' and i.expires_at > now() - interval '2 minutes'\n");
         for (Map<String, Object> row : pending) {
             long code = ((Number) row.get("payos_order_code")).longValue();
             PayOsGateway.PaidLink paid = payos.paid(code);

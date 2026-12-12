@@ -504,9 +504,12 @@ public class AvailabilityService {
         return o.getPriceVnd() == null ? 0 : o.getPriceVnd();
     }
 
-    /** Kiosk: mỗi máy rảnh ngay hay rảnh lúc nào (trong {@code kioskMaxWaitMinutes}). */
+    /**
+     * Kiosk: mỗi máy rảnh ngay hay rảnh lúc nào (trong {@code kioskMaxWaitMinutes}). Giặt + sấy: máy sấy xét theo lúc giặt
+     * xong muộn nhất, đúng khoảng sẽ giữ khi tạo đơn (UAT G31); {@code washerId} null = chưa chọn máy giặt.
+     */
     @Transactional(readOnly = true)
-    public List<Option> walkIn(Order.Service service) {
+    public List<Option> walkIn(Order.Service service, UUID washerId) {
         StoreSettings s = store.settings();
         OrderPolicy p = OrderPolicy.from(s, 100);
         Instant now = clock.instant();
@@ -520,11 +523,33 @@ public class AvailabilityService {
         ScheduleSnapshot snap = support.snapshot(idsOf(sellable), now.minusSeconds(3600),
                 latest.plus(Duration.ofHours(8)));
         StoreCalendar cal = store.calendar();
+        // Giặt + sấy: lúc bắt đầu giặt muộn nhất và chu kỳ của máy giặt đã chọn (chưa chọn: máy giặt lâu nhất, chạy ngay).
+        Instant washStart = now.plus(Duration.ofMinutes(com.laundry.store.StoreSettings.PAYMENT_HOLD_MINUTES));
+        int washMinutes = 0;
+        for (Machine m : sellable) {
+            if (service != Order.Service.WASH_DRY || m.getMachineType() != Machine.Type.WASHER) continue;
+            if (m.getId().equals(washerId)) {
+                washMinutes = m.getCycleMinutes();
+                Instant at = snap.earliestFree(m.getId(), now, latest, walkInLength(m.getCycleMinutes(), p));
+                if (at != null && at.isAfter(now.plusSeconds(30))) washStart = at;
+                break;
+            }
+            washMinutes = Math.max(washMinutes, m.getCycleMinutes());
+        }
         List<Option> out = new ArrayList<>();
         for (Machine m : sellable) {
             if (!devices.isOnline(m.getId())) {
                 out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
                         m.getPriceVnd(), false, "Máy đang mất kết nối", null, false));
+                continue;
+            }
+            if (service == Order.Service.WASH_DRY && m.getMachineType() == Machine.Type.DRYER) {
+                Timeline.Window w = Timeline.dryerAfterWash(washStart, washMinutes, m.getCycleMinutes(), p);
+                String busy = null;
+                if (!snap.free(m.getId(), w.getStart(), w.getEnd(), null)) busy = "Máy đã có lượt khác lúc giặt xong";
+                else if (!cal.fitsOpen(w.getStart(), w.getUnloadEnd())) busy = "Không kịp xong trước giờ đóng cửa";
+                out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
+                        m.getPriceVnd(), busy == null, busy, busy == null ? w.getStart() : null, busy == null));
                 continue;
             }
             Duration length = walkInLength(m.getCycleMinutes(), p);

@@ -78,29 +78,8 @@ public class ActivationService {
                 && !support.tryResize(leg, now, support.reservation(leg).getEndsAt())) {
             return new Result(false, m.getCode(), null, "Máy " + m.getCode() + " đang bận");
         }
-        UUID authorizationId = UUID.randomUUID();
-        Map<String, Object> fields = new LinkedHashMap<>();
-        fields.put("authorizationId", authorizationId.toString());
-        fields.put("bookingId", order.getId().toString());
-        fields.put("expiresInSeconds", windowMinutes * 60);
-        int cycleSeconds = (leg.getCycleMinutes() + leg.getExtraMinutes()) * 60;
-        if (m.getMachineType() == Machine.Type.DRYER) {
-            fields.put("cycleSeconds", cycleSeconds);
-        } else {
-            int spin = Math.min(SPIN_SECONDS, Math.max(0, cycleSeconds - 60));
-            fields.put("program", Map.of("code", "WASH_STD", "washSeconds", Math.max(60, cycleSeconds - spin),
-                    "spinSeconds", spin, "drumRunSeconds", DRUM_RUN_SECONDS, "drumPauseSeconds", DRUM_PAUSE_SECONDS,
-                    "timeDivisor", mqtt.effectiveTimeDivisor()));
-        }
-        DeviceCommandService.Target target;
-        try {
-            target = commands.machineTarget(m.getId());
-        } catch (RuntimeException e) {
-            return new Result(false, m.getCode(), null, "Máy " + m.getCode() + " chưa gắn bo mạch");
-        }
-        boolean sent = commands.trySend(target, new DeviceCommandService.Spec(authorizationId, "AUTHORIZE_START", fields,
-                source, reason, leg.getId(), null, kioskId));
-        if (!sent) return new Result(false, m.getCode(), null, "Máy " + m.getCode() + " đang mất kết nối");
+        String problem = authorize(order, leg, m, windowMinutes * 60L, source, kioskId, reason);
+        if (problem != null) return new Result(false, m.getCode(), null, problem);
 
         Instant expires = now.plusSeconds(windowMinutes * 60L);
         leg.setStatus(OrderLeg.Status.ACTIVATED);
@@ -120,12 +99,65 @@ public class ActivationService {
         return new Result(true, m.getCode(), expires, null);
     }
 
-    /** Thu hồi quyền bấm START trên máy (best effort). */
-    public void revoke(OrderLeg leg, UUID authorizationId, String reason) {
+    /**
+     * Khách quét lại khi lượt đang mở: bo có thể đã mất quyền START (khởi động lại, rớt mạng) mà không báo. Thu quyền cũ rồi
+     * mở lại với đúng thời gian còn lại; bo không nhận quyền mới khi quyền cũ còn hạn (UAT G25).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Result reopen(Order order, OrderLeg leg, DeviceCommand.Source source, UUID kioskId, String reason) {
+        Instant now = clock.instant();
+        Machine m = machines.findById(leg.getMachineId()).get();
+        long seconds = java.time.Duration.between(now, leg.getActivationExpiresAt()).toSeconds();
+        // Vừa mở xong (quét hai lần liền nhau): bo đang giữ quyền, không gửi lại.
+        boolean justOpened = leg.getActivatedAt() != null && leg.getActivatedAt().isAfter(now.minusSeconds(10));
+        if (seconds < 1 || justOpened) return new Result(true, m.getCode(), leg.getActivationExpiresAt(), null);
+        revoke(leg, "Mở lại");
+        String problem = authorize(order, leg, m, seconds, source, kioskId, reason);
+        if (problem != null) return new Result(false, m.getCode(), null, problem);
+        leg.setActivatedAt(now);
+        return new Result(true, m.getCode(), leg.getActivationExpiresAt(), null);
+    }
+
+    /** Gửi AUTHORIZE_START; trả về lý do khi không gửi được, null khi đã gửi. */
+    private String authorize(Order order, OrderLeg leg, Machine m, long seconds, DeviceCommand.Source source, UUID kioskId,
+                             String reason) {
+        UUID authorizationId = UUID.randomUUID();
+        Map<String, Object> fields = new LinkedHashMap<>();
+        fields.put("authorizationId", authorizationId.toString());
+        fields.put("bookingId", order.getId().toString());
+        fields.put("expiresInSeconds", seconds);
+        int cycleSeconds = (leg.getCycleMinutes() + leg.getExtraMinutes()) * 60;
+        if (m.getMachineType() == Machine.Type.DRYER) {
+            fields.put("cycleSeconds", cycleSeconds);
+        } else {
+            int spin = Math.min(SPIN_SECONDS, Math.max(0, cycleSeconds - 60));
+            fields.put("program", Map.of("code", "WASH_STD", "washSeconds", Math.max(60, cycleSeconds - spin),
+                    "spinSeconds", spin, "drumRunSeconds", DRUM_RUN_SECONDS, "drumPauseSeconds", DRUM_PAUSE_SECONDS,
+                    "timeDivisor", mqtt.effectiveTimeDivisor()));
+        }
+        DeviceCommandService.Target target;
         try {
+            target = commands.machineTarget(m.getId());
+        } catch (RuntimeException e) {
+            return "Máy " + m.getCode() + " chưa gắn bo mạch";
+        }
+        boolean sent = commands.trySend(target, new DeviceCommandService.Spec(authorizationId, "AUTHORIZE_START", fields,
+                source, reason, leg.getId(), null, kioskId));
+        return sent ? null : "Máy " + m.getCode() + " đang mất kết nối";
+    }
+
+    /**
+     * Thu hồi quyền bấm START của chặng trên máy đang gán (gọi trước khi đổi máy). Phải gửi đúng mã quyền: bo bỏ qua mã
+     * khác, và còn quyền cũ thì bo từ chối khách sau (UAT G24).
+     */
+    public void revoke(OrderLeg leg, String reason) {
+        try {
+            DeviceCommand last = commands.lastAuthorization(leg.getId());
+            if (last == null) return;
             DeviceCommandService.Target target = commands.machineTarget(leg.getMachineId());
+            if (!target.getDeviceId().equals(last.getDeviceId())) return;
             commands.trySend(target, DeviceCommandService.Spec.system("REVOKE_START",
-                    Map.of("authorizationId", String.valueOf(authorizationId), "reason", reason)));
+                    Map.of("authorizationId", last.getId().toString(), "reason", reason)));
         } catch (RuntimeException e) {
             log.debug("revoke on {} skipped: {}", leg.getMachineId(), e.getMessage());
         }

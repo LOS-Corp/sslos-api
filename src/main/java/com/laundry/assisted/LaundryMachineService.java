@@ -389,7 +389,7 @@ public class LaundryMachineService {
                 startRequest(e, run, b);
                 break;
             case "STARTED":
-                started(e, run);
+                started(e.getDeviceId(), run);
                 break;
             case "AUTH_ACK":
                 if (!b.path("success").asBoolean(false)) {
@@ -445,7 +445,7 @@ public class LaundryMachineService {
         return !found.get().isOpen();
     }
 
-    private void started(DeviceEvents.Auth e, LaundryMachineRun run) {
+    private void started(String deviceId, LaundryMachineRun run) {
         if (run.getStatus() != LaundryMachineRun.Status.AUTHORIZED) return;
         Instant now = clock.instant();
         run.setStatus(LaundryMachineRun.Status.RUNNING);
@@ -461,7 +461,7 @@ public class LaundryMachineService {
                 reservations.saveAndFlush(r);
             }
         }
-        events.device(run.getOrderId(), "LAUNDRY_MACHINE_STARTED", e.getDeviceId(), Map.of("step", run.getStep().name(),
+        events.device(run.getOrderId(), "LAUNDRY_MACHINE_STARTED", deviceId, Map.of("step", run.getStep().name(),
                 "machine", code(run.getMachineId()), "expectedEnd", run.getExpectedEndAt().toString()));
         realtime.machineChanged(run.getMachineId(), "LAUNDRY_RUNNING");
     }
@@ -483,6 +483,12 @@ public class LaundryMachineService {
         boolean running = b.path("running").asBoolean(false);
         String runId = b.path("runId").asString("");
         Instant now = clock.instant();
+        if (running && !runId.isEmpty()) {
+            // Mất tin STARTED nhưng máy đang chạy đúng mẻ này: ghi nhận đã chạy (UAT G26).
+            for (LaundryMachineRun r : runs.findByMachineIdAndStatusIn(e.getMachineId(), EnumSet.of(LaundryMachineRun.Status.AUTHORIZED))) {
+                if (runId.equals(r.getId().toString())) started(e.getDeviceId(), runs.lock(r.getId()).get());
+            }
+        }
         for (LaundryMachineRun r : runs.findByMachineIdAndStatusIn(e.getMachineId(), EnumSet.of(LaundryMachineRun.Status.RUNNING))) {
             if (!runId.isEmpty() && !runId.equals(r.getId().toString())) continue;
             LaundryMachineRun run = runs.lock(r.getId()).get();

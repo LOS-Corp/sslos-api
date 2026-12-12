@@ -382,7 +382,7 @@ public class PriceProfileService {
         Set<Integer> seen = new HashSet<>();
         for (PackView p : list) {
             if (p.getMinutes() < 1 || p.getMinutes() > 120) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Gói thêm từ 1 đến 120 phút");
-            if (p.getPriceVnd() < 1000) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giá gói thêm tối thiểu 1.000đ");
+            if (p.getPriceVnd() < 2000) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giá gói thêm tối thiểu 2.000đ");
             if (!seen.add(p.getMinutes())) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Hai gói thêm trùng " + p.getMinutes() + " phút");
         }
         List<PackView> sorted = new ArrayList<>(list);

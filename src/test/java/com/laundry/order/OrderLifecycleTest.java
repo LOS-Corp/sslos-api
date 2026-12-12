@@ -114,10 +114,10 @@ class OrderLifecycleTest {
         assertThat(o.getStatus()).isEqualTo(Order.Status.IN_PROGRESS);
 
         washer.setStatus(OrderLeg.Status.ACTIVATED);
-        washer.setActivationExpiresAt(NOW.minusSeconds(1));
+        washer.setActivationExpiresAt(NOW.minusSeconds(60));
         booking.noShow(o.getId());
         assertThat(o.getStatus()).isEqualTo(Order.Status.NO_SHOW);
-        verify(activation).revoke(eq(washer), any(), any());
+        verify(activation).revoke(eq(washer), any());
     }
 
     /** TR-04: mọi chặng xong hoặc bị hủy và có ít nhất một chặng DONE thì COMPLETED; không chặng nào DONE thì không. */

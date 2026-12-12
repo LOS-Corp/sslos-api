@@ -13,6 +13,8 @@ public interface DeviceCommandRepository extends JpaRepository<DeviceCommand, UU
 
     Page<DeviceCommand> findByDeviceIdOrderByCreatedAtDesc(String deviceId, Pageable pageable);
 
+    java.util.Optional<DeviceCommand> findFirstByOrderLegIdAndCommandTypeOrderByCreatedAtDesc(UUID orderLegId, String commandType);
+
     boolean existsByOrderLegIdAndCommandTypeAndStatusNotAndCreatedAtAfter(UUID orderLegId, String commandType,
                                                                          DeviceCommand.Status status, Instant after);
 

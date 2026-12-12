@@ -80,8 +80,8 @@ public class PayOsGateway {
         this.mapper = mapper;
         this.simulationEnabled = simulationEnabled;
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5)).build());
-        factory.setReadTimeout(Duration.ofSeconds(10));
+                .connectTimeout(Duration.ofSeconds(2)).build());
+        factory.setReadTimeout(Duration.ofSeconds(4));
         this.http = RestClient.builder().baseUrl(props.getBaseUrl() == null ? "https://api-merchant.payos.vn"
                 : props.getBaseUrl().replaceAll("/+$", "")).requestFactory(factory).build();
     }

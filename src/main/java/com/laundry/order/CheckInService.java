@@ -198,6 +198,7 @@ public class CheckInService {
         }
         Instant now = clock.instant();
         Machine target = machines.findById(alt.getMachineId()).get();
+        reassignment.releaseStart(leg, "Đổi sang máy " + target.getCode());
         support.move(leg, alt.getMachineId(), now, support.reservation(leg).getEndsAt());
         // Máy cùng giá nhưng có thể khác chu kỳ / sức chứa: chặng chạy theo máy mới.
         reassignment.applyMachine(leg, target);
@@ -235,6 +236,13 @@ public class CheckInService {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Không còn chặng nào chờ kích hoạt");
         }
         OrderLeg leg = current;
+        for (OrderLeg l : legs) {
+            if (l.getLegNo() < leg.getLegNo() && l.getStatus() == OrderLeg.Status.INTERRUPTED) {
+                // Máy giặt hỏng giữa chừng: kiosk mở màn chạy lại / bỏ lượt khi gặp mã này (UAT G15).
+                throw new BusinessException(ErrorCode.ORDER_STATE,
+                        "Máy " + code(l) + " dừng giữa chừng. Mời chọn chạy lại miễn phí hoặc bỏ lượt này");
+            }
+        }
         boolean dryerOfCombo = o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2;
         if (dryerOfCombo && leg.getStartDeadlineAt() == null) {
             return new Result(Outcome.WAITING_WASHER, o, code(leg), null, null, List.of(),
@@ -242,7 +250,7 @@ public class CheckInService {
         }
         if (!dryerOfCombo && now.isBefore(o.getCheckinOpensAt())) {
             return new Result(Outcome.TOO_EARLY, o, code(leg), o.getCheckinOpensAt(), null, List.of(),
-                    "Chưa đến giờ, mời quay lại lúc " + hhmm(o.getCheckinOpensAt()));
+                    "Chưa đến giờ, mời quay lại lúc " + when(o.getCheckinOpensAt(), now));
         }
         Instant deadline = leg.getStartDeadlineAt() != null ? leg.getStartDeadlineAt() : o.getCheckinDeadlineAt();
         // Máy sấy chưa mở được vì mất kết nối: MachineRunService.activateDryerIfDue tự mở và tính lại hạn khi máy nối lại.
@@ -257,6 +265,11 @@ public class CheckInService {
         }
         if (leg.getStatus() == OrderLeg.Status.ACTIVATED && leg.getActivationExpiresAt() != null
                 && leg.getActivationExpiresAt().isAfter(now)) {
+            ActivationService.Result again = activation.reopen(o, leg, source, kioskId, reason);
+            if (!again.isOk()) {
+                return new Result(Outcome.MACHINE_PROBLEM, o, code(leg), null, null, List.of(),
+                        again.getProblem() + ", mời quét lại vé sau ít giây");
+            }
             return new Result(Outcome.ALREADY_ACTIVATED, o, code(leg), leg.getActivationExpiresAt(), null, List.of(),
                     "Mời ra máy số " + code(leg) + " bấm START");
         }
@@ -289,7 +302,7 @@ public class CheckInService {
             if (!snap.free(leg.getMachineId(), now, support.reservation(leg).getStartsAt(), o.getId())) {
                 return new Result(Outcome.MACHINE_BUSY, o, code(leg), support.reservation(leg).getStartsAt(), null,
                         alternatives(o, leg), "Máy số " + code(leg) + " đang bận, rảnh lúc "
-                        + hhmm(support.reservation(leg).getStartsAt()));
+                        + when(support.reservation(leg).getStartsAt(), now));
             }
         }
         if (!o.fullyPaid()) {
@@ -298,7 +311,7 @@ public class CheckInService {
                 o.setCheckedInAt(now);
             }
             PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.BALANCE, o.remainingAmount(), false, expires);
-            return new Result(Outcome.PAYMENT_REQUIRED, o, code(leg), expires, intent, List.of(),
+            return new Result(Outcome.PAYMENT_REQUIRED, o, code(leg), intent.getExpiresAt(), intent, List.of(),
                     "Còn phải trả, quét QR để thanh toán");
         }
         int window;
@@ -432,6 +445,13 @@ public class CheckInService {
         // Kèm ngày: khách có thể quay lại hôm sau.
         return t == null ? "" : " lúc " + java.time.format.DateTimeFormatter.ofPattern("HH:mm 'ngày' dd/MM")
                 .withZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).format(t);
+    }
+
+    /** Giờ, kèm ngày khi không phải hôm nay (UAT G60). */
+    static String when(Instant t, Instant now) {
+        java.time.ZoneId zone = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
+        if (t.atZone(zone).toLocalDate().equals(now.atZone(zone).toLocalDate())) return hhmm(t);
+        return java.time.format.DateTimeFormatter.ofPattern("HH:mm 'ngày' dd/MM").withZone(zone).format(t);
     }
 
     private static String hhmm(Instant t) {

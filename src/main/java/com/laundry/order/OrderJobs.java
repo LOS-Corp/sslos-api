@@ -42,7 +42,9 @@ public class OrderJobs {
     @Scheduled(fixedDelay = 15_000, initialDelay = 20_000)
     public void tick() {
         Instant now = clock.instant();
-        each("hold", orders.expiredHolds(now), new Consumer<UUID>() {
+        // Tiền chuyển khoản về trễ ít giây vẫn nhận: chờ qua khoảng đó mới đóng đơn (UAT G17).
+        Instant late = now.minusSeconds(PaymentService.LATE_TOLERANCE_SECONDS);
+        each("hold", orders.expiredHolds(late), new Consumer<UUID>() {
             @Override
             public void accept(UUID id) {
                 booking.expireHold(id);
@@ -55,7 +57,7 @@ public class OrderJobs {
             }
         });
         List<UUID> noShows = orders.pastDeadlineNotStarted(List.of(Order.Status.CONFIRMED, Order.Status.IN_PROGRESS),
-                now);
+                late);
         each("no-show", noShows, new Consumer<UUID>() {
             @Override
             public void accept(UUID id) {
@@ -72,10 +74,10 @@ public class OrderJobs {
                 runs.expireActivation(id);
             }
         });
-        // Máy sấy (chặng 2) đã có hạn bắt đầu mà chưa kích hoạt lần nào.
+        // Máy sấy (chặng 2) đã có hạn bắt đầu mà chưa mở, hoặc mở rồi nhưng máy từ chối / lượt đổi sang máy khác (UAT G16).
         List<UUID> dryers = new ArrayList<>();
         for (OrderLeg l : legs.withStatus(OrderLeg.Status.SCHEDULED)) {
-            if (l.getLegNo() == 2 && l.getStartDeadlineAt() != null && l.getActivationCount() == 0) {
+            if (l.getLegNo() == 2 && l.getStartDeadlineAt() != null) {
                 dryers.add(l.getId());
             }
         }

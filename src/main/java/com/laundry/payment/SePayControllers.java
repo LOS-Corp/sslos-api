@@ -109,7 +109,10 @@ public final class SePayControllers {
             String type = body.path("notification_type").asString("");
             String eventKey = "sepay:" + type + ":" + invoice + ":" + body.path("transaction").path("transaction_id").asString("");
             List<Long> ids = jdbc.queryForList("insert into payment_webhook_events (provider, event_key, signature_valid, payload)\n"
-                    + "values ('SEPAY', ?, ?, cast(? as jsonb)) on conflict (provider, event_key) do nothing returning id\n",
+                    + "values ('SEPAY', ?, ?, cast(? as jsonb)) on conflict (provider, event_key) do update set\n"
+                    + "  signature_valid = excluded.signature_valid, payload = excluded.payload, error = null\n"
+                    + "where payment_webhook_events.processed_at is null\n"
+                    + "  and (excluded.signature_valid or not payment_webhook_events.signature_valid) returning id\n",
                     Long.class, eventKey, valid, mapper.writeValueAsString(body));
             if (ids.isEmpty()) return ResponseEntity.ok(Map.of("success", true, "duplicate", true));
             long eventId = ids.get(0);
@@ -131,6 +134,7 @@ public final class SePayControllers {
                 String message = String.valueOf(e.getMessage());
                 jdbc.update("update payment_webhook_events set error = ? where id = ?",
                         message.substring(0, Math.min(500, message.length())), eventId);
+                return ResponseEntity.internalServerError().body(Map.of("success", false));
             }
             return ResponseEntity.ok(Map.of("success", true));
         }
@@ -167,7 +171,10 @@ public final class SePayControllers {
             if (gateways.simulated() || !sepay.configured()) return;
             List<Map<String, Object>> pending = jdbc.queryForList("select payos_order_code, gateway_amount, created_at from payment_intents\n"
                     + "where status = 'PENDING' and gateway = 'SEPAY' and payos_order_code is not null\n"
-                    + "  and expires_at > now() - interval '2 minutes'\n");
+                    + "  and expires_at > now() - interval '2 minutes'\n"
+                    + "union all select c.order_code, i.gateway_amount, i.created_at from payment_intent_old_codes c\n"
+                    + "join payment_intents i on i.id = c.payment_intent_id\n"
+                    + "where i.status = 'PENDING' and c.gateway = 'SEPAY' and i.expires_at > now() - interval '2 minutes'\n");
             for (Map<String, Object> row : pending) {
                 long code = ((Number) row.get("payos_order_code")).longValue();
                 long expected = ((Number) row.get("gateway_amount")).longValue();

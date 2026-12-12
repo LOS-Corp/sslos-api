@@ -161,6 +161,8 @@ public class MachineSwitchService {
                 MachineSwitch.Status.PENDING_PAYMENT);
         for (MachineSwitch s : pendingSwitches) {
             s.setStatus(MachineSwitch.Status.EXPIRED);
+            // QR chênh lệch cũ không còn trả được (UAT G20).
+            if (s.getPaymentIntentId() != null) payments.cancelIntent(s.getPaymentIntentId());
         }
 
         MachineSwitch change = new MachineSwitch();
@@ -225,7 +227,6 @@ public class MachineSwitchService {
             return;
         }
         OrderLeg leg = legs.lock(change.getOrderLegId()).get();
-        o.setTotalAmount(o.getTotalAmount() + change.getPriceDiff());
         String problem;
         if (!o.isOpen() || !leg.notStarted()) {
             problem = "Lượt đã chạy hoặc đơn đã kết thúc";
@@ -239,16 +240,20 @@ public class MachineSwitchService {
         if (problem != null) {
             change.setStatus(MachineSwitch.Status.FAILED);
             change.setNote(problem);
-            o.setTotalAmount(o.getTotalAmount() - change.getPriceDiff());
-            // Không hoàn tiền: khách đã trả phần chênh thì gửi báo lỗi loại Hoàn tiền, chủ cửa hàng xử lý.
+            // Không hoàn tiền tự động. Đơn còn nợ thì phần chênh đã trả được trừ vào nợ; chỉ phần dư mới cần báo lỗi Hoàn tiền.
+            long extra = Math.min(change.getPriceDiff(), Math.max(0, o.getPaidAmount() - o.getTotalAmount()));
+            long usedForDebt = change.getPriceDiff() - extra;
+            String money = (usedForDebt > 0 ? Money.format(usedForDebt) + " vừa trả đã trừ vào phần còn phải trả của đơn. " : "")
+                    + (extra > 0 ? CancellationRules.MONEY_HELP + "." : "");
             notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đơn " + o.getCode() + ": chưa đổi được máy",
-                    "Không đổi được máy: " + problem + ". " + CancellationRules.MONEY_HELP + ".", null,
+                    "Không đổi được máy: " + problem + ". " + money.trim(), null,
                     "SWITCH_FAILED:" + change.getId());
             events.record(o.getId(), "MACHINE_SWITCH_FAILED", o.getStatus(), o.getStatus(), Map.of("why", problem));
             orders.saveAndFlush(o);
             return;
         }
         Machine target = machines.findById(change.getToMachineId()).get();
+        o.setTotalAmount(o.getTotalAmount() + change.getPriceDiff());
         leg.setPriceAmount(target.getPriceVnd());
         apply(o, leg, change);
     }
@@ -259,6 +264,7 @@ public class MachineSwitchService {
         MachineReservation r = support.reservation(leg);
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
+        reassignment.releaseStart(leg, "Đổi sang máy " + target.getCode());
         support.move(leg, target.getId(), start, reassignment.endOn(o, leg, target, r.getEndsAt(), now));
         reassignment.applyMachine(o, leg, target, now);
         change.setStatus(MachineSwitch.Status.APPLIED);
@@ -279,7 +285,8 @@ public class MachineSwitchService {
         r.setKioskId(change.getKioskId());
         r.setReporterRole(IssueReport.ReporterRole.CUSTOMER);
         r.setCategory(IssueReport.Category.MACHINE_ERROR);
-        r.setTarget(IssueReport.routeFor(IssueReport.Category.MACHINE_ERROR, IssueReport.ReporterRole.CUSTOMER));
+        // Khách được hứa "Cửa hàng sẽ được báo": gửi tới cửa hàng, không theo định tuyến báo lỗi kỹ thuật (UAT G73).
+        r.setTarget(IssueReport.Target.STORE);
         r.setMachineId(change.getFromMachineId());
         r.setOrderId(o.getId());
         r.setDescription("Khách đổi máy vì máy " + fromCode + " bị hư (đơn " + o.getCode() + "). Kiểm tra lại máy.");
@@ -361,7 +368,7 @@ public class MachineSwitchService {
             if (!devices.isOnline(m.getId())) {
                 continue;
             }
-            Instant end = rerunEnd(o, m, now);
+            Instant end = rerunEnd(o, leg, m, now);
             ScheduleSnapshot snap = support.snapshot(List.of(m.getId()), now, end);
             if (!snap.free(m.getId(), now, end, o.getId())) {
                 continue;
@@ -383,9 +390,11 @@ public class MachineSwitchService {
         return result;
     }
 
-    private Instant rerunEnd(Order o, Machine m, Instant now) {
+    /** Tính cả phút sấy khách đã mua thêm: máy chạy đủ số phút đó (UAT G28). */
+    private Instant rerunEnd(Order o, OrderLeg leg, Machine m, Instant now) {
         OrderPolicy p = support.policy(o);
-        return now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + p.getUnloadMinutes() + p.getCleanupMinutes()));
+        return now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + leg.getExtraMinutes()
+                + p.getUnloadMinutes() + p.getCleanupMinutes()));
     }
 
     /** Máy hỏng giữa chừng: chạy lại miễn phí trên máy khác ngay bây giờ (như nhân viên làm ở §12), kích hoạt luôn. */
@@ -399,7 +408,7 @@ public class MachineSwitchService {
         String from = machineCode(fromId);
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
-        support.moveReleased(leg, m.getId(), now, rerunEnd(o, m, now));
+        support.moveReleased(leg, m.getId(), now, rerunEnd(o, leg, m, now));
         leg.setStatus(OrderLeg.Status.SCHEDULED);
         leg.setCycleMinutes(m.getCycleMinutes());
         leg.setCapacityKg(m.getCapacityKg());

@@ -254,6 +254,9 @@ public class VoucherService {
         if (o.getService() == Order.Service.LAUNDRY) return new Reward(null, null);
         Voucher existing = lockBySourceOrder(o.getId());
         boolean printed = existing != null && existing.getStatus() == Voucher.Status.PENDING;
+        if (existing != null && existing.getStatus() == Voucher.Status.REVOKED) {
+            return new Reward(null, "Đơn có đồ bỏ quên nhân viên đã cất giữ nên không nhận mã giảm giá.");
+        }
         if (existing != null && !printed) return new Reward(existing, null);
         // Mã đã in trên hoá đơn vẫn được kích hoạt dù chủ cửa hàng vừa tắt chương trình (đã hứa với khách).
         if (!printed && !s.isCheckoutRewardEnabled()) return new Reward(null, null);
@@ -742,9 +745,14 @@ public class VoucherService {
     /** Mã đang được đơn {@code o} dùng: về lại ISSUED. */
     private boolean giveBack(Voucher v, Order o) {
         if (v.getStatus() != Voucher.Status.USED || !o.getId().equals(v.getUsedOrderId())) return false;
-        v.setStatus(Voucher.Status.ISSUED);
         v.setUsedOrderId(null);
         v.setUsedAt(null);
+        // Trong lúc mã gắn ở đơn này, nhân viên đã cất đồ bỏ quên của đơn sinh ra mã: thu hồi, không trả lại.
+        if (v.getSourceOrderId() != null && !foundItems.findByOrderIdOrderByFoundAt(v.getSourceOrderId()).isEmpty()) {
+            revoke(v, o, "Đơn nhận mã có đồ bỏ quên nhân viên đã cất giữ");
+            return false;
+        }
+        v.setStatus(Voucher.Status.ISSUED);
         vouchers.saveAndFlush(v);
         return true;
     }
@@ -756,7 +764,7 @@ public class VoucherService {
             o.setDepositAmount(total);
         } else {
             OrderPolicy p = support.policy(o);
-            o.setDepositAmount(Math.min(total, Money.percentRoundedUp(total, p.getDepositPercent(), p.getDepositRoundingVnd())));
+            o.setDepositAmount(BookingSupport.deposit(total, p));
         }
     }
 

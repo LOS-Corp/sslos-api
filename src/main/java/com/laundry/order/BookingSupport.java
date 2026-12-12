@@ -36,12 +36,25 @@ public class BookingSupport {
     private final com.laundry.realtime.RealtimePublisher realtime;
     private final Clock clock;
 
+    /** Khóa lịch của cửa hàng. Thứ tự khóa ở mọi nơi: lịch, đơn, lượt, phiếu thu. */
+    public static final String LOCK_SCHEDULE = "select pg_advisory_xact_lock(424242)";
+
+    /** Mỗi lần thu qua cổng thanh toán tối thiểu bấy nhiêu. */
+    public static final long MIN_PAYMENT_VND = 2000;
+
+    /** Tiền giữ chỗ của tổng {@code total}: theo tỷ lệ của đơn, không dưới mức thu tối thiểu; phần còn lại quá nhỏ thì thu đủ. */
+    public static long deposit(long total, OrderPolicy p) {
+        long d = com.laundry.common.Money.percentRoundedUp(total, p.getDepositPercent(), p.getDepositRoundingVnd());
+        d = Math.min(total, Math.max(d, MIN_PAYMENT_VND));
+        return total - d < MIN_PAYMENT_VND ? total : d;
+    }
+
     /**
      * Mọi thao tác đổi lịch máy chạy tuần tự (một cửa hàng, lượng đặt nhỏ): tránh hai người cùng giữ một máy và
      * tránh vượt hạn mức đặt trước khi đặt đồng thời. EXCLUDE constraint ở DB vẫn là lớp chặn cuối.
      */
     public void lockSchedule() {
-        jdbc.getJdbcTemplate().queryForObject("select pg_advisory_xact_lock(424242)", Object.class);
+        jdbc.getJdbcTemplate().queryForObject(LOCK_SCHEDULE, Object.class);
     }
 
     public OrderPolicy policy(Order o) {
@@ -202,6 +215,7 @@ public class BookingSupport {
      * (FK kép ON UPDATE CASCADE), nên cập nhật bằng SQL rồi nạp lại entity.
      */
     public void move(OrderLeg leg, UUID machineId, Instant start, Instant end) {
+        releaseExpiredHolds(machineId, start, end, leg.getOrderId());
         move(leg, machineId, start, end, false);
     }
 

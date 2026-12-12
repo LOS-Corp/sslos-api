@@ -293,8 +293,9 @@ public class KioskController {
 
     @GetMapping("/machines")
     @Operation(summary = "Máy cho đặt ngay: rảnh ngay hoặc rảnh lúc HH:MM (chờ tối đa 30 phút)")
-    public List<AvailabilityService.Option> machines(@RequestParam Order.Service service) {
-        return availability.walkIn(service);
+    public List<AvailabilityService.Option> machines(@RequestParam Order.Service service,
+                                                     @RequestParam(required = false) UUID washerId) {
+        return availability.walkIn(service, washerId);
     }
 
     @PostMapping("/walk-in")

@@ -161,12 +161,15 @@ class PayOsSyncTest {
         intent.setStatus(PaymentIntent.Status.PENDING);
         intent.setGatewayAmount(30000);
         intent.setExpiresAt(now.plusSeconds(60));
-        when(intents.lockByOrderCode(100000161L)).thenReturn(Optional.of(intent));
+        when(intents.idByOrderCode(100000161L)).thenReturn(Optional.of(intent.getId()));
+        when(intents.orderIdOf(intent.getId())).thenReturn(Optional.of(intent.getOrderId()));
+        when(intents.lock(intent.getId())).thenReturn(Optional.of(intent));
         when(orders.lock(intent.getOrderId())).thenReturn(Optional.of(order));
         when(jdbc.queryForList(anyString(), eq(UUID.class), eq("PAYOS"), eq("FT2634800001")))
                 .thenReturn(List.of()).thenReturn(List.of(UUID.randomUUID()));
         PaymentService service = new PaymentService(intents, saved, orders, mock(WalletService.class),
                 mock(PaymentGateways.class), mock(PaymentRedirects.class), mock(ApplicationEventPublisher.class), jdbc,
+                mock(org.springframework.transaction.PlatformTransactionManager.class),
                 Clock.fixed(now, ZoneOffset.UTC));
         response = link("PAID", 30000, ONE_TRANSFER);
 

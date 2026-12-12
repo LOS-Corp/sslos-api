@@ -70,7 +70,7 @@ public class SePayGateway {
     private final ObjectMapper mapper;
     private final RestClient http;
     /** Như trình duyệt gửi form, nhưng không đi theo chuyển hướng (để đọc Location). */
-    private final HttpClient browser = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
+    private final HttpClient browser = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
             .followRedirects(HttpClient.Redirect.NEVER).build();
 
     public SePayGateway(SePayProperties props, ObjectMapper mapper) {
@@ -78,8 +78,8 @@ public class SePayGateway {
         props.invoicePrefix();   // tiền tố sai thì dừng ngay lúc khởi động
         this.mapper = mapper;
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5)).build());
-        factory.setReadTimeout(Duration.ofSeconds(10));
+                .connectTimeout(Duration.ofSeconds(2)).build());
+        factory.setReadTimeout(Duration.ofSeconds(4));
         this.http = RestClient.builder().baseUrl(props.apiBaseUrl()).requestFactory(factory).build();
     }
 
@@ -183,7 +183,7 @@ public class SePayGateway {
         }
         try {
             HttpResponse<Void> res = browser.send(HttpRequest.newBuilder(URI.create(props.checkoutUrl()))
-                    .timeout(Duration.ofSeconds(10))
+                    .timeout(Duration.ofSeconds(4))
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(), HttpResponse.BodyHandlers.discarding());
             // Giá trị đầu tiên của header Location (nếu có).

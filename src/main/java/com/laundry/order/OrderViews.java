@@ -317,7 +317,8 @@ public class OrderViews {
         // Phiếu thu đang chờ trả: lấy phiếu cuối cùng trong danh sách.
         PaymentIntent pending = null;
         for (PaymentIntent i : payments.intentsOf(o.getId())) {
-            if (i.getStatus() == PaymentIntent.Status.PENDING) {
+            // Phiếu đang chờ cổng tạo link (dưới vài giây) chưa trả được nên chưa hiện.
+            if (i.getStatus() == PaymentIntent.Status.PENDING && i.getCheckoutUrl() != null) {
                 pending = i;
             }
         }

@@ -48,7 +48,7 @@ public class MachineRunService {
     private static final Set<String> IDLE_PHASES = Set.of("IDLE", "AVAILABLE");
 
     /** Chờ thêm sau hạn START của lượt chạy lại: bo nhận duyệt trong 5 s cuối rồi mới báo STARTED. */
-    private static final Duration START_REPORT_GRACE = Duration.ofSeconds(15);
+    static final Duration START_REPORT_GRACE = Duration.ofSeconds(15);
 
     private final OrderRepository orders;
     private final OrderLegRepository legs;
@@ -141,7 +141,12 @@ public class MachineRunService {
     @Transactional
     public void started(DeviceEvents.Auth e, UUID authorizationId) {
         OrderLeg leg = lockedLegOf(e, authorizationId);
-        if (leg == null || (leg.getStatus() != OrderLeg.Status.ACTIVATED && leg.getStatus() != OrderLeg.Status.SCHEDULED)) return;
+        if (leg == null || !leg.notStarted()) return;
+        begin(leg);
+    }
+
+    /** Máy bắt đầu chạy lượt này (bo báo STARTED, hoặc gói trạng thái cho thấy máy đang chạy đúng lượt). */
+    private void begin(OrderLeg leg) {
         Order o = orders.lock(leg.getOrderId()).get();
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
@@ -153,13 +158,19 @@ public class MachineRunService {
                 Timeline.endAfterStart(now, leg.getCycleMinutes(), leg.getExtraMinutes(), p));
         Order.Status before = o.getStatus();
         if (o.getStatus() == Order.Status.CONFIRMED) o.setStatus(Order.Status.IN_PROGRESS);
+        remindEnding(o, leg, now);
+        events.record(o.getId(), "LEG_RUNNING", before, o.getStatus(), Map.of("legNo", leg.getLegNo(),
+                "machine", machineCode(leg), "expectedEnd", leg.getExpectedEndAt().toString()));
+    }
+
+    /** Hẹn tin "còn 5 phút" theo giờ xong hiện tại; tin đã hẹn theo giờ cũ bị hủy (mua thêm phút sấy, UAT G30). */
+    void remindEnding(Order o, OrderLeg leg, Instant now) {
+        notifications.cancelCycleReminders(o.getId());
         Instant ending = leg.getExpectedEndAt().minus(Duration.ofMinutes(5));
         if (ending.isAfter(now)) {
             notifications.order(o, Notification.Type.CYCLE_ENDING, "Máy sắp xong",
-                    "Máy " + machineCode(leg) + " còn 5 phút.", ending);
+                    "Máy " + machineCode(leg) + " còn 5 phút.", ending, "END:" + leg.getLegNo());
         }
-        events.record(o.getId(), "LEG_RUNNING", before, o.getStatus(), Map.of("legNo", leg.getLegNo(),
-                "machine", machineCode(leg), "expectedEnd", leg.getExpectedEndAt().toString()));
     }
 
     /** Kích hoạt hết hiệu lực trên máy (hết 3 phút, máy từ chối...): khách quét lại QR để kích hoạt lại. */
@@ -173,8 +184,11 @@ public class MachineRunService {
             return;
         }
         l.setActivationExpiresAt(clock.instant());
-        // Lượt chạy lại: giữ ACTIVATED, job expireActivation trả về "bị gián đoạn" và nhả máy.
-        if (!isComboDryer(l) && !l.awaitingRerun()) l.setStatus(OrderLeg.Status.SCHEDULED);
+        // Lượt chạy lại: giữ ACTIVATED, job expireActivation trả về "bị gián đoạn" và nhả máy. Máy sấy của đơn giặt + sấy
+        // mà máy từ chối khi khách còn giờ chuyển đồ: activateDryerIfDue mở lại, không tính là khách đến muộn (UAT G16).
+        boolean refused = !"AUTH_EXPIRED".equals(e.getType()) && l.getStartDeadlineAt() != null
+                && l.getStartDeadlineAt().isAfter(clock.instant());
+        if (!l.awaitingRerun() && (!isComboDryer(l) || refused)) l.setStatus(OrderLeg.Status.SCHEDULED);
         events.device(l.getOrderId(), "ACTIVATION_ENDED", e.getDeviceId(), Map.of("why", why.trim()));
     }
 
@@ -200,6 +214,7 @@ public class MachineRunService {
         String status = b.path("status").asString("").toUpperCase();
         String phase = b.path("phase").asString("").toUpperCase();
         boolean running = b.path("running").asBoolean(false);
+        missedStart(e, running);
         List<OrderLeg> runningLegs = legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.RUNNING));
         Instant now = clock.instant();
         for (OrderLeg l : runningLegs) {
@@ -221,6 +236,16 @@ public class MachineRunService {
             }
         }
         strayRun(e, running, status, now);
+    }
+
+    /** Tin STARTED bị mất nhưng máy đang chạy đúng lượt đang chờ START: ghi nhận đã chạy, khỏi thành "không đến" (UAT G26). */
+    private void missedStart(DeviceEvents.Snapshot e, boolean running) {
+        UUID runId = uuid(e.getBody().path("runId").asString(null));
+        if (!running || runId == null) return;
+        OrderLeg leg = lockOrNull(runId);
+        if (leg == null || !leg.notStarted() || !leg.getMachineId().equals(e.getMachineId())) return;
+        log.info("[RUN] {} is running leg {} whose STARTED message was lost", e.getDeviceId(), leg.getId());
+        begin(leg);
     }
 
     /**
@@ -267,6 +292,7 @@ public class MachineRunService {
         Instant now = clock.instant();
         leg.setStatus(OrderLeg.Status.AWAITING_UNLOAD);
         leg.setFinishedAt(now);
+        notifications.cancelCycleReminders(o.getId());
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
         notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
                 "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.getUnloadMinutes() + " phút."
@@ -310,11 +336,36 @@ public class MachineRunService {
                     + p.getCleanupMinutes());
             if (support.tryResize(dryer, now, now.plus(length))) from = now;
         }
-        dryer.setStartDeadlineAt(from.plus(Duration.ofMinutes(p.getTransferMinutes())));
+        if (!from.isAfter(now)) {
+            // Giặt xong trễ (chạy lại sau sự cố): khoảng giữ cũ có thể đã hết, không được lấn khách sau (UAT G28).
+            if (!fitDryer(o, dryer, p, now)) return;
+        } else {
+            dryer.setStartDeadlineAt(from.plus(Duration.ofMinutes(p.getTransferMinutes())));
+        }
         // Máy sấy mất kết nối: giữ lượt, activateDryerIfDue mở khi máy nối lại (UAT G3).
         if (!from.isAfter(now.plusSeconds(30)) && !DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) {
             activateDryer(o, dryer, now);
         }
+    }
+
+    /**
+     * Máy sấy phải trống đủ từ bây giờ: chuyển đồ + sấy + lấy đồ + dọn. Không đủ thì rút giờ chuyển đồ còn một lần bấm
+     * START, vẫn không đủ thì tìm máy sấy khác. false = không có máy nào, lượt sấy đã hủy.
+     */
+    private boolean fitDryer(Order o, OrderLeg dryer, OrderPolicy p, Instant now) {
+        MachineReservation r = support.reservation(dryer);
+        Instant start = r.getEndsAt().isAfter(now) ? r.getStartsAt() : now;
+        int shortest = Math.min(p.getStartWindowMinutes(), p.getTransferMinutes());
+        for (int minutes : new int[] {p.getTransferMinutes(), shortest}) {
+            Instant deadline = now.plus(Duration.ofMinutes(minutes));
+            Instant needed = Timeline.endAfterStart(deadline, dryer.getCycleMinutes(), dryer.getExtraMinutes(), p);
+            if (!needed.isAfter(r.getEndsAt()) || support.tryResize(dryer, start, needed)) {
+                dryer.setStartDeadlineAt(deadline);
+                return true;
+            }
+        }
+        dryer.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.getTransferMinutes())));
+        return reassignment.reassign(o, dryer, "Máy sấy " + machineCode(dryer) + " không còn đủ giờ trống");
     }
 
     /**
@@ -439,15 +490,14 @@ public class MachineRunService {
     public void expireActivation(UUID legId) {
         OrderLeg leg = lockOrNull(legId);
         if (leg == null || leg.getStatus() != OrderLeg.Status.ACTIVATED || leg.getActivationExpiresAt() == null
-                || leg.getActivationExpiresAt().isAfter(clock.instant())) return;
+                // Khách bấm START ở giây cuối: chờ tin STARTED tới rồi mới đóng lượt.
+                || leg.getActivationExpiresAt().plus(START_REPORT_GRACE).isAfter(clock.instant())) return;
         if (leg.awaitingRerun()) {
-            // Khách bấm START ở giây cuối: chờ tin STARTED tới rồi mới nhả máy cho người khác.
-            if (leg.getActivationExpiresAt().plus(START_REPORT_GRACE).isAfter(clock.instant())) return;
             booking.rerunMissed(orders.lock(leg.getOrderId()).get(), leg);
             return;
         }
         if (isComboDryer(leg)) {
-            transferExpired(leg);
+            transferExpired(orders.lock(leg.getOrderId()).get(), leg, "Quá thời gian chuyển đồ sang máy sấy");
             return;
         }
         leg.setStatus(OrderLeg.Status.SCHEDULED);
@@ -458,24 +508,23 @@ public class MachineRunService {
      * Combo, quá thời gian chuyển đồ: máy sấy không vướng lượt sau thì giữ thêm 10' (*); hết thời gian giữ thêm thì hủy
      * chặng sấy, không hoàn tiền (§9).
      */
-    private void transferExpired(OrderLeg dryer) {
-        Order o = orders.lock(dryer.getOrderId()).get();
+    private void transferExpired(Order o, OrderLeg dryer, String why) {
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
-        boolean extendedAlready = dryer.getActivationCount() >= 2;
+        boolean extendedAlready = events.has(o.getId(), "TRANSFER_EXTENDED");
         if (!extendedAlready && p.getTransferExtensionMinutes() > 0) {
             MachineReservation r = support.reservation(dryer);
             Instant newEnd = r.getEndsAt().plus(Duration.ofMinutes(p.getTransferExtensionMinutes()));
             if (support.tryResize(dryer, r.getStartsAt(), newEnd)) {
                 dryer.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.getTransferExtensionMinutes())));
                 dryer.setStatus(OrderLeg.Status.SCHEDULED);
-                activateDryer(o, dryer, now);
+                if (!DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) activateDryer(o, dryer, now);
                 events.record(o.getId(), "TRANSFER_EXTENDED", o.getStatus(), o.getStatus(),
                         Map.of("minutes", p.getTransferExtensionMinutes()));
                 return;
             }
         }
-        booking.cancelLeg(o, dryer, "Quá thời gian chuyển đồ sang máy sấy");
+        booking.cancelLeg(o, dryer, why);
     }
 
     /** Mời khách ra kiosk xác nhận lấy hết đồ để nhận mã giảm giá (chương trình đang bật). */
@@ -576,12 +625,16 @@ public class MachineRunService {
     public void activateDryerIfDue(UUID legId) {
         support.lockSchedule();
         OrderLeg dryer = lockOrNull(legId);
-        if (dryer == null || dryer.getStatus() != OrderLeg.Status.SCHEDULED || dryer.getStartDeadlineAt() == null
-                || dryer.getActivationCount() > 0) return;
+        if (dryer == null || dryer.getStatus() != OrderLeg.Status.SCHEDULED || dryer.getStartDeadlineAt() == null) return;
         Instant now = clock.instant();
         MachineReservation r = support.reservation(dryer);
         if (r.getStartsAt().isAfter(now)) return;
         Order o = orders.lock(dryer.getOrderId()).get();
+        if (!o.isOpen()) return;
+        if (dryer.getActivationCount() > 0) {
+            reopenDryer(o, dryer, now);
+            return;
+        }
         OrderPolicy p = support.policy(o);
         Instant full = now.plus(Duration.ofMinutes(p.getTransferMinutes()));
         Instant shortest = now.plus(Duration.ofMinutes(Math.min(p.getStartWindowMinutes(), p.getTransferMinutes())));
@@ -603,6 +656,28 @@ public class MachineRunService {
                     return;
                 }
                 dryer.setStartDeadlineAt(shortest);
+            }
+        }
+        activateDryer(o, dryer, now);
+    }
+
+    /**
+     * Máy sấy đã mở rồi nhưng máy từ chối, hoặc lượt đã chuyển sang máy khác (UAT G16): khách còn giờ thì mở lại, hết giờ mới
+     * đóng. Máy từ chối lần đầu thì đổi sang máy sấy khác đang trống.
+     */
+    private void reopenDryer(Order o, OrderLeg dryer, Instant now) {
+        if (!dryer.getStartDeadlineAt().isAfter(now)) {
+            if (dryer.awaitingRerun()) booking.rerunMissed(o, dryer);
+            else transferExpired(o, dryer, "Máy sấy không mở được trong giờ chuyển đồ");
+            return;
+        }
+        // Mất kết nối hẳn thì OrderJobs.OfflineReassigner chuyển máy; vừa rớt thì chờ nối lại.
+        if (DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) return;
+        Instant refusedAt = dryer.getActivationExpiresAt();
+        if (refusedAt != null) {
+            if (refusedAt.isAfter(now.minusSeconds(30))) return;
+            if (dryer.getActivationCount() == 1) {
+                reassignment.moveIfFree(o, dryer, "Máy sấy " + machineCode(dryer) + " không mở được");
             }
         }
         activateDryer(o, dryer, now);
