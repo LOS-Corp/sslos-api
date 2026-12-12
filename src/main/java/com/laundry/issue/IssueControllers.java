@@ -1,5 +1,7 @@
 package com.laundry.issue;
 
+import com.laundry.audit.AuditLog;
+import com.laundry.audit.AuditLogRepository;
 import com.laundry.audit.AuditService;
 import com.laundry.common.PageResponse;
 import com.laundry.common.error.BusinessException;
@@ -40,11 +42,14 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -84,6 +89,8 @@ public final class IssueControllers {
         private final String reference;
         /** Số tiền khách đã trả cho đơn gắn với yêu cầu; null khi không gắn đơn (UAT OWN-02). */
         private final Long orderPaidAmount;
+        /** Mọi câu trả lời, cũ trước; chỉ có ở danh sách của khách ({@code GET /api/issues}), nơi khác null (UAT CU1-09). */
+        private List<Reply> replies;
 
         public IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId, String orderCode, String description, IssueReport.Status status, String response, Instant resolvedAt, Instant createdAt, Instant updatedAt, IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName, String reporterContact, Long orderPaidAmount) {
             this.id = id;
@@ -105,7 +112,31 @@ public final class IssueControllers {
             this.reporterName = reporterName;
             this.reporterContact = reporterContact;
         }
+
+        IssueView withReplies(List<Reply> all) {
+            this.replies = all;
+            return this;
+        }
     }
+
+    /** Một lần trả lời báo lỗi. Không kèm tên người trả lời: khách chỉ cần biết nơi xử lý. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class Reply {
+        private final Instant at;
+        private final IssueReport.Status status;
+        private final String response;
+
+        public Reply(Instant at, IssueReport.Status status, String response) {
+            this.at = at;
+            this.status = status;
+            this.response = response;
+        }
+    }
+
+    /** audit_logs.reason là varchar(500): dài hơn thì không ghi được nhật ký, tức không lưu được câu trả lời. */
+    static final int REPLY_MAX = 500;
 
     @Getter
     @EqualsAndHashCode
@@ -113,7 +144,7 @@ public final class IssueControllers {
     public static final class UpdateBody {
         @NotNull
         private final IssueReport.Status status;
-        @Size(max = 1000)
+        @Size(max = REPLY_MAX, message = "Câu trả lời tối đa 500 ký tự")
         private final String response;
 
         public UpdateBody(IssueReport.Status status, String response) {
@@ -193,7 +224,8 @@ public final class IssueControllers {
         public PageResponse<IssueView> mine(@RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size) {
             Page<IssueReport> result = issues.findByReporterIdOrderByCreatedAtDesc(Actor.userId(), page(page, size, 50));
-            return PageResponse.of(result, viewer(views));
+            Map<UUID, List<Reply>> replies = views.replies(result.getContent());
+            return PageResponse.of(result, r -> views.view(r).withReplies(replies.getOrDefault(r.getId(), List.of())));
         }
     }
 
@@ -493,6 +525,7 @@ public final class IssueControllers {
             issues.saveAndFlush(r);
             audit.user("ISSUE_UPDATED", "issue_report", r.getId().toString(), response, Map.of("status", before),
                     Map.of("status", status));
+            // Khóa chống trùng kèm version: trả lời lần hai cùng trạng thái vẫn báo khách (UAT CU1-09).
             // Thông báo chỉ tới khách (app, hoặc số điện thoại để lại ở kiosk); nhân viên / chủ cửa hàng xem trả lời ở mục
             // Hỗ trợ của trang quản lý.
             if (r.getReporterRole() == IssueReport.ReporterRole.CUSTOMER) {
@@ -513,7 +546,7 @@ public final class IssueControllers {
                 }
                 notifications.enqueue(Notification.Type.ISSUE_UPDATED, r.getOrderId(), r.getReporterId(),
                         (r.getCategory() == IssueReport.Category.REFUND ? "Yêu cầu hoàn tiền " : "Báo lỗi ") + label, response != null ? response : "Cửa hàng đã tiếp nhận báo lỗi của bạn.", null,
-                        "issue:" + r.getId() + ":" + status);
+                        "issue:" + r.getId() + ":" + status + ":" + r.getVersion());
             }
             return r;
         }
@@ -527,6 +560,22 @@ public final class IssueControllers {
         private final OrderRepository orders;
         private final UserRepository users;
         private final KioskRepository kiosks;
+        private final AuditLogRepository auditLogs;
+        private final ObjectMapper mapper;
+
+        /** Các câu trả lời theo báo lỗi, cũ trước. issue_reports chỉ giữ câu cuối; nhật ký ISSUE_UPDATED giữ đủ. */
+        Map<UUID, List<Reply>> replies(List<IssueReport> reports) {
+            Map<UUID, List<Reply>> byIssue = new HashMap<>();
+            if (reports.isEmpty()) return byIssue;
+            List<String> ids = reports.stream().map(r -> r.getId().toString()).toList();
+            for (AuditLog log : auditLogs.findByEntityTypeAndActionAndEntityIdInOrderById("issue_report", "ISSUE_UPDATED", ids)) {
+                if (log.getReason() == null) continue;
+                IssueReport.Status status = IssueReport.Status.valueOf(mapper.readTree(log.getAfterData()).path("status").asString());
+                byIssue.computeIfAbsent(UUID.fromString(log.getEntityId()), k -> new ArrayList<>())
+                        .add(new Reply(log.getOccurredAt(), status, log.getReason()));
+            }
+            return byIssue;
+        }
 
         public IssueView view(IssueReport r) {
             String machineCode = null;
