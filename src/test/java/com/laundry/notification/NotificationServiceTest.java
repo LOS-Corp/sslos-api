@@ -1,6 +1,7 @@
 package com.laundry.notification;
 
 import com.laundry.order.Order;
+import com.laundry.order.QrCodes;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -34,8 +35,9 @@ class NotificationServiceTest {
     final NotificationRepository repository = mock(NotificationRepository.class);
     final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     final EmailSender email = mock(EmailSender.class);
+    final QrCodes qr = new QrCodes("secret");
     final NotificationService service = new NotificationService(repository, jdbc, JsonMapper.builder().build(),
-            Clock.fixed(NOW, ZoneOffset.UTC), email);
+            Clock.fixed(NOW, ZoneOffset.UTC), email, qr);
 
     @Test
     void guestWithoutAccountGetsNothing() {
@@ -155,6 +157,63 @@ class NotificationServiceTest {
 
         verify(email, never()).send(anyString(), any(EmailContent.class));
         assertThat(n.getStatus()).isEqualTo(Notification.Status.CANCELLED);
+    }
+
+    /** Gửi một thư ORDER_CONFIRMED cho đơn {@code row} (mã, dịch vụ, kênh, id vé tủ); null = đơn không còn CONFIRMED. */
+    @SuppressWarnings("unchecked")
+    private EmailContent confirmedEmail(UUID orderId, Notification.Type type, String[] row) {
+        Notification n = emailRow();
+        n.setType(type);
+        n.setOrderId(orderId);
+        when(repository.due(NOW)).thenReturn(Collections.singletonList(n));
+        when(jdbc.query(anyString(), any(RowMapper.class), eq(n.getUserId())))
+                .thenReturn(Collections.singletonList(new String[]{"a@example.com", "An"}));
+        when(jdbc.query(anyString(), any(RowMapper.class), eq(orderId)))
+                .thenReturn(row == null ? List.of() : Collections.singletonList(row));
+        when(email.send(anyString(), any(EmailContent.class))).thenReturn(true);
+        service.deliverDue();
+        ArgumentCaptor<EmailContent> sent = ArgumentCaptor.forClass(EmailContent.class);
+        verify(email).send(anyString(), sent.capture());
+        assertThat(n.getStatus()).isEqualTo(Notification.Status.SENT);
+        return sent.getValue();
+    }
+
+    @Test
+    void bookingEmailCarriesTheCheckInTicketTheKioskAccepts() throws Exception {
+        UUID order = UUID.randomUUID();
+        EmailContent e = confirmedEmail(order, Notification.Type.ORDER_CONFIRMED, new String[]{"U6J3PH", "WASH", "APP", null});
+        assertThat(QrImageTest.read(e.getTicket().getPng())).isEqualTo(qr.orderToken(order));
+        assertThat(e.getHtml()).contains("Vé check-in").contains("U6J3PH").contains("src=\"cid:laundryos-ticket\"");
+        // Mã vé chỉ nằm trong ảnh, không lộ ở chữ hay log.
+        assertThat(e.getHtml() + e.getText() + e).doesNotContain(qr.orderToken(order));
+    }
+
+    @Test
+    void laundryEmailCarriesTheLockerTicketInstead() throws Exception {
+        UUID assignment = UUID.randomUUID();
+        EmailContent e = confirmedEmail(UUID.randomUUID(), Notification.Type.ORDER_CONFIRMED,
+                new String[]{"U6J3PH", "LAUNDRY", "APP", assignment.toString()});
+        assertThat(QrImageTest.read(e.getTicket().getPng())).isEqualTo(qr.lockerTicketToken(assignment));
+        assertThat(e.getHtml()).contains("Vé gửi đồ");
+    }
+
+    @Test
+    void laundryBookedAtTheKioskHasNoTicket() {
+        assertThat(confirmedEmail(UUID.randomUUID(), Notification.Type.ORDER_CONFIRMED,
+                new String[]{"U6J3PH", "LAUNDRY", "KIOSK", UUID.randomUUID().toString()}).getTicket()).isNull();
+    }
+
+    @Test
+    void cancelledOrderHasNoTicket() {
+        EmailContent e = confirmedEmail(UUID.randomUUID(), Notification.Type.ORDER_CONFIRMED, null);
+        assertThat(e.getTicket()).isNull();
+        assertThat(e.getHtml()).doesNotContain("cid:");
+    }
+
+    @Test
+    void otherEmailsHaveNoTicket() {
+        assertThat(confirmedEmail(UUID.randomUUID(), Notification.Type.CYCLE_DONE,
+                new String[]{"U6J3PH", "WASH", "APP", null}).getTicket()).isNull();
     }
 
     private static Notification emailRow() {

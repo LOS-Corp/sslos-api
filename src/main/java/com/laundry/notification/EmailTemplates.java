@@ -23,6 +23,9 @@ public final class EmailTemplates {
     private static final String BORDER = "#e2e8f0";
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("HH:mm, dd/MM/yyyy");
 
+    private static final String TICKET_HELP = "Không quét được? Nhập mã đơn và 4 số cuối điện thoại tại kiosk."
+            + " Không chia sẻ vé này cho người khác.";
+
     private EmailTemplates() {
     }
 
@@ -80,17 +83,27 @@ public final class EmailTemplates {
      */
     public static EmailContent notification(String name, String title, String body, String actionLabel,
                                             String actionUrl) {
+        return notification(name, title, body, actionLabel, actionUrl, null);
+    }
+
+    /** Như trên, kèm vé QR để quét ở kiosk; {@code ticket} null thì không có vé. */
+    public static EmailContent notification(String name, String title, String body, String actionLabel,
+                                            String actionUrl, EmailTicket ticket) {
         String text = "Chào " + name + ",\n\n" + body
+                + (ticket == null ? "" : "\n\n" + ticket.getLabel() + ": mã đơn " + ticket.getOrderCode() + ". " + TICKET_HELP)
                 + (actionUrl == null ? "" : "\n\n" + actionLabel + ": " + actionUrl)
                 + "\n\nThông báo này cũng có trong mục Thông báo của tài khoản LaundryOS.";
         StringBuilder b = new StringBuilder();
         paragraph(b, "Chào " + esc(name) + ",");
         paragraph(b, esc(body).replace("\n", "<br>"));
+        if (ticket != null) {
+            ticket(b, ticket);
+        }
         if (actionUrl != null) {
             button(b, actionLabel, actionUrl);
         }
         small(b, "Thông báo này cũng có trong mục Thông báo của tài khoản LaundryOS.");
-        return new EmailContent(BRAND + " - " + title, text, layout(body, title, b.toString()));
+        return new EmailContent(BRAND + " - " + title, text, layout(body, title, b.toString()), ticket);
     }
 
     /** Khung chung: dấu nhận diện, thẻ nội dung có viền xanh phía trên, dòng chân trang. */
@@ -156,6 +169,22 @@ public final class EmailTemplates {
     private static void small(StringBuilder b, String html) {
         b.append("<p style=\"margin:0 0 24px 0;font-family:").append(FONT).append(";font-size:13px;line-height:20px;")
                 .append("color:").append(MUTED).append(";\">").append(html).append("</p>\n");
+    }
+
+    /** Vé QR: ảnh gắn trong thư (cid), nền trắng, kèm mã đơn để nhập tay. */
+    private static void ticket(StringBuilder b, EmailTicket t) {
+        b.append("<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\"")
+                .append(" style=\"margin:8px 0 20px 0;\"><tr><td align=\"center\" style=\"border:1px solid ").append(BORDER)
+                .append(";border-radius:12px;padding:20px 16px;font-family:").append(FONT).append(";\">\n")
+                .append("<div style=\"font-size:15px;line-height:24px;font-weight:600;color:").append(INK).append(";\">")
+                .append(esc(t.getLabel())).append("</div>\n")
+                .append("<img src=\"cid:").append(EmailTicket.CONTENT_ID).append("\" width=\"220\" height=\"220\" alt=\"")
+                .append(esc(t.getLabel() + ", mã đơn " + t.getOrderCode()))
+                .append("\" style=\"display:block;margin:12px auto;width:220px;height:220px;border:0;background-color:#ffffff;\">\n")
+                .append("<div style=\"font-size:20px;line-height:28px;font-weight:700;letter-spacing:2px;color:").append(INK)
+                .append(";\">").append(esc(t.getOrderCode())).append("</div>\n")
+                .append("<div style=\"margin-top:8px;font-size:13px;line-height:20px;color:").append(MUTED).append(";\">")
+                .append(esc(TICKET_HELP)).append("</div>\n</td></tr></table>\n");
     }
 
     /** Nút bấm dựng bằng ô bảng (Outlook không tô nền cho thẻ a). */

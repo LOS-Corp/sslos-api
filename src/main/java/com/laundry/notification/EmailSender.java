@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
@@ -45,6 +46,11 @@ public class EmailSender {
             helper.setTo(to);
             helper.setSubject(email.getSubject());
             helper.setText(email.getText(), email.getHtml());
+            if (email.getTicket() != null) {
+                // Sau setText: ảnh nằm cùng phần related với bản HTML.
+                helper.addInline(EmailTicket.CONTENT_ID, "ve-" + email.getTicket().getOrderCode() + ".png",
+                        new ByteArrayResource(email.getTicket().getPng()), "image/png");
+            }
             sender.send(message);
             return true;
         } catch (MessagingException | java.io.UnsupportedEncodingException | RuntimeException e) {

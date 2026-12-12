@@ -32,6 +32,7 @@
 		<springdoc.version>3.0.0</springdoc.version>
 		<paho.version>1.2.5</paho.version>
 		<awssdk.version>2.55.16</awssdk.version>
+		<zxing.version>3.5.4</zxing.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -106,6 +107,12 @@
 			<groupId>org.eclipse.paho</groupId>
 			<artifactId>org.eclipse.paho.client.mqttv3</artifactId>
 			<version>${paho.version}</version>
+		</dependency>
+		<!-- Vẽ vé QR gắn trong email. -->
+		<dependency>
+			<groupId>com.google.zxing</groupId>
+			<artifactId>core</artifactId>
+			<version>${zxing.version}</version>
 		</dependency>
 		<!-- Lưu ảnh / chứng từ trên Cloudflare R2 (S3-compatible). Dùng HTTP client của JDK, bỏ Netty / Apache. -->
 		<dependency>

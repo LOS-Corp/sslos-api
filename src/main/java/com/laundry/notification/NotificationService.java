@@ -2,6 +2,7 @@ package com.laundry.notification;
 
 import com.laundry.common.Money;
 import com.laundry.order.Order;
+import com.laundry.order.QrCodes;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -37,6 +38,8 @@ public class NotificationService {
     /** Số lần thử gửi một email trước khi đánh dấu FAILED; giữa các lần chờ RETRY_MINUTES x số lần đã thử. */
     static final int MAX_EMAIL_ATTEMPTS = 3;
     static final long RETRY_MINUTES = 5;
+    /** Cạnh ảnh vé QR; thư hiện 220px, ảnh lớn hơn để nét trên màn điện thoại. */
+    private static final int TICKET_PIXELS = 660;
 
     private static final DateTimeFormatter HHMM = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(ZoneId.of("Asia/Ho_Chi_Minh"));
 
@@ -47,6 +50,7 @@ public class NotificationService {
     private final ObjectMapper mapper;
     private final Clock clock;
     private final EmailSender email;
+    private final QrCodes qr;
 
     /** Địa chỉ web khách cho nút trong email; trống thì email không có nút. */
     private String customerWebUrl = "";
@@ -233,6 +237,34 @@ public class NotificationService {
         }
     }
 
+    /**
+     * Vé QR cho thư báo đặt lượt / đổi giờ (vé check-in) và đặt giặt hộ (vé gửi đồ ở tủ). Tính lúc gửi nên mã vé không nằm
+     * trong DB, và đơn đã hủy hay đã check-in trước khi thư đi thì không kèm vé. Giặt hộ đặt ngay tại kiosk: tủ đã mở,
+     * không cần vé. Không vẽ được thì thư vẫn gửi, chỉ thiếu vé.
+     */
+    private EmailTicket ticket(Notification n) {
+        if (n.getType() != Notification.Type.ORDER_CONFIRMED || n.getOrderId() == null) return null;
+        List<String[]> found = jdbc.query("select o.code, o.service, o.channel, (select a.id from locker_assignments a\n"
+                + "  where a.order_id = o.id and a.purpose = 'DROP_OFF' and a.active order by a.starts_at desc limit 1)\n"
+                + "from orders o where o.id = ? and o.status = 'CONFIRMED'", new RowMapper<String[]>() {
+                    @Override
+                    public String[] mapRow(ResultSet rs, int i) throws SQLException {
+                        return new String[]{rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)};
+                    }
+                }, n.getOrderId());
+        if (found.isEmpty()) return null;
+        String[] o = found.get(0);
+        boolean laundry = Order.Service.LAUNDRY.name().equals(o[1]);
+        if (laundry && (o[3] == null || Order.Channel.KIOSK.name().equals(o[2]))) return null;
+        try {
+            String token = laundry ? qr.lockerTicketToken(UUID.fromString(o[3])) : qr.orderToken(n.getOrderId());
+            return new EmailTicket(laundry ? "Vé gửi đồ" : "Vé check-in", o[0], QrImage.png(token, TICKET_PIXELS));
+        } catch (RuntimeException e) {
+            log.warn("Cannot draw the QR ticket of order {}: {}", o[0], e.getMessage());
+            return null;
+        }
+    }
+
     private void sendEmail(Notification n, Instant now) {
         List<String[]> found = jdbc.query("select email, full_name from users where id = ? and status = 'ACTIVE'",
                 new RowMapper<String[]>() {
@@ -253,7 +285,7 @@ public class NotificationService {
         String body = payload.path("body").asString("");
         String[] action = action(n.getType());
         boolean sent = email.send(to, EmailTemplates.notification(name, title, body, action[0],
-                customerWebUrl.isEmpty() ? null : customerWebUrl + action[1]));
+                customerWebUrl.isEmpty() ? null : customerWebUrl + action[1], ticket(n)));
         if (sent) {
             n.setStatus(Notification.Status.SENT);
             n.setSentAt(now);
