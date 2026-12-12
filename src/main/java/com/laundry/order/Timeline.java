@@ -59,6 +59,33 @@ public final class Timeline {
         return finishedAt.plus(minutes(p.getUnloadMinutes() + p.getCleanupMinutes()));
     }
 
+    /**
+     * Hạn check-in / bấm START sau khi đổi máy: khách đã check-in mà máy hỏng sát hạn thì được ít nhất một lần bấm START
+     * nữa. Khách chưa đến thì giữ nguyên hạn cũ. null = lượt chưa có hạn (máy sấy chờ máy giặt).
+     */
+    public static Instant deadlineAfterSwitch(Instant deadline, boolean checkedIn, Instant now, OrderPolicy p) {
+        if (deadline == null || !checkedIn) {
+            return deadline;
+        }
+        Instant atLeast = now.plus(minutes(p.getStartWindowMinutes()));
+        return deadline.isBefore(atLeast) ? atLeast : deadline;
+    }
+
+    /**
+     * Máy mới phải trống tới lúc này thì mới nhận được lượt, tính cả khi khách bấm START ở phút cuối và chu kỳ của máy
+     * mới: khách đặt sau trên máy đó luôn giữ đúng giờ. Không bao giờ ngắn hơn khoảng giữ cũ.
+     */
+    public static Instant endAfterSwitch(Instant currentEnd, Instant deadline, boolean comboDryer, int cycleMinutes,
+                                         OrderPolicy p) {
+        if (deadline == null) {
+            return currentEnd;
+        }
+        // Máy sấy của combo: hạn chính là hạn bấm START. Chặng đầu: quét vé ở phút cuối rồi còn thời gian bấm START.
+        int start = comboDryer ? 0 : p.getStartWindowMinutes();
+        Instant needed = endAfterStart(deadline.plus(minutes(start)), cycleMinutes, 0, p);
+        return needed.isAfter(currentEnd) ? needed : currentEnd;
+    }
+
     public static Duration minutes(long m) {
         return Duration.ofMinutes(m);
     }

@@ -35,10 +35,11 @@ class MachineSwitchOptionsTest {
     final BookingSupport support = mock(BookingSupport.class);
     final DeviceCommandService devices = mock(DeviceCommandService.class);
     final ScheduleSnapshot schedule = mock(ScheduleSnapshot.class);
+    final ReassignmentService reassignment = mock(ReassignmentService.class);
     final MachineSwitchService switches = new MachineSwitchService(mock(MachineSwitchRepository.class), orders, legs,
-            machines, support, mock(ReassignmentService.class), devices, mock(PaymentService.class),
+            machines, support, reassignment, devices, mock(PaymentService.class),
             mock(NotificationService.class), mock(com.laundry.issue.IssueReportRepository.class),
-            mock(OrderEventLog.class), mock(BookingService.class), Clock.fixed(NOW, ZoneOffset.UTC));
+            mock(OrderEventLog.class), mock(BookingService.class), mock(MachineRunService.class), Clock.fixed(NOW, ZoneOffset.UTC));
 
     final UUID customer = UUID.randomUUID();
     final Order o = new Order();
@@ -78,6 +79,7 @@ class MachineSwitchOptionsTest {
         when(machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(Machine.Type.WASHER))
                 .thenReturn(List.of(current, sameCheaper, bigger));
         when(support.reservation(leg)).thenReturn(r);
+        when(reassignment.endOn(any(), any(), any(), any(), any())).thenReturn(r.getEndsAt());
         when(support.snapshot(any(), any(), any())).thenReturn(schedule);
         when(devices.isOnline(any())).thenReturn(true);
         when(schedule.free(any(), any(), any(), any())).thenReturn(true);

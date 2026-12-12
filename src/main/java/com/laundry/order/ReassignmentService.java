@@ -68,7 +68,8 @@ public class ReassignmentService {
         Instant now = clock.instant();
         MachineReservation r = support.reservation(leg);
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
-        Instant end = r.getEndsAt().isAfter(start) ? r.getEndsAt() : start.plusSeconds(60);
+        Instant currentEnd = r.getEndsAt().isAfter(start) ? r.getEndsAt() : start.plusSeconds(60);
+        Instant end = currentEnd;
         List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
         List<Machine> candidates = new ArrayList<>();
         for (Machine m : sameType) {
@@ -85,6 +86,10 @@ public class ReassignmentService {
                 continue;
             }
             candidates.add(m);
+            Instant needed = endOn(o, leg, m, currentEnd, now);
+            if (needed.isAfter(end)) {
+                end = needed;
+            }
         }
         List<UUID> candidateIds = new ArrayList<>();
         for (Machine m : candidates) {
@@ -96,7 +101,7 @@ public class ReassignmentService {
         long legPrice = leg.getPriceAmount();
         Machine target = null;
         for (Machine m : candidates) {
-            if (!snap.free(m.getId(), start, end, o.getId())) {
+            if (!snap.free(m.getId(), start, endOn(o, leg, m, currentEnd, now), o.getId())) {
                 continue;
             }
             if (target == null || comparePreference(m, target, legPrice) < 0) {
@@ -121,13 +126,29 @@ public class ReassignmentService {
             }
             return false;
         }
-        support.move(leg, target.getId(), start, end);
-        applyMachine(leg, target);
+        support.move(leg, target.getId(), start, endOn(o, leg, target, currentEnd, now));
+        applyMachine(o, leg, target, now);
         String message = "Đơn " + o.getCode() + " chuyển từ máy " + fromCode + " sang máy " + target.getCode() + ".";
         notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đổi máy", message, null);
         events.record(o.getId(), "MACHINE_REASSIGNED", o.getStatus(), o.getStatus(),
                 Map.of("legNo", leg.getLegNo(), "from", fromCode, "to", target.getCode(), "reason", reason));
         return true;
+    }
+
+    /** Máy {@code m} phải trống tới lúc này mới nhận được lượt ({@link Timeline#endAfterSwitch}). */
+    public Instant endOn(Order o, OrderLeg leg, Machine m, Instant currentEnd, Instant now) {
+        OrderPolicy p = support.policy(o);
+        Instant deadline = Timeline.deadlineAfterSwitch(leg.getStartDeadlineAt(), o.getCheckedInAt() != null, now, p);
+        boolean comboDryer = o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2;
+        return Timeline.endAfterSwitch(currentEnd, deadline, comboDryer, m.getCycleMinutes(), p);
+    }
+
+    /** Như {@link #applyMachine(OrderLeg, Machine)}, kèm gia hạn bấm START cho khách đã check-in (UAT G1). */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void applyMachine(Order o, OrderLeg leg, Machine target, Instant now) {
+        leg.setStartDeadlineAt(Timeline.deadlineAfterSwitch(leg.getStartDeadlineAt(), o.getCheckedInAt() != null, now,
+                support.policy(o)));
+        applyMachine(leg, target);
     }
 
     /**

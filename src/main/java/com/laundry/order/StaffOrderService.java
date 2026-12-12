@@ -35,6 +35,7 @@ public class StaffOrderService {
     private final BookingSupport support;
     private final BookingService booking;
     private final ReassignmentService reassignment;
+    private final MachineRunService runs;
     private final com.laundry.notification.NotificationService notifications;
     private final DeviceCommandService commands;
     private final OrderEventLog events;
@@ -115,8 +116,7 @@ public class StaffOrderService {
         if (!support.snapshot(java.util.List.of(machineId), now, end).free(machineId, now, end, o.getId())) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE);
         }
-        support.reservation(leg).setActive(true);
-        support.move(leg, machineId, now, end);
+        support.moveReleased(leg, machineId, now, end);
         leg.setStatus(OrderLeg.Status.SCHEDULED);
         leg.setCycleMinutes(m.getCycleMinutes());
         leg.setStartedAt(null);
@@ -136,12 +136,17 @@ public class StaffOrderService {
     @Transactional
     public Order cancelLeg(UUID orderId, int legNo, String rawReason) {
         String reason = Reasons.require(rawReason);
+        support.lockSchedule();
         Order o = lockOrder(orderId);
         OrderLeg leg = leg(o, legNo);
-        if (leg.getStatus() != OrderLeg.Status.INTERRUPTED && !leg.notStarted()) {
+        boolean interrupted = leg.getStatus() == OrderLeg.Status.INTERRUPTED;
+        if (!interrupted && !leg.notStarted()) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ hủy được lượt bị gián đoạn hoặc chưa chạy");
         }
         booking.cancelLeg(o, leg, reason);
+        if (interrupted) {
+            runs.openDryerAfterDroppedWash(o, leg);
+        }
         audit.user("ORDER_LEG_CANCELLED", "order", orderId.toString(), reason, null, Map.of("legNo", legNo));
         return o;
     }
@@ -178,16 +183,21 @@ public class StaffOrderService {
         MachineReservation r = support.reservation(leg);
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
-        Instant end = r.getEndsAt().isAfter(start) ? r.getEndsAt() : start.plusSeconds(60);
+        Instant currentEnd = r.getEndsAt().isAfter(start) ? r.getEndsAt() : start.plusSeconds(60);
+        Instant end = currentEnd;
         java.util.List<Machine> candidates = onlineAlternatives(leg);
         java.util.List<UUID> candidateIds = new ArrayList<>();
         for (Machine m : candidates) {
             candidateIds.add(m.getId());
+            Instant needed = reassignment.endOn(o, leg, m, currentEnd, now);
+            if (needed.isAfter(end)) {
+                end = needed;
+            }
         }
         ScheduleSnapshot snap = support.snapshot(candidateIds, start, end);
         java.util.List<SwitchOption> result = new ArrayList<>();
         for (Machine m : candidates) {
-            if (!snap.free(m.getId(), start, end, o.getId())) {
+            if (!snap.free(m.getId(), start, reassignment.endOn(o, leg, m, currentEnd, now), o.getId())) {
                 continue;
             }
             result.add(new SwitchOption(m.getId(), m.getCode(), m.getDisplayName(), m.getCapacityKg(),
@@ -219,12 +229,13 @@ public class StaffOrderService {
         MachineReservation r = support.reservation(leg);
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
-        if (!support.snapshot(java.util.List.of(machineId), start, r.getEndsAt()).free(machineId, start, r.getEndsAt(), o.getId())) {
+        Instant end = reassignment.endOn(o, leg, m, r.getEndsAt(), now);
+        if (!support.snapshot(java.util.List.of(machineId), start, end).free(machineId, start, end, o.getId())) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE);
         }
         String from = machineCode(leg.getMachineId());
-        support.move(leg, machineId, start, r.getEndsAt());
-        reassignment.applyMachine(leg, m);
+        support.move(leg, machineId, start, end);
+        reassignment.applyMachine(o, leg, m, now);
         orders.saveAndFlush(o);
         audit.user("ORDER_LEG_SWITCHED", "order", orderId.toString(), reason, Map.of("machine", from),
                 Map.of("machine", m.getCode()));
@@ -292,7 +303,9 @@ public class StaffOrderService {
             if (!m.sellable()) {
                 continue;
             }
-            if (m.getId().equals(leg.getMachineId())) {
+            // Lượt chạy lại chỉ lỡ bấm START (chưa từng chạy trên máy này) thì chọn lại được đúng máy đó.
+            boolean missedStart = leg.getStatus() == OrderLeg.Status.INTERRUPTED && leg.getStartedAt() == null;
+            if (m.getId().equals(leg.getMachineId()) && !missedStart) {
                 continue;
             }
             if (!commands.isOnline(m.getId())) {

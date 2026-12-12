@@ -192,7 +192,7 @@ class OrderLifecycleTest {
         assertThat(o.getStatus()).isEqualTo(Order.Status.CONFIRMED);
     }
 
-    /** TR-19: bỏ lượt bị gián đoạn thì chặng CANCELLED, máy được nhả, không hoàn tiền. */
+    /** TR-19: bỏ lượt bị gián đoạn thì chặng CANCELLED, máy được nhả, không hoàn tiền; hết lượt thì đơn là lỗi cửa hàng (UAT G1). */
     @Test
     void droppingAnInterruptedLegCancelsItAndReleasesTheMachine() {
         o.setStatus(Order.Status.IN_PROGRESS);
@@ -201,6 +201,21 @@ class OrderLifecycleTest {
         booking.cancelLeg(o, washer, "Khách bỏ lượt");
         assertThat(washer.getStatus()).isEqualTo(OrderLeg.Status.CANCELLED);
         assertThat(o.getPaidAmount()).isEqualTo(30000);
+        verify(support).release(washer);
+        assertThat(o.getStatus()).isEqualTo(Order.Status.CANCELLED);
+        assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.STORE_FAULT);
+    }
+
+    /** UAT G1: lượt chạy lại sau sự cố quá hạn START thì trở về "bị gián đoạn", không thành "không đến". */
+    @Test
+    void missedRerunReturnsToInterruptedInsteadOfNoShow() {
+        o.setStatus(Order.Status.IN_PROGRESS);
+        o.setCheckinDeadlineAt(NOW.minusSeconds(600));
+        washer.setInterruptionReason("Máy báo lỗi");
+        washer.setStartDeadlineAt(NOW.minusSeconds(1));
+        booking.noShow(o.getId());
+        assertThat(o.getStatus()).isEqualTo(Order.Status.IN_PROGRESS);
+        assertThat(washer.getStatus()).isEqualTo(OrderLeg.Status.INTERRUPTED);
         verify(support).release(washer);
     }
 }

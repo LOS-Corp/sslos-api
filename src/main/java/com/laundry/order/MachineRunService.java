@@ -47,6 +47,9 @@ public class MachineRunService {
 
     private static final Set<String> IDLE_PHASES = Set.of("IDLE", "AVAILABLE");
 
+    /** Chờ thêm sau hạn START của lượt chạy lại: bo nhận duyệt trong 5 s cuối rồi mới báo STARTED. */
+    private static final Duration START_REPORT_GRACE = Duration.ofSeconds(15);
+
     private final OrderRepository orders;
     private final OrderLegRepository legs;
     private final MachineRepository machines;
@@ -170,7 +173,8 @@ public class MachineRunService {
             return;
         }
         l.setActivationExpiresAt(clock.instant());
-        if (!isComboDryer(l)) l.setStatus(OrderLeg.Status.SCHEDULED);
+        // Lượt chạy lại: giữ ACTIVATED, job expireActivation trả về "bị gián đoạn" và nhả máy.
+        if (!isComboDryer(l) && !l.awaitingRerun()) l.setStatus(OrderLeg.Status.SCHEDULED);
         events.device(l.getOrderId(), "ACTIVATION_ENDED", e.getDeviceId(), Map.of("why", why.trim()));
     }
 
@@ -284,6 +288,32 @@ public class MachineRunService {
         if (!from.isAfter(now.plusSeconds(30))) activateDryer(o, dryer, now);
     }
 
+    /**
+     * Combo mà lượt giặt {@code dropped} bị bỏ vì sự cố: mở máy sấy khách đã trả tiền. Máy sấy phải còn trống đủ một lượt
+     * (khách đặt sau giữ đúng giờ); không đủ thì tìm máy sấy khác, không có nữa thì đơn đóng là lỗi cửa hàng.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void openDryerAfterDroppedWash(Order o, OrderLeg dropped) {
+        if (!o.isOpen() || o.getService() != Order.Service.WASH_DRY || dropped.getLegNo() != 1) return;
+        OrderLeg dryer = null;
+        for (OrderLeg l : support.legs(o.getId())) {
+            if (isComboDryer(l) && l.getStatus() == OrderLeg.Status.SCHEDULED) dryer = l;
+        }
+        if (dryer == null) return;
+        OrderPolicy p = support.policy(o);
+        Instant now = clock.instant();
+        Instant start = support.reservation(dryer).getStartsAt();
+        if (!start.isAfter(now)) {
+            Instant deadline = now.plus(Duration.ofMinutes(p.getTransferMinutes()));
+            dryer.setStartDeadlineAt(deadline);
+            if (!support.tryResize(dryer, start, Timeline.endAfterStart(deadline, dryer.getCycleMinutes(), 0, p))
+                    && !reassignment.reassign(o, dryer, "Máy sấy " + machineCode(dryer) + " không còn đủ giờ trống")) {
+                return;
+            }
+        }
+        openDryer(o, dryer, p, now);
+    }
+
     /** Gọi từ openDryer hoặc từ job khi máy sấy tới lượt. */
     void activateDryer(Order o, OrderLeg dryer, Instant now) {
         int minutes = (int) Math.max(1, Duration.between(now, dryer.getStartDeadlineAt()).toMinutes());
@@ -329,6 +359,12 @@ public class MachineRunService {
         OrderLeg leg = lockOrNull(legId);
         if (leg == null || leg.getStatus() != OrderLeg.Status.ACTIVATED || leg.getActivationExpiresAt() == null
                 || leg.getActivationExpiresAt().isAfter(clock.instant())) return;
+        if (leg.awaitingRerun()) {
+            // Khách bấm START ở giây cuối: chờ tin STARTED tới rồi mới nhả máy cho người khác.
+            if (leg.getActivationExpiresAt().plus(START_REPORT_GRACE).isAfter(clock.instant())) return;
+            booking.rerunMissed(orders.lock(leg.getOrderId()).get(), leg);
+            return;
+        }
         if (isComboDryer(leg)) {
             transferExpired(leg);
             return;

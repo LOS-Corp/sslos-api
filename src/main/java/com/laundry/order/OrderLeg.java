@@ -66,6 +66,14 @@ public class OrderLeg extends AssignedIdEntity<UUID> {
     @Version
     private long version;
 
+    /**
+     * Lượt đang chờ START lại sau khi máy hỏng giữa chừng: lý do gián đoạn được giữ khi chạy lại. Khách đã đến và lỗi từ
+     * phía cửa hàng, nên lỡ hạn START thì chọn lại, không bị tính "không đến".
+     */
+    public boolean awaitingRerun() {
+        return notStarted() && interruptionReason != null;
+    }
+
     public boolean notStarted() {
         return status == Status.SCHEDULED || status == Status.ACTIVATED;
     }

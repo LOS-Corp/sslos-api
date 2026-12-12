@@ -440,7 +440,25 @@ public class BookingService {
         orders.saveAndFlush(o);
         events.record(o.getId(), "LEG_CANCELLED", o.getStatus(), o.getStatus(),
                 Map.of("legNo", leg.getLegNo(), "reason", why));
+        // Không còn lượt nào và chưa lượt nào dùng được: lỗi cửa hàng, không để job đóng thành "không đến" (UAT G1).
+        if (o.isOpen() && allCancelled(support.legs(o.getId()))) {
+            cancelForStoreFault(o, why);
+            return;
+        }
         completeIfDone(o);
+    }
+
+    /**
+     * Lượt chạy lại sau sự cố mà khách không kịp bấm START: nhả máy ngay và trở về "bị gián đoạn" để khách chọn lại máy
+     * hoặc bỏ lượt. {@code startedAt} đang trống nên chính máy này vẫn chọn lại được.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void rerunMissed(Order o, OrderLeg leg) {
+        leg.setStatus(OrderLeg.Status.INTERRUPTED);
+        leg.setInterruptionReason("Lượt chạy lại chưa bắt đầu");
+        support.release(leg);
+        orders.saveAndFlush(o);
+        events.record(o.getId(), "ACTIVATION_EXPIRED", o.getStatus(), o.getStatus(), Map.of("legNo", leg.getLegNo()));
     }
 
     /** Mọi chặng đã xong / bị hủy: đơn hoàn tất. */
@@ -496,6 +514,19 @@ public class BookingService {
             if (l.notStarted() && l.getStartDeadlineAt() != null && l.getStartDeadlineAt().isAfter(now)) {
                 return;
             }
+        }
+        // Máy hỏng giữa chừng rồi chạy lại mà lỡ hạn: khách đã đến, không tính "không đến" (UAT G1).
+        for (OrderLeg l : legs) {
+            if (l.awaitingRerun()) {
+                // Còn ACTIVATED: MachineRunService.expireActivation xử lý sau khi chắc chắn máy không chạy.
+                if (l.getStatus() == OrderLeg.Status.SCHEDULED) rerunMissed(o, l);
+                return;
+            }
+        }
+        // Combo đã bỏ lượt giặt vì sự cố mà máy sấy cũng không dùng được.
+        if (!legs.isEmpty() && legs.get(0).getStatus() == OrderLeg.Status.CANCELLED) {
+            cancelForStoreFault(o, "Máy giặt gặp sự cố, lượt sấy chưa dùng");
+            return;
         }
         close(o, Order.CancellationKind.NO_SHOW, Order.Status.NO_SHOW, "Không đến", null);
     }
@@ -694,6 +725,15 @@ public class BookingService {
             }
         }
         return false;
+    }
+
+    private static boolean allCancelled(List<OrderLeg> legs) {
+        for (OrderLeg l : legs) {
+            if (l.getStatus() != OrderLeg.Status.CANCELLED) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Máy của chặng đầu tiên thuộc loại {@code type}; null = không có. */

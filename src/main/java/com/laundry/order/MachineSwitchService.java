@@ -65,6 +65,7 @@ public class MachineSwitchService {
     private final IssueReportRepository issues;
     private final OrderEventLog events;
     private final BookingService booking;
+    private final MachineRunService runs;
     private final java.time.Clock clock;
 
     /** Một máy đổi sang được; {@code priceDiff} > 0 là khách trả thêm, < 0 là được hoàn. */
@@ -230,7 +231,7 @@ public class MachineSwitchService {
             problem = "Lượt đã chạy hoặc đơn đã kết thúc";
         } else if (!leg.getMachineId().equals(change.getFromMachineId())) {
             problem = "Lượt đã được chuyển sang máy khác";
-        } else if (!available(o, leg, change.getToMachineId())) {
+        } else if (!available(o, leg, machines.findById(change.getToMachineId()).get())) {
             problem = "Máy đã có người dùng";
         } else {
             problem = null;
@@ -257,8 +258,8 @@ public class MachineSwitchService {
         MachineReservation r = support.reservation(leg);
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
-        support.move(leg, target.getId(), start, r.getEndsAt());
-        reassignment.applyMachine(leg, target);
+        support.move(leg, target.getId(), start, reassignment.endOn(o, leg, target, r.getEndsAt(), now));
+        reassignment.applyMachine(o, leg, target, now);
         change.setStatus(MachineSwitch.Status.APPLIED);
         change.setAppliedAt(now);
         orders.saveAndFlush(o);
@@ -304,7 +305,7 @@ public class MachineSwitchService {
             if (!allowed) {
                 continue;
             }
-            if (!available(o, leg, m.getId())) {
+            if (!available(o, leg, m)) {
                 continue;
             }
             result.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
@@ -352,7 +353,8 @@ public class MachineSwitchService {
             if (!m.sellable()) {
                 continue;
             }
-            if (m.getId().equals(leg.getMachineId())) {
+            // Máy vừa hỏng thì loại; máy chỉ lỡ bấm START khi chạy lại (chưa từng chạy) thì chọn lại được.
+            if (m.getId().equals(leg.getMachineId()) && leg.getStartedAt() != null) {
                 continue;
             }
             if (!devices.isOnline(m.getId())) {
@@ -396,8 +398,7 @@ public class MachineSwitchService {
         String from = machineCode(fromId);
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
-        support.reservation(leg).setActive(true);
-        support.move(leg, m.getId(), now, rerunEnd(o, m, now));
+        support.moveReleased(leg, m.getId(), now, rerunEnd(o, m, now));
         leg.setStatus(OrderLeg.Status.SCHEDULED);
         leg.setCycleMinutes(m.getCycleMinutes());
         leg.setCapacityKg(m.getCapacityKg());
@@ -437,26 +438,30 @@ public class MachineSwitchService {
      */
     @Transactional
     public Order cancelInterrupted(UUID orderId, int legNo, Requester who) {
+        support.lockSchedule();
         Order o = lockOwnedOrder(orderId, who);
         OrderLeg leg = findLeg(o, legNo, true);
         if (leg.getStatus() != OrderLeg.Status.INTERRUPTED) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ bỏ được lượt bị gián đoạn do máy hỏng");
         }
         String from = machineCode(leg.getMachineId());
-        booking.cancelLeg(o, leg, "Khách bỏ lượt sau sự cố máy " + from);
+        booking.cancelLeg(o, leg, "Bỏ lượt sau sự cố máy " + from);
+        runs.openDryerAfterDroppedWash(o, leg);
         events.record(o.getId(), "LEG_CANCELLED_BY_CUSTOMER", o.getStatus(), o.getStatus(),
                 Map.of("legNo", leg.getLegNo(), "machine", from));
         return o;
     }
 
-    private boolean available(Order o, OrderLeg leg, UUID machineId) {
+    private boolean available(Order o, OrderLeg leg, Machine m) {
+        UUID machineId = m.getId();
         if (!devices.isOnline(machineId)) {
             return false;
         }
         MachineReservation r = support.reservation(leg);
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
-        return support.snapshot(List.of(machineId), start, r.getEndsAt()).free(machineId, start, r.getEndsAt(), o.getId());
+        Instant end = reassignment.endOn(o, leg, m, r.getEndsAt(), now);
+        return support.snapshot(List.of(machineId), start, end).free(machineId, start, end, o.getId());
     }
 
     private OrderLeg switchableLeg(Order o, int legNo, boolean lock, MachineSwitch.Reason reason) {

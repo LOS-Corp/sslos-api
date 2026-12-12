@@ -202,9 +202,23 @@ public class BookingSupport {
      * (FK kép ON UPDATE CASCADE), nên cập nhật bằng SQL rồi nạp lại entity.
      */
     public void move(OrderLeg leg, UUID machineId, Instant start, Instant end) {
+        move(leg, machineId, start, end, false);
+    }
+
+    /**
+     * Như {@link #move} cho lượt bị gián đoạn chạy lại: khoảng giữ cũ đã nhả được bật lại cùng lúc với đổi máy / giờ. Bật
+     * trước rồi mới dời thì đụng khách đã giữ máy cũ trong lúc đó.
+     */
+    public void moveReleased(OrderLeg leg, UUID machineId, Instant start, Instant end) {
+        releaseExpiredHolds(machineId, start, end, leg.getOrderId());
+        move(leg, machineId, start, end, true);
+    }
+
+    private void move(OrderLeg leg, UUID machineId, Instant start, Instant end, boolean activate) {
         em.flush();
         MachineReservation r = reservation(leg);
         String sql = "update machine_reservations set machine_id = :machine, starts_at = :start, ends_at = :end,\n"
+                + (activate ? "       active = true,\n" : "")
                 + "       version = version + 1, updated_at = now() where id = :id\n";
         jdbc.update(sql, new MapSqlParameterSource("machine", machineId).addValue("start", Timestamp.from(start))
                 .addValue("end", Timestamp.from(end)).addValue("id", r.getId()));
