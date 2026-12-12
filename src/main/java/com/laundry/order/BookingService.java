@@ -45,6 +45,9 @@ import java.util.UUID;
 @Slf4j
 public class BookingService {
 
+    /** Khách quét vé đúng lúc máy mất kết nối: hết hạn mà chưa dùng được thì là lỗi cửa hàng (UAT G3). */
+    static final String CHECKIN_MACHINE_OFFLINE = "CHECKIN_MACHINE_OFFLINE";
+
     private final OrderRepository orders;
     private final OrderLegRepository legRepository;
     private final MachineRepository machines;
@@ -61,6 +64,7 @@ public class BookingService {
     private final com.laundry.assisted.LaundryService laundry;
     private final com.laundry.assisted.LockerAllocator lockers;
     private final VoucherService vouchers;
+    private final com.laundry.device.DeviceCommandService devices;
     private final Clock clock;
 
     public enum PayOption { DEPOSIT, FULL, BALANCE }
@@ -525,7 +529,30 @@ public class BookingService {
         }
         // Combo đã bỏ lượt giặt vì sự cố mà máy sấy cũng không dùng được.
         if (!legs.isEmpty() && legs.get(0).getStatus() == OrderLeg.Status.CANCELLED) {
+            for (OrderLeg l : legs) {
+                // Máy sấy đang chờ nối lại: MachineRunService.activateDryerIfDue mở hoặc đóng lượt này.
+                if (l.getStatus() == OrderLeg.Status.SCHEDULED && l.getStartDeadlineAt() != null && l.getActivationCount() == 0
+                        && support.reservation(l).getEndsAt().isAfter(now)) {
+                    return;
+                }
+            }
             cancelForStoreFault(o, "Máy giặt gặp sự cố, lượt sấy chưa dùng");
+            return;
+        }
+        // Máy mất kết nối tới hết hạn, hoặc khách đã quét vé mà máy mất kết nối: lỗi cửa hàng, không phải "không đến" (UAT G3).
+        com.laundry.device.DeviceCommandService.Link link = null;
+        for (OrderLeg l : legs) {
+            if (l.notStarted()) {
+                link = devices.link(l.getMachineId());
+                break;
+            }
+        }
+        boolean waited = now.isAfter(o.getCheckinDeadlineAt().plus(com.laundry.device.DeviceCommandService.RECONNECT_GRACE));
+        if (link == com.laundry.device.DeviceCommandService.Link.RECONNECTING && !waited) {
+            return;
+        }
+        if (com.laundry.device.DeviceCommandService.Link.down(link) || events.has(o.getId(), CHECKIN_MACHINE_OFFLINE)) {
+            cancelForStoreFault(o, "Máy mất kết nối trong giờ check-in");
             return;
         }
         close(o, Order.CancellationKind.NO_SHOW, Order.Status.NO_SHOW, "Không đến", null);

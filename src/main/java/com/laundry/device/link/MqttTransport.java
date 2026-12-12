@@ -139,6 +139,7 @@ public class MqttTransport implements MqttCallbackExtended {
     @Override
     public void connectComplete(boolean reconnect, String serverUri) {
         reportedDown = false;
+        hub.brokerUp();
         log.info("[MQTT] {} to {}", reconnect ? "Reconnected" : "Connected", serverUri);
         worker.execute(new Runnable() {
             @Override
@@ -150,6 +151,7 @@ public class MqttTransport implements MqttCallbackExtended {
 
     @Override
     public void connectionLost(Throwable cause) {
+        hub.brokerDown();
         log.warn("[MQTT] Lost the broker: {}", cause == null ? "?" : cause.getMessage());
         worker.execute(new Runnable() {
             @Override

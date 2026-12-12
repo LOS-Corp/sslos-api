@@ -47,6 +47,11 @@ public class OrderEventLog {
         realtime.orderChanged(orderId, type);
     }
 
+    public boolean has(UUID orderId, String type) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists (select 1 from order_events where order_id = ? and event_type = ?)",
+                Boolean.class, orderId, type));
+    }
+
     public void device(UUID orderId, String type, String deviceId, Map<String, ?> data) {
         String sql = "insert into order_events (order_id, event_type, data, actor_type, actor_id)\n"
                 + "values (?, ?, cast(? as jsonb), 'DEVICE', ?)\n";

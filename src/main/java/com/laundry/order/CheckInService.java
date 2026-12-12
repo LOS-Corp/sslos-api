@@ -114,6 +114,7 @@ public class CheckInService {
     private final DeviceCommandService devices;
     private final AuditService audit;
     private final FoundItemRepository foundItems;
+    private final OrderEventLog events;
     private final Clock clock;
 
     /** Đơn đã đóng: vé không còn mở được máy. */
@@ -241,6 +242,12 @@ public class CheckInService {
                     "Chưa đến giờ, mời quay lại lúc " + hhmm(o.getCheckinOpensAt()));
         }
         Instant deadline = leg.getStartDeadlineAt() != null ? leg.getStartDeadlineAt() : o.getCheckinDeadlineAt();
+        // Máy sấy chưa mở được vì mất kết nối: MachineRunService.activateDryerIfDue tự mở và tính lại hạn khi máy nối lại.
+        if (dryerOfCombo && leg.getStatus() == OrderLeg.Status.SCHEDULED && leg.getActivationCount() == 0
+                && (DeviceCommandService.Link.down(devices.link(leg.getMachineId())) || now.isAfter(deadline))) {
+            return new Result(Outcome.MACHINE_PROBLEM, o, code(leg), null, null, List.of(), "Máy sấy " + code(leg)
+                    + " đang kết nối lại. Lượt sấy vẫn được giữ, máy tự mở khi có mạng.");
+        }
         if (now.isAfter(deadline)) {
             return new Result(Outcome.CHECKIN_CLOSED, o, code(leg), deadline, null, List.of(),
                     "Đã hết thời gian check-in, mời gặp nhân viên");
@@ -250,9 +257,24 @@ public class CheckInService {
             return new Result(Outcome.ALREADY_ACTIVATED, o, code(leg), leg.getActivationExpiresAt(), null, List.of(),
                     "Mời ra máy số " + code(leg) + " bấm START");
         }
-        // Máy được gán hỏng / mất kết nối / bảo trì: chuyển máy, không có máy thay thế thì đơn kết thúc (§12).
+        // Máy được gán hỏng / bảo trì: chuyển máy, không có máy thay thế thì đơn kết thúc (§12).
         Machine m = machines.findById(leg.getMachineId()).get();
-        if (!m.inService() || !devices.isOnline(m.getId())) {
+        DeviceCommandService.Link link = devices.link(m.getId());
+        if (m.inService() && DeviceCommandService.Link.down(link)) {
+            // Khách đã tới mà máy mất mạng (UAT G3): không hủy đơn; ghi lại để hết hạn không thành "không đến".
+            if (!events.has(o.getId(), BookingService.CHECKIN_MACHINE_OFFLINE)) {
+                events.record(o.getId(), BookingService.CHECKIN_MACHINE_OFFLINE, o.getStatus(), o.getStatus(),
+                        Map.of("legNo", leg.getLegNo(), "machine", m.getCode()));
+            }
+            if (link == DeviceCommandService.Link.RECONNECTING) {
+                return new Result(Outcome.MACHINE_PROBLEM, o, m.getCode(), null, null, List.of(),
+                        "Máy " + m.getCode() + " đang kết nối lại, mời quét lại vé sau ít giây");
+            }
+            if (!reassignment.moveOrHold(o, leg)) {
+                return new Result(Outcome.MACHINE_PROBLEM, o, m.getCode(), null, null, List.of(), "Máy " + m.getCode()
+                        + " đang mất kết nối và chưa có máy khác trống. Đơn vẫn được giữ tới " + hhmm(deadline));
+            }
+        } else if (!m.inService()) {
             if (!reassignment.reassign(o, leg, "Máy " + m.getCode() + " không dùng được lúc check-in")) {
                 return new Result(Outcome.NO_REPLACEMENT, o, m.getCode(), null, null, List.of(),
                         "Máy gặp sự cố và không có máy thay thế nên đơn đã hủy. " + CancellationRules.MONEY_HELP);

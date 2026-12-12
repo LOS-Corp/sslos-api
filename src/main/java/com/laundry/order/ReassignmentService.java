@@ -32,6 +32,9 @@ import java.util.UUID;
 @Slf4j
 public class ReassignmentService {
 
+    private static final java.time.format.DateTimeFormatter HHMM = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+            .withZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+
     private final OrderRepository orders;
     private final OrderLegRepository legs;
     private final MachineRepository machines;
@@ -65,6 +68,55 @@ public class ReassignmentService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean reassign(Order o, OrderLeg leg, String reason) {
+        if (moveToFree(o, leg, reason)) {
+            return true;
+        }
+        log.warn("[REASSIGN] {} leg {}: no replacement for {}; leg cancelled", o.getCode(), leg.getLegNo(),
+                machineCode(leg.getMachineId()));
+        boolean otherLegUsed = false;
+        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+            if (!l.getId().equals(leg.getId()) && !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED) {
+                otherLegUsed = true;
+                break;
+            }
+        }
+        if (otherLegUsed) {
+            // Combo: đã giặt xong, máy sấy hỏng -> hủy chặng sấy (không hoàn; khách cần thì gửi báo lỗi).
+            booking.cancelLeg(o, leg, reason + "; không có máy thay thế");
+        } else {
+            booking.cancelForStoreFault(o, reason + "; không có máy thay thế");
+        }
+        return false;
+    }
+
+    /**
+     * Máy mất kết nối quá {@link DeviceCommandService#RECONNECT_GRACE} (UAT G3): có máy khác trống thì chuyển, không có thì
+     * giữ nguyên đơn chờ máy nối lại và báo khách một lần. Quá hạn check-in mà máy vẫn mất kết nối thì
+     * {@link BookingService#noShow} đóng là lỗi cửa hàng.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean moveOrHold(Order o, OrderLeg leg) {
+        String code = machineCode(leg.getMachineId());
+        if (moveToFree(o, leg, "Máy " + code + " mất kết nối")) {
+            return true;
+        }
+        boolean comboDryer = o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2;
+        String body = comboDryer
+                ? "Lượt sấy của đơn " + o.getCode() + " vẫn được giữ. Máy tự mở khi có mạng lại hoặc khi có máy sấy khác trống."
+                : "Đơn " + o.getCode() + " vẫn được giữ tới " + HHMM.format(o.getCheckinDeadlineAt()) + ". Bạn cứ đến đúng giờ:"
+                        + " máy có mạng lại hoặc có máy khác trống là dùng được. Nếu tới hết giờ máy vẫn mất kết nối, đơn không"
+                        + " tính vi phạm và bạn có thể gửi yêu cầu hoàn tiền.";
+        notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " đang mất kết nối", body, null,
+                "OFFLINE:" + leg.getLegNo() + ":" + leg.getMachineId());
+        if (!events.has(o.getId(), "MACHINE_OFFLINE_HOLD")) {
+            events.record(o.getId(), "MACHINE_OFFLINE_HOLD", o.getStatus(), o.getStatus(),
+                    Map.of("legNo", leg.getLegNo(), "machine", code));
+        }
+        return false;
+    }
+
+    /** Chuyển sang máy tốt nhất còn trống; false = không có máy nào, đơn giữ nguyên. */
+    private boolean moveToFree(Order o, OrderLeg leg, String reason) {
         Instant now = clock.instant();
         MachineReservation r = support.reservation(leg);
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
@@ -110,20 +162,6 @@ public class ReassignmentService {
         }
         String fromCode = machineCode(leg.getMachineId());
         if (target == null) {
-            log.warn("[REASSIGN] {} leg {}: no replacement for {}; leg cancelled", o.getCode(), leg.getLegNo(), fromCode);
-            boolean otherLegUsed = false;
-            for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
-                if (!l.getId().equals(leg.getId()) && !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED) {
-                    otherLegUsed = true;
-                    break;
-                }
-            }
-            if (otherLegUsed) {
-                // Combo: đã giặt xong, máy sấy hỏng -> hủy chặng sấy (không hoàn; khách cần thì gửi báo lỗi).
-                booking.cancelLeg(o, leg, reason + "; không có máy thay thế");
-            } else {
-                booking.cancelForStoreFault(o, reason + "; không có máy thay thế");
-            }
             return false;
         }
         support.move(leg, target.getId(), start, endOn(o, leg, target, currentEnd, now));

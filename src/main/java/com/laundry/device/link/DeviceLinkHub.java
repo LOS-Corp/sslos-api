@@ -42,6 +42,23 @@ public class DeviceLinkHub {
     /** Bo bị từ chối khi xác thực: admin xử lý xong thì đánh thức ngay. */
     private final Map<String, DeviceConnection> refused = new ConcurrentHashMap<>();
 
+    /** Lúc backend nối được broker gần nhất (System.nanoTime); null = đang mất broker hoặc chưa nối lần nào. */
+    private volatile Long brokerUpAt;
+
+    void brokerUp() {
+        brokerUpAt = System.nanoTime();
+    }
+
+    void brokerDown() {
+        brokerUpAt = null;
+    }
+
+    /** Backend mất broker hoặc vừa nối lại chưa đủ {@code time}: bo chưa kịp vào lại, chưa kết luận được bo nào mất kết nối. */
+    public boolean settling(java.time.Duration time) {
+        Long up = brokerUpAt;
+        return up == null || System.nanoTime() - up < time.toNanos();
+    }
+
     public DeviceLinkHub(ObjectProvider<DeviceRegistry> registry, ObjectProvider<DeviceInbound> inbound,
                          ObjectProvider<MqttAccountService> accounts, ObjectMapper mapper) {
         this.registry = registry;

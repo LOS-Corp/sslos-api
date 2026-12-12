@@ -27,7 +27,7 @@ import java.util.function.Consumer;
 public class OrderJobs {
 
     /** Máy mất kết nối quá lâu thì chuyển các lượt sắp bắt đầu sang máy khác (§12). */
-    static final Duration OFFLINE_GRACE = Duration.ofMinutes(2);
+    static final Duration OFFLINE_GRACE = com.laundry.device.DeviceCommandService.RECONNECT_GRACE;
     static final Duration REASSIGN_AHEAD = Duration.ofMinutes(15);
 
     private final OrderRepository orders;
@@ -140,6 +140,7 @@ public class OrderJobs {
         private final OrderLegRepository legs;
         private final ReassignmentService reassignment;
         private final BookingSupport support;
+        private final com.laundry.device.DeviceCommandService devices;
 
         List<UUID> candidates(Instant now) {
             String sql = "select l.id from order_legs l\n"
@@ -164,9 +165,13 @@ public class OrderJobs {
             if (leg.getStatus() != OrderLeg.Status.SCHEDULED) {
                 return;
             }
+            // Vừa nối lại, hoặc backend mới nối broker nên bo chưa kịp vào (UAT G3): chờ lượt sau.
+            if (devices.link(leg.getMachineId()) != com.laundry.device.DeviceCommandService.Link.LOST) {
+                return;
+            }
             Order o = orders.lock(leg.getOrderId()).get();
             if (o.isOpen()) {
-                reassignment.reassign(o, leg, "Máy mất kết nối");
+                reassignment.moveOrHold(o, leg);
             }
         }
     }

@@ -38,11 +38,6 @@ class InterruptedLegFlowTest extends OrderFlowTestBase {
         return codes;
     }
 
-    private Boolean violation(Order o) {
-        orders.flush();
-        return jdbc.queryForObject("select counts_as_violation from orders where id = ?", Boolean.class, o.getId());
-    }
-
     @Test
     void droppingTheOnlyBrokenLegClosesTheOrderAsStoreFaultNotNoShow() {
         Order o = order(Order.Service.WASH, in(-40));

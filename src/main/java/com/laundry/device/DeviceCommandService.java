@@ -165,6 +165,26 @@ public class DeviceCommandService {
         return offline;
     }
 
+    /** Kết nối của bo gắn máy: rớt chưa quá {@link #RECONNECT_GRACE} (hoặc backend vừa nối lại broker) thì chờ, chưa coi là mất. */
+    public enum Link {
+        ONLINE, RECONNECTING, LOST;
+
+        public static boolean down(Link link) {
+            return link == RECONNECTING || link == LOST;
+        }
+    }
+
+    public static final java.time.Duration RECONNECT_GRACE = java.time.Duration.ofMinutes(2);
+
+    public Link link(UUID machineId) {
+        if (isOnline(machineId)) return Link.ONLINE;
+        Optional<Device> found = devices.findByMachineId(machineId);
+        if (!found.isPresent() || found.get().getLinkState() != Device.LinkState.BOUND) return Link.LOST;
+        Instant seen = found.get().getLastSeenAt();
+        boolean recent = seen != null && seen.isAfter(clock.instant().minus(RECONNECT_GRACE));
+        return recent || hub.settling(RECONNECT_GRACE) ? Link.RECONNECTING : Link.LOST;
+    }
+
     public boolean isOnline(UUID machineId) {
         Optional<Device> found = devices.findByMachineId(machineId);
         if (!found.isPresent()) {

@@ -272,8 +272,10 @@ public class MachineRunService {
     /** Combo: máy sấy được giữ từ lúc máy giặt xong; khách có {@code transferMinutes} để bấm START (§9). */
     private void openDryer(Order o, OrderLeg dryer, OrderPolicy p, Instant now) {
         Machine m = machines.findById(dryer.getMachineId()).get();
-        if (!m.inService() || !commands.isOnline(m.getId())) {
+        if (!m.inService()) {
             if (!reassignment.reassign(o, dryer, "Máy sấy " + m.getCode() + " không dùng được")) return;
+        } else if (commands.link(m.getId()) == DeviceCommandService.Link.LOST) {
+            reassignment.moveOrHold(o, dryer);
         }
         MachineReservation r = support.reservation(dryer);
         Instant from = r.getStartsAt().isAfter(now) ? r.getStartsAt() : now;
@@ -285,7 +287,10 @@ public class MachineRunService {
             if (support.tryResize(dryer, now, now.plus(length))) from = now;
         }
         dryer.setStartDeadlineAt(from.plus(Duration.ofMinutes(p.getTransferMinutes())));
-        if (!from.isAfter(now.plusSeconds(30))) activateDryer(o, dryer, now);
+        // Máy sấy mất kết nối: giữ lượt, activateDryerIfDue mở khi máy nối lại (UAT G3).
+        if (!from.isAfter(now.plusSeconds(30)) && !DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) {
+            activateDryer(o, dryer, now);
+        }
     }
 
     /**
@@ -488,15 +493,43 @@ public class MachineRunService {
         booking.completeIfDone(o);
     }
 
-    /** Combo: máy sấy bận lúc máy giặt xong; tới giờ của khách thì kích hoạt. */
+    /**
+     * Combo: máy sấy bận hoặc mất kết nối lúc máy giặt xong; tới giờ của khách và có mạng thì kích hoạt. Mở trễ vì mất mạng
+     * thì khách được đủ thời gian chuyển đồ, miễn là không lấn khách đặt sau (UAT G3).
+     */
     @Transactional
     public void activateDryerIfDue(UUID legId) {
+        support.lockSchedule();
         OrderLeg dryer = lockOrNull(legId);
         if (dryer == null || dryer.getStatus() != OrderLeg.Status.SCHEDULED || dryer.getStartDeadlineAt() == null
                 || dryer.getActivationCount() > 0) return;
         Instant now = clock.instant();
-        if (support.reservation(dryer).getStartsAt().isAfter(now)) return;
+        MachineReservation r = support.reservation(dryer);
+        if (r.getStartsAt().isAfter(now)) return;
         Order o = orders.lock(dryer.getOrderId()).get();
+        OrderPolicy p = support.policy(o);
+        Instant full = now.plus(Duration.ofMinutes(p.getTransferMinutes()));
+        Instant shortest = now.plus(Duration.ofMinutes(Math.min(p.getStartWindowMinutes(), p.getTransferMinutes())));
+        Instant deadline = dryer.getStartDeadlineAt();
+        if (DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) {
+            Instant needed = Timeline.endAfterStart(deadline.isAfter(shortest) ? deadline : shortest, dryer.getCycleMinutes(), 0, p);
+            boolean fits = !needed.isAfter(r.getEndsAt()) || support.snapshot(List.of(dryer.getMachineId()), r.getEndsAt(), needed)
+                    .free(dryer.getMachineId(), r.getEndsAt(), needed, o.getId());
+            if (fits && now.isBefore(r.getEndsAt())) return;
+            reassignment.reassign(o, dryer, "Máy sấy " + machineCode(dryer) + " mất kết nối");
+            return;
+        }
+        if (deadline.isBefore(full.minusSeconds(60))) {
+            if (support.tryResize(dryer, r.getStartsAt(), Timeline.endAfterStart(full, dryer.getCycleMinutes(), 0, p))) {
+                dryer.setStartDeadlineAt(full);
+            } else if (deadline.isBefore(shortest)) {
+                if (!support.tryResize(dryer, r.getStartsAt(), Timeline.endAfterStart(shortest, dryer.getCycleMinutes(), 0, p))) {
+                    reassignment.reassign(o, dryer, "Máy sấy " + machineCode(dryer) + " không còn đủ giờ trống");
+                    return;
+                }
+                dryer.setStartDeadlineAt(shortest);
+            }
+        }
         activateDryer(o, dryer, now);
     }
 

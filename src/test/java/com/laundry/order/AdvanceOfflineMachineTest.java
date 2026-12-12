@@ -88,6 +88,23 @@ class AdvanceOfflineMachineTest {
         assertThat(out).containsExactlyInAnyOrder(offline.getId(), noBoard.getId());
     }
 
+    /** UAT G3: vừa rớt thì chờ; backend vừa nối lại broker thì chưa kết luận bo nào mất kết nối. */
+    @Test
+    void linkWaitsForShortDropsAndForBoardsToComeBackAfterARestart() {
+        when(deviceRepo.findByMachineId(online.getId())).thenReturn(java.util.Optional.of(board("ESP-ON", online, NOW)));
+        when(deviceRepo.findByMachineId(offline.getId()))
+                .thenReturn(java.util.Optional.of(board("ESP-OFF", offline, NOW.minus(Duration.ofHours(9)))));
+        when(deviceRepo.findByMachineId(blip.getId()))
+                .thenReturn(java.util.Optional.of(board("ESP-BLIP", blip, NOW.minusSeconds(60))));
+        assertThat(devices.link(online.getId())).isEqualTo(DeviceCommandService.Link.ONLINE);
+        assertThat(devices.link(blip.getId())).isEqualTo(DeviceCommandService.Link.RECONNECTING);
+        assertThat(devices.link(offline.getId())).isEqualTo(DeviceCommandService.Link.LOST);
+        assertThat(devices.link(noBoard.getId())).isEqualTo(DeviceCommandService.Link.LOST);
+        when(hub.settling(DeviceCommandService.RECONNECT_GRACE)).thenReturn(true);
+        assertThat(devices.link(offline.getId())).isEqualTo(DeviceCommandService.Link.RECONNECTING);
+        assertThat(devices.link(noBoard.getId())).isEqualTo(DeviceCommandService.Link.LOST);
+    }
+
     AvailabilityService availability() {
         MachineRepository machines = mock(MachineRepository.class);
         when(machines.listInService()).thenReturn(List.of(online, offline));

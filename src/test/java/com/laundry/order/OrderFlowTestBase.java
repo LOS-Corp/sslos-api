@@ -67,6 +67,7 @@ abstract class OrderFlowTestBase {
     @BeforeEach
     void setup() {
         when(devices.isOnline(any())).thenReturn(true);
+        when(devices.link(any())).thenReturn(DeviceCommandService.Link.ONLINE);
         when(devices.trySend(any(), any())).thenReturn(true);
         User u = new User();
         u.setEmail("g1-" + UUID.randomUUID() + "@test.local");
@@ -129,5 +130,10 @@ abstract class OrderFlowTestBase {
         l.setStatus(status);
         if (no == 1) l.setStartDeadlineAt(o.getCheckinDeadlineAt());
         return legs.saveAndFlush(l);
+    }
+
+    Boolean violation(Order o) {
+        orders.flush();
+        return jdbc.queryForObject("select counts_as_violation from orders where id = ?", Boolean.class, o.getId());
     }
 }
