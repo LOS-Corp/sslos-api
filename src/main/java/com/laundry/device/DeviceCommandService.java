@@ -114,10 +114,11 @@ public class DeviceCommandService {
         return found.get();
     }
 
-    /** Đã gửi được lệnh STOP cho chặng này sau {@code after}. */
+    /** Đã gửi được lệnh STOP cho chặng này sau {@code after}, kể cả khi bo vừa từ chối (khỏi gửi lại dồn dập). */
     public boolean stopSentSince(UUID orderLegId, Instant after) {
         return commands.existsByOrderLegIdAndCommandTypeAndStatusNotAndCreatedAtAfter(orderLegId, "STOP",
-                DeviceCommand.Status.FAILED, after);
+                DeviceCommand.Status.FAILED, after)
+                || commands.existsByOrderLegIdAndCommandTypeAndAckedAtAfter(orderLegId, "STOP", after);
     }
 
     /** Lệnh mở máy gần nhất của chặng (id lệnh = authorizationId trên bo); null nếu chưa mở lần nào. Lệnh bo không nhận hoặc từ chối thì bo không giữ. */

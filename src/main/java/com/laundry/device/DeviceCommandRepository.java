@@ -19,6 +19,9 @@ public interface DeviceCommandRepository extends JpaRepository<DeviceCommand, UU
     boolean existsByOrderLegIdAndCommandTypeAndStatusNotAndCreatedAtAfter(UUID orderLegId, String commandType,
                                                                          DeviceCommand.Status status, Instant after);
 
+    /** Bo đã trả lời từ chối (khác với lệnh không gửi được vì mất kết nối). */
+    boolean existsByOrderLegIdAndCommandTypeAndAckedAtAfter(UUID orderLegId, String commandType, Instant after);
+
     @Modifying
     @Query("delete from DeviceCommand c where c.deviceId = :deviceId")
     int deleteByDevice(String deviceId);
