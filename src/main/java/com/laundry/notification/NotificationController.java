@@ -8,6 +8,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
@@ -22,6 +23,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 @RestController
@@ -85,12 +89,34 @@ public class NotificationController {
     @Component
     @ConditionalOnProperty(prefix = "app.jobs", name = "enabled", havingValue = "true", matchIfMissing = true)
     @RequiredArgsConstructor
+    @Slf4j
     public static class DeliveryJob {
         private final NotificationService service;
+        /** Luồng riêng cho email: các việc định kỳ dùng chung một luồng, không được đứng chờ máy chủ thư. */
+        private final ExecutorService mailer = Executors.newSingleThreadExecutor(
+                Thread.ofPlatform().daemon().name("mailer").factory());
+        private final AtomicBoolean mailing = new AtomicBoolean();
 
         @Scheduled(fixedDelay = 15_000)
         public void deliver() {
-            service.deliverDue();
+            service.deliverInApp();
+            if (mailing.compareAndSet(false, true)) mailer.execute(this::deliverEmails);
+        }
+
+        void deliverEmails() {
+            try {
+                for (UUID id : service.dueEmails()) {
+                    try {
+                        service.deliverEmail(id);
+                    } catch (RuntimeException e) {
+                        log.warn("Cannot deliver email notification {}: {}", id, e.getMessage());
+                    }
+                }
+            } catch (RuntimeException e) {
+                log.warn("Cannot read due emails: {}", e.getMessage());
+            } finally {
+                mailing.set(false);
+            }
         }
     }
 }

@@ -26,7 +26,7 @@ class TicketEmailFlowTest extends OrderFlowTestBase {
     private EmailContent delivered(Order o, String title) {
         when(email.send(anyString(), any(EmailContent.class))).thenReturn(true);
         orders.saveAndFlush(o);
-        notifications.deliverDue();
+        for (java.util.UUID id : notifications.dueEmails()) notifications.deliverEmail(id);
         ArgumentCaptor<EmailContent> sent = ArgumentCaptor.forClass(EmailContent.class);
         verify(email, atLeastOnce()).send(anyString(), sent.capture());
         return sent.getAllValues().stream()

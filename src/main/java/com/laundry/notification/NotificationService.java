@@ -23,6 +23,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -195,12 +196,12 @@ public class NotificationService {
     }
 
     /**
-     * Gửi các thông báo đến hạn. IN_APP: hiện trong app. EMAIL: gửi qua SMTP (EMAIL_ENABLED=false thì chỉ ghi log), lỗi thì
-     * thử lại tối đa MAX_EMAIL_ATTEMPTS lần. PUSH: chưa có nhà cung cấp.
+     * Cho hiện các tin trong app đã đến hạn, một giao dịch riêng: email chậm hay treo không giữ chân tin nào. PUSH: chưa có
+     * nhà cung cấp. Email gửi riêng từng thư, xem {@link #deliverEmail(UUID)}.
      */
     @Transactional
-    public int deliverDue() {
-        List<Notification> due = repository.due(clock.instant());
+    public int deliverInApp() {
+        List<Notification> due = repository.dueExcept(Notification.Channel.EMAIL, clock.instant());
         for (Notification n : due) {
             Instant now = clock.instant();
             n.setAttempts(n.getAttempts() + 1);
@@ -208,9 +209,6 @@ public class NotificationService {
                 case IN_APP:
                     n.setStatus(Notification.Status.SENT);
                     n.setSentAt(now);
-                    break;
-                case EMAIL:
-                    sendEmail(n, now);
                     break;
                 case PUSH:
                     n.setStatus(Notification.Status.FAILED);
@@ -221,6 +219,25 @@ public class NotificationService {
             }
         }
         return due.size();
+    }
+
+    /** Các email đến hạn, cũ trước. */
+    @Transactional(readOnly = true)
+    public List<UUID> dueEmails() {
+        return repository.dueIds(Notification.Channel.EMAIL, clock.instant());
+    }
+
+    /**
+     * Gửi một email qua SMTP (EMAIL_ENABLED=false thì chỉ ghi log) và ghi kết quả ngay; lỗi thì thử lại tối đa
+     * MAX_EMAIL_ATTEMPTS lần. Mỗi thư một giao dịch: máy chủ tắt giữa chừng thì thư đã gửi không bị gửi lại.
+     */
+    @Transactional
+    public void deliverEmail(UUID id) {
+        Optional<Notification> found = repository.findById(id);
+        if (!found.isPresent() || found.get().getStatus() != Notification.Status.PENDING) return; // vừa bị hủy
+        Notification n = found.get();
+        n.setAttempts(n.getAttempts() + 1);
+        sendEmail(n, clock.instant());
     }
 
     /** Nút trong email: nhãn và đường dẫn trên web khách theo loại thông báo. */

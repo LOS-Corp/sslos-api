@@ -39,6 +39,49 @@ class NotificationServiceTest {
     final NotificationService service = new NotificationService(repository, jdbc, JsonMapper.builder().build(),
             Clock.fixed(NOW, ZoneOffset.UTC), email, qr);
 
+    /** Email đến hạn {@code n}, như DeliveryJob lấy ra gửi từng thư. */
+    private void due(Notification n) {
+        when(repository.dueIds(eq(Notification.Channel.EMAIL), any(Instant.class))).thenReturn(List.of(n.getId()));
+        when(repository.findById(n.getId())).thenReturn(java.util.Optional.of(n));
+    }
+
+    private void deliverDue() {
+        service.deliverInApp();
+        for (UUID id : service.dueEmails()) service.deliverEmail(id);
+    }
+
+    /** G50: tin trong app có giao dịch riêng, không đi qua máy chủ thư. */
+    @Test
+    void inAppMessagesAreShownWithoutTouchingTheMailServer() {
+        Notification n = emailRow();
+        n.setChannel(Notification.Channel.IN_APP);
+        when(repository.dueExcept(Notification.Channel.EMAIL, NOW)).thenReturn(Collections.singletonList(n));
+        assertThat(service.deliverInApp()).isEqualTo(1);
+        assertThat(n.getStatus()).isEqualTo(Notification.Status.SENT);
+        verify(email, never()).send(anyString(), any(EmailContent.class));
+    }
+
+    /** G50: máy chủ thư treo ở thư đầu thì tin trong app các lần sau vẫn hiện, và không chạy hai lượt gửi thư một lúc. */
+    @Test
+    void aStuckMailServerDoesNotHoldBackInAppMessages() throws Exception {
+        NotificationService stuck = mock(NotificationService.class);
+        java.util.concurrent.CountDownLatch mailServer = new java.util.concurrent.CountDownLatch(1);
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+        when(stuck.dueEmails()).thenReturn(List.of(first, second));
+        org.mockito.Mockito.doAnswer(inv -> {
+            mailServer.await();
+            throw new IllegalStateException("smtp");
+        }).when(stuck).deliverEmail(first);
+        NotificationController.DeliveryJob job = new NotificationController.DeliveryJob(stuck);
+        job.deliver();
+        job.deliver();
+        job.deliver();
+        verify(stuck, times(3)).deliverInApp();
+        mailServer.countDown();
+        verify(stuck, org.mockito.Mockito.timeout(5000)).deliverEmail(second); // một thư lỗi không chặn thư sau
+        verify(stuck, times(1)).dueEmails();
+    }
+
     @Test
     void guestWithoutAccountGetsNothing() {
         service.enqueue(Notification.Type.LAUNDRY_READY, UUID.randomUUID(), null, "Xong", "Đồ đã xong", null, "k");
@@ -111,12 +154,12 @@ class NotificationServiceTest {
     @SuppressWarnings("unchecked")
     void emailIsSentToTheAccountAddress() {
         Notification n = emailRow();
-        when(repository.due(NOW)).thenReturn(Collections.singletonList(n));
+        due(n);
         when(jdbc.query(anyString(), any(RowMapper.class), eq(n.getUserId())))
                 .thenReturn(Collections.singletonList(new String[]{"a@example.com", "An"}));
         when(email.send(eq("a@example.com"), any(EmailContent.class))).thenReturn(true);
 
-        service.deliverDue();
+        deliverDue();
 
         ArgumentCaptor<EmailContent> sentEmail = ArgumentCaptor.forClass(EmailContent.class);
         verify(email).send(eq("a@example.com"), sentEmail.capture());
@@ -130,17 +173,17 @@ class NotificationServiceTest {
     @SuppressWarnings("unchecked")
     void failedEmailIsRetriedThenMarkedFailed() {
         Notification n = emailRow();
-        when(repository.due(any(Instant.class))).thenReturn(Collections.singletonList(n));
+        due(n);
         when(jdbc.query(anyString(), any(RowMapper.class), eq(n.getUserId())))
                 .thenReturn(Collections.singletonList(new String[]{"a@example.com", "An"}));
         when(email.send(anyString(), any(EmailContent.class))).thenReturn(false);
 
-        service.deliverDue();
+        deliverDue();
         assertThat(n.getStatus()).isEqualTo(Notification.Status.PENDING);
         assertThat(n.getScheduledAt()).isEqualTo(NOW.plusSeconds(60 * NotificationService.RETRY_MINUTES));
 
-        service.deliverDue();
-        service.deliverDue();
+        deliverDue();
+        deliverDue();
         assertThat(n.getAttempts()).isEqualTo(NotificationService.MAX_EMAIL_ATTEMPTS);
         assertThat(n.getStatus()).isEqualTo(Notification.Status.FAILED);
         verify(email, times(3)).send(anyString(), any(EmailContent.class));
@@ -150,10 +193,10 @@ class NotificationServiceTest {
     @SuppressWarnings("unchecked")
     void inactiveAccountCancelsTheEmail() {
         Notification n = emailRow();
-        when(repository.due(NOW)).thenReturn(Collections.singletonList(n));
+        due(n);
         when(jdbc.query(anyString(), any(RowMapper.class), eq(n.getUserId()))).thenReturn(List.of());
 
-        service.deliverDue();
+        deliverDue();
 
         verify(email, never()).send(anyString(), any(EmailContent.class));
         assertThat(n.getStatus()).isEqualTo(Notification.Status.CANCELLED);
@@ -165,13 +208,13 @@ class NotificationServiceTest {
         Notification n = emailRow();
         n.setType(type);
         n.setOrderId(orderId);
-        when(repository.due(NOW)).thenReturn(Collections.singletonList(n));
+        due(n);
         when(jdbc.query(anyString(), any(RowMapper.class), eq(n.getUserId())))
                 .thenReturn(Collections.singletonList(new String[]{"a@example.com", "An"}));
         when(jdbc.query(anyString(), any(RowMapper.class), eq(orderId)))
                 .thenReturn(row == null ? List.of() : Collections.singletonList(row));
         when(email.send(anyString(), any(EmailContent.class))).thenReturn(true);
-        service.deliverDue();
+        deliverDue();
         ArgumentCaptor<EmailContent> sent = ArgumentCaptor.forClass(EmailContent.class);
         verify(email).send(anyString(), sent.capture());
         assertThat(n.getStatus()).isEqualTo(Notification.Status.SENT);
