@@ -117,8 +117,10 @@ public class PriceProfileController {
         private final java.math.BigDecimal capacityKg;
         @NotBlank
         private final String reason;
+        /** Phiên bản profile đã đọc; lệch với hiện tại thì từ chối lưu. Null: không kiểm. */
+        private final Long expectedVersion;
 
-        public UpdateBody(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackBody> packs, java.math.BigDecimal capacityKg, String reason) {
+        public UpdateBody(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackBody> packs, java.math.BigDecimal capacityKg, String reason, Long expectedVersion) {
             this.name = name;
             this.description = description;
             this.machineType = machineType;
@@ -127,6 +129,7 @@ public class PriceProfileController {
             this.packs = packs;
             this.capacityKg = capacityKg;
             this.reason = reason;
+            this.expectedVersion = expectedVersion;
         }
     }
 
@@ -190,7 +193,7 @@ public class PriceProfileController {
     @Operation(summary = "Sửa profile: mọi máy gắn profile đổi giá, số phút, gói sấy thêm theo ngay; lượt đã đặt giữ giá cũ")
     public PriceProfileService.ProfileView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
         return service.update(id, new PriceProfileService.ProfileInput(body.getName(), body.getDescription(), body.getMachineType(),
-                body.getPriceVnd(), body.getCycleMinutes(), packs(body.getPacks()), body.getCapacityKg()), body.getReason());
+                body.getPriceVnd(), body.getCycleMinutes(), packs(body.getPacks()), body.getCapacityKg()), body.getReason(), body.getExpectedVersion());
     }
 
     @DeleteMapping("/api/owner/price-profiles/{id}")

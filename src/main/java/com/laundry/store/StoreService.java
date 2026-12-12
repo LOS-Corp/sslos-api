@@ -27,6 +27,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -90,6 +91,7 @@ public class StoreService {
     public StoreSettings update(UpdateSettings body, SettingsScope scope) {
         String reason = Reasons.require(body.getReason());
         StoreSettings s = settings();
+        BusinessException.requireFresh(body.getExpectedVersion(), s.getVersion());
         Map<String, Object> before = new LinkedHashMap<>();
         Map<String, Object> after = new LinkedHashMap<>();
         try {
@@ -98,7 +100,7 @@ public class StoreService {
                 if (Modifier.isStatic(c.getModifiers()) || c.isSynthetic()) {
                     continue;
                 }
-                if (c.getName().equals("reason")) {
+                if (c.getName().equals("reason") || c.getName().equals("expectedVersion")) {
                     continue;
                 }
                 c.setAccessible(true);
@@ -179,6 +181,7 @@ public class StoreService {
         String action = scope == SettingsScope.ADMIN ? "SYSTEM_POLICY_CHANGED"
                 : priceRelated ? "STORE_PRICING_CHANGED" : "STORE_SETTINGS_CHANGED";
         audit.user(action, "store_settings", "1", reason, before, after);
+        settingsRepository.saveAndFlush(s); // phiên bản mới có ngay trong câu trả lời
         return s;
     }
 
@@ -300,11 +303,12 @@ public class StoreService {
 
     /** Thay toàn bộ khung giờ của một loại. Giờ mở cửa mới làm đơn đã đặt không chạy được thì từ chối (§16). */
     @Transactional
-    public List<HourView> replaceHours(StoreHour.Kind kind, List<HourSlot> slots, String rawReason) {
+    public List<HourView> replaceHours(StoreHour.Kind kind, List<HourSlot> slots, String rawReason, List<HourSlot> expected) {
         String reason = Reasons.require(rawReason);
         validateSlots(slots);
         lockSchedule();
         List<HourView> before = hours(kind);
+        if (expected != null && !sameSlots(before, expected)) throw BusinessException.staleEdit();
         hours.deleteByKind(kind);
         hours.flush();
         List<StoreHour> created = new ArrayList<>();
@@ -332,6 +336,15 @@ public class StoreService {
         }
         audit.user("STORE_HOURS_CHANGED", "store_hours", kind.name(), reason, before, createdViews);
         return hours(kind);
+    }
+
+    /** Cùng các khung giờ, không xét thứ tự. */
+    private static boolean sameSlots(List<HourView> current, List<HourSlot> expected) {
+        Set<HourSlot> now = new HashSet<>();
+        for (HourView v : current) {
+            now.add(new HourSlot(v.getDayOfWeek(), v.getOpensAt(), v.getClosesAt()));
+        }
+        return now.equals(new HashSet<>(expected));
     }
 
     public List<ClosureView> upcomingClosures() {

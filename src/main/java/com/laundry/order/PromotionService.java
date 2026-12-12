@@ -228,6 +228,7 @@ public class PromotionService {
     public PromotionView update(UUID id, UpdateBody body) {
         String reason = Reasons.require(body.getReason());
         Promotion p = get(id);
+        BusinessException.requireFresh(body.getExpectedVersion(), p.getVersion());
         Map<String, Object> before = snapshot(p);
         long used = redemptions.countByPromotionId(id);
         ZoneId zone = store.settings().zone();
@@ -309,7 +310,7 @@ public class PromotionService {
         return new PromotionView(p.getId(), p.getCode(), p.getName(), p.getDiscountType(), p.getAmountVnd(),
                 p.getPercent(), p.getMaxDiscountVnd(), p.getMinOrderVnd(), LocalDate.ofInstant(p.getStartsAt(), zone),
                 LocalDate.ofInstant(p.getEndsAt(), zone).minusDays(1), p.getMaxUses(), p.getPerCustomerLimit(),
-                p.isActive(), state, used, held, discountVnd, p.getCreatedAt());
+                p.isActive(), state, used, held, discountVnd, p.getCreatedAt(), p.getVersion());
     }
 
     private static Map<String, Object> snapshot(Promotion p) {
@@ -371,8 +372,10 @@ public class PromotionService {
         private final long heldCount;
         private final long discountVnd;
         private final Instant createdAt;
+        /** Gửi lại ở {@code expectedVersion} khi sửa. */
+        private final long version;
 
-        public PromotionView(UUID id, String code, String name, Promotion.DiscountType type, Long amountVnd, Integer percent, Long maxDiscountVnd, long minOrderVnd, LocalDate startDate, LocalDate endDate, Integer maxUses, int perCustomerLimit, boolean active, State state, long usedCount, long heldCount, long discountVnd, Instant createdAt) {
+        public PromotionView(UUID id, String code, String name, Promotion.DiscountType type, Long amountVnd, Integer percent, Long maxDiscountVnd, long minOrderVnd, LocalDate startDate, LocalDate endDate, Integer maxUses, int perCustomerLimit, boolean active, State state, long usedCount, long heldCount, long discountVnd, Instant createdAt, long version) {
             this.id = id;
             this.code = code;
             this.name = name;
@@ -391,6 +394,7 @@ public class PromotionService {
             this.heldCount = heldCount;
             this.discountVnd = discountVnd;
             this.createdAt = createdAt;
+            this.version = version;
         }
     }
 
@@ -465,10 +469,13 @@ public class PromotionService {
         private final Terms terms;
         @NotBlank
         private final String reason;
+        /** Phiên bản mã đã đọc; lệch với hiện tại thì từ chối lưu. Null: không kiểm. */
+        private final Long expectedVersion;
 
-        public UpdateBody(Terms terms, String reason) {
+        public UpdateBody(Terms terms, String reason, Long expectedVersion) {
             this.terms = terms;
             this.reason = reason;
+            this.expectedVersion = expectedVersion;
         }
     }
 

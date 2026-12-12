@@ -30,6 +30,15 @@ public class BusinessException extends RuntimeException {
         return details;
     }
 
+    /** Người dùng đang sửa trên dữ liệu đã cũ: {@code expected} null (máy khách bản cũ) thì bỏ qua. */
+    public static void requireFresh(Long expected, long current) {
+        if (expected != null && expected != current) throw staleEdit();
+    }
+
+    public static BusinessException staleEdit() {
+        return new BusinessException(ErrorCode.CONFLICT, "Dữ liệu vừa được người khác sửa. Tải lại rồi sửa tiếp.");
+    }
+
     public static BusinessException notFound(String what) {
         return new BusinessException(ErrorCode.NOT_FOUND, "Không tìm thấy " + what);
     }

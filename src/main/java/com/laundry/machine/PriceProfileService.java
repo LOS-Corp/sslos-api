@@ -77,8 +77,10 @@ public class PriceProfileService {
         private final Instant updatedAt;
         private final java.math.BigDecimal capacityKg;
         private final List<String> matchingUnassigned;
+        /** Gửi lại ở {@code expectedVersion} khi sửa. */
+        private final long version;
 
-        public ProfileView(UUID id, String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackView> packs, int machineCount, List<String> machineCodes, Instant updatedAt, java.math.BigDecimal capacityKg, List<String> matchingUnassigned) {
+        public ProfileView(UUID id, String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackView> packs, int machineCount, List<String> machineCodes, Instant updatedAt, java.math.BigDecimal capacityKg, List<String> matchingUnassigned, long version) {
             this.id = id;
             this.name = name;
             this.description = description;
@@ -91,6 +93,7 @@ public class PriceProfileService {
             this.updatedAt = updatedAt;
             this.capacityKg = capacityKg;
             this.matchingUnassigned = matchingUnassigned;
+            this.version = version;
         }
     }
 
@@ -216,9 +219,10 @@ public class PriceProfileService {
 
     /** Sửa profile: mọi máy gắn profile đổi giá/số phút theo ngay. Lượt đã đặt giữ giá cũ. */
     @Transactional
-    public ProfileView update(UUID id, ProfileInput in, String rawReason) {
+    public ProfileView update(UUID id, ProfileInput in, String rawReason, Long expectedVersion) {
         String reason = Reasons.require(rawReason);
         PriceProfile p = lockProfile(id);
+        BusinessException.requireFresh(expectedVersion, p.getVersion());
         if (in.getMachineType() != null && in.getMachineType() != p.getMachineType()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Không đổi được loại máy của profile; tạo profile mới");
         }
@@ -240,11 +244,13 @@ public class PriceProfileService {
             }
         }
         apply(p, in);
+        p.setUpdatedAt(Instant.now()); // chỉ đổi gói bán thêm thì phiên bản của profile cũng phải tăng
         List<PriceProfilePack> saved = replacePacks(id, packs);
         for (Machine m : attached) syncFrom(m, p, saved);
         Map<String, Object> after = snapshot(p, saved);
         after.put("machines", machineCodes(attached));
         audit.user("PRICE_PROFILE_CHANGED", "price_profile", id.toString(), reason, before, after);
+        profiles.saveAndFlush(p); // phiên bản mới có ngay trong câu trả lời
         return view(p, saved, machineCodes(attached), machines.listInService());
     }
 
@@ -269,6 +275,8 @@ public class PriceProfileService {
     @Transactional
     public void assign(UUID machineId, UUID profileId, String rawReason) {
         String reason = Reasons.require(rawReason);
+        // Khóa profile trước máy (cùng thứ tự với sửa profile): profile đang được sửa thì máy phải nhận giá mới.
+        PriceProfile p = profileId == null ? null : lockProfile(profileId);
         Optional<Machine> lockedMachine = machines.lock(machineId);
         if (!lockedMachine.isPresent()) {
             throw BusinessException.notFound("máy");
@@ -278,14 +286,9 @@ public class PriceProfileService {
         before.put("priceProfileId", m.getPriceProfileId());
         before.put("priceVnd", m.getPriceVnd());
         before.put("cycleMinutes", m.getCycleMinutes());
-        if (profileId == null) {
+        if (p == null) {
             m.setPriceProfileId(null);
         } else {
-            Optional<PriceProfile> foundProfile = profiles.findById(profileId);
-            if (!foundProfile.isPresent()) {
-                throw BusinessException.notFound("profile giá");
-            }
-            PriceProfile p = foundProfile.get();
             if (p.getMachineType() != m.getMachineType()) {
                 throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Profile " + p.getName() + " dành cho "
                         + (p.getMachineType() == Machine.Type.DRYER ? "máy sấy" : "máy giặt"));
@@ -454,7 +457,7 @@ public class PriceProfileService {
         }
         return new ProfileView(p.getId(), p.getName(), p.getDescription(), p.getMachineType(), p.getPriceVnd(),
                 p.getCycleMinutes(), packViews,
-                codes.size(), codes, p.getUpdatedAt(), p.getCapacityKg(), matching);
+                codes.size(), codes, p.getUpdatedAt(), p.getCapacityKg(), matching, p.getVersion());
     }
 
     /** Khóa profile giá để sửa; không có thì báo không tìm thấy. */

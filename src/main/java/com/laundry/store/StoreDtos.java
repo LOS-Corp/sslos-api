@@ -123,8 +123,10 @@ public final class StoreDtos {
         private final Long voucherMinOrderVnd;
         @NotBlank
         private final String reason;
+        /** Phiên bản cấu hình đã đọc; lệch với hiện tại thì từ chối lưu. Null: không kiểm. */
+        private final Long expectedVersion;
 
-        public UpdateSettings(String name, String address, String phone, Boolean washEnabled, Boolean dryEnabled, Boolean washDryEnabled, Boolean laundryServiceEnabled, Integer maxAdvanceBookingHours, Integer earlyCheckinMinutes, Integer graceMinutes, Integer startWindowMinutes, Integer unloadMinutes, Integer cleanupMinutes, Integer transferMinutes, Integer transferExtensionMinutes, Integer advanceQuotaPercent, Integer kioskMaxWaitMinutes, Integer dryerExtensionMaxMinutes, Integer depositPercent, Integer depositRoundingVnd, Integer rescheduleBeforeMinutes, Integer violationThreshold, Integer violationWindowDays, Integer violationPenaltyDays, Integer lostItemFreeHours, Long lostItemFeePerDay, Integer lostItemDisposeDays, Integer lostItemNoticeCount, Integer laundryDropOffWindowMinutes, BigDecimal laundryMinWeightKg, BigDecimal laundryWeightStepKg, Integer laundryStandardHours, Integer laundryExpressHours, Long laundryExpressFeeVnd, Integer laundryFreeStorageHours, Long laundryStorageFeePerDay, Integer laundryCompensationMultiplier, Integer laundryComplaintWindowHours, Boolean checkoutRewardEnabled, Long checkoutRewardVnd, Integer voucherValidDays, Long voucherMinOrderVnd, String reason) {
+        public UpdateSettings(String name, String address, String phone, Boolean washEnabled, Boolean dryEnabled, Boolean washDryEnabled, Boolean laundryServiceEnabled, Integer maxAdvanceBookingHours, Integer earlyCheckinMinutes, Integer graceMinutes, Integer startWindowMinutes, Integer unloadMinutes, Integer cleanupMinutes, Integer transferMinutes, Integer transferExtensionMinutes, Integer advanceQuotaPercent, Integer kioskMaxWaitMinutes, Integer dryerExtensionMaxMinutes, Integer depositPercent, Integer depositRoundingVnd, Integer rescheduleBeforeMinutes, Integer violationThreshold, Integer violationWindowDays, Integer violationPenaltyDays, Integer lostItemFreeHours, Long lostItemFeePerDay, Integer lostItemDisposeDays, Integer lostItemNoticeCount, Integer laundryDropOffWindowMinutes, BigDecimal laundryMinWeightKg, BigDecimal laundryWeightStepKg, Integer laundryStandardHours, Integer laundryExpressHours, Long laundryExpressFeeVnd, Integer laundryFreeStorageHours, Long laundryStorageFeePerDay, Integer laundryCompensationMultiplier, Integer laundryComplaintWindowHours, Boolean checkoutRewardEnabled, Long checkoutRewardVnd, Integer voucherValidDays, Long voucherMinOrderVnd, String reason, Long expectedVersion) {
             this.name = name;
             this.address = address;
             this.phone = phone;
@@ -168,6 +170,7 @@ public final class StoreDtos {
             this.voucherValidDays = voucherValidDays;
             this.voucherMinOrderVnd = voucherMinOrderVnd;
             this.reason = reason;
+            this.expectedVersion = expectedVersion;
         }
     }
 
@@ -211,11 +214,14 @@ public final class StoreDtos {
         private final List<@Valid HourSlot> slots;
         @NotBlank
         private final String reason;
+        /** Khung giờ cùng loại đã đọc; khác hiện tại thì từ chối lưu. Null: không kiểm. */
+        private final List<@Valid HourSlot> expected;
 
-        public ReplaceHours(StoreHour.Kind kind, List<@Valid HourSlot> slots, String reason) {
+        public ReplaceHours(StoreHour.Kind kind, List<@Valid HourSlot> slots, String reason, List<@Valid HourSlot> expected) {
             this.kind = kind;
             this.slots = slots;
             this.reason = reason;
+            this.expected = expected;
         }
     }
 

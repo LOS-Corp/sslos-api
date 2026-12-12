@@ -67,7 +67,7 @@ public final class StoreControllers {
         @PutMapping("/api/owner/store/hours")
         @Operation(summary = "Thay toàn bộ khung giờ mở cửa (OPEN) hoặc giờ có nhân viên (STAFFED)")
         public List<HourView> replaceHours(@Valid @RequestBody ReplaceHours body) {
-            return service.replaceHours(body.getKind(), body.getSlots(), body.getReason());
+            return service.replaceHours(body.getKind(), body.getSlots(), body.getReason(), body.getExpected());
         }
 
         @GetMapping("/api/owner/store/closures")
@@ -115,10 +115,13 @@ public final class StoreControllers {
         public static final class PolicyView {
             private final java.util.Map<String, Object> values;
             private final java.time.Instant updatedAt;
+            /** Gửi lại ở {@code expectedVersion} khi lưu. */
+            private final long version;
 
-            public PolicyView(java.util.Map<String, Object> values, java.time.Instant updatedAt) {
+            public PolicyView(java.util.Map<String, Object> values, java.time.Instant updatedAt, long version) {
                 this.values = values;
                 this.updatedAt = updatedAt;
+                this.version = version;
             }
         }
 
@@ -145,7 +148,7 @@ public final class StoreControllers {
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException("POLICY_FIELDS does not match StoreSettings", e);
             }
-            return new PolicyView(values, s.getUpdatedAt());
+            return new PolicyView(values, s.getUpdatedAt(), s.getVersion());
         }
     }
 }
