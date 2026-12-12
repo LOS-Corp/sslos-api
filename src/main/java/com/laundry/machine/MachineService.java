@@ -169,7 +169,8 @@ public class MachineService {
         Map<String, Object> before = mapOf("priceVnd", m.getPriceVnd());
         Map<String, Object> after = mapOf("priceVnd", price);
         m.setPriceVnd(price);
-        if (!java.util.Objects.equals(before.get("priceVnd"), price)) detachProfile(m, before, after);
+        // Đặt giá riêng là tách khỏi profile, kể cả khi giữ nguyên số tiền.
+        detachProfile(m, before, after);
         audit.user("MACHINE_PRICE_CHANGED", "machine", id.toString(), Reasons.require(reason), before, after);
         return view(id);
     }
@@ -265,12 +266,14 @@ public class MachineService {
         get(machineId);
         if (!endsAt.isAfter(startsAt)) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
         List<String> clashing = jdbc.queryForList("select distinct coalesce(o.code, 'BẢO TRÌ') from machine_reservations r\n"
-                + "left join order_legs l on l.reservation_id = r.id left join orders o on o.id = l.order_id\n"
+                + "left join order_legs l on l.reservation_id = r.id left join laundry_machine_runs lr on lr.reservation_id = r.id\n"
+                + "left join orders o on o.id = coalesce(l.order_id, lr.order_id)\n"
                 + "where r.machine_id = ? and r.active and r.starts_at < ? and r.ends_at > ?\n",
                 String.class, machineId, Timestamp.from(endsAt), Timestamp.from(startsAt));
         if (!clashing.isEmpty()) {
             throw new BusinessException(ErrorCode.SCHEDULE_CONFLICT,
-                    "Khoảng bảo trì trùng " + clashing.size() + " lượt đã có; chuyển hoặc hủy các đơn đó trước",
+                    "Khoảng bảo trì trùng " + clashing.size() + " lượt đã có (" + EquipmentUsage.join(clashing)
+                            + "); chuyển hoặc hủy các đơn đó trước",
                     Map.of("orders", clashing));
         }
         MachineReservation r = new MachineReservation();
