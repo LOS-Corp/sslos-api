@@ -70,7 +70,8 @@ public final class StoreDtos {
         @Min(0)
         @Max(240)
         private final Integer dryerExtensionMaxMinutes;
-        @Min(0)
+        /** Tối thiểu 1%: cọc 0 đ thì đơn không có gì để trả và không tự được giữ chỗ. */
+        @Min(1)
         @Max(100)
         private final Integer depositPercent;
         @Min(1)
@@ -368,10 +369,13 @@ public final class StoreDtos {
                               long checkoutRewardVnd;
         private final /** Đơn tối thiểu để dùng mã giảm giá. */
                               long voucherMinOrderVnd;
+        /** Tiền giữ chỗ làm tròn lên theo mức này; mỗi lần thu tối thiểu {@code minPaymentVnd}. */
+        private final int depositRoundingVnd;
+        private final long minPaymentVnd;
 
         public PublicStore(String name, String address, String phone, String timezone, boolean washEnabled, boolean dryEnabled, boolean washDryEnabled, boolean laundryServiceEnabled, boolean ready, boolean openNow, List<HourView> openingHours, List<ClosureView> upcomingClosures, int maxAdvanceBookingHours, int depositPercent, int graceMinutes, int earlyCheckinMinutes, int startWindowMinutes, int rescheduleBeforeMinutes, int kioskMaxWaitMinutes, /** Mã giảm giá thưởng check-out ở kiosk (0: chương trình đang tắt). */
                               long checkoutRewardVnd, /** Đơn tối thiểu để dùng mã giảm giá. */
-                              long voucherMinOrderVnd) {
+                              long voucherMinOrderVnd, int depositRoundingVnd, long minPaymentVnd) {
             this.name = name;
             this.address = address;
             this.phone = phone;
@@ -393,6 +397,8 @@ public final class StoreDtos {
             this.kioskMaxWaitMinutes = kioskMaxWaitMinutes;
             this.checkoutRewardVnd = checkoutRewardVnd;
             this.voucherMinOrderVnd = voucherMinOrderVnd;
+            this.depositRoundingVnd = depositRoundingVnd;
+            this.minPaymentVnd = minPaymentVnd;
         }
     }
 }

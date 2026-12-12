@@ -4,8 +4,10 @@ import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.security.Actor;
 import com.laundry.security.Role;
+import com.laundry.store.StoreDtos;
 import com.laundry.store.StoreService;
 import jakarta.persistence.EntityManager;
+import jakarta.validation.Validator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,8 @@ class StoreSettingsFlowTest extends OrderFlowTestBase {
 
     @Autowired
     StoreService storeService;
+    @Autowired
+    Validator validator;
     @Autowired
     EntityManager em;
 
@@ -69,5 +73,20 @@ class StoreSettingsFlowTest extends OrderFlowTestBase {
         laundry("RECEIVED", 500, 560);
         em.flush();
         assertThat(storeService.addClosure(in(360), in(900), "Nghỉ lễ").getId()).isNotNull();
+    }
+
+    // ---- G66, G69 ----
+
+    @Test
+    void thePublicViewCarriesTheAmountsTheDepositIsRoundedWith() {
+        assertThat(storeService.publicView().getDepositRoundingVnd()).isEqualTo(storeService.settings().getDepositRoundingVnd());
+        assertThat(storeService.publicView().getMinPaymentVnd()).isEqualTo(2_000);
+        assertThat(StoreService.MIN_PAYMENT_VND).isEqualTo(VoucherService.MIN_PAYABLE_VND);
+    }
+
+    @Test
+    void aZeroDepositIsNotAccepted() {
+        assertThat(validator.validateValue(StoreDtos.UpdateSettings.class, "depositPercent", 0)).isNotEmpty();
+        assertThat(validator.validateValue(StoreDtos.UpdateSettings.class, "depositPercent", 1)).isEmpty();
     }
 }

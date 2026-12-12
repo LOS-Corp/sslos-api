@@ -47,6 +47,9 @@ public class StoreService {
     private final AuditService audit;
     private final Clock clock;
 
+    /** Số tiền nhỏ nhất mỗi lần thu qua cổng thanh toán (cùng mức với VoucherService.MIN_PAYABLE_VND). */
+    public static final long MIN_PAYMENT_VND = 2_000;
+
     public StoreSettings settings() {
         Optional<StoreSettings> found = settingsRepository.findById(1);
         if (!found.isPresent()) {
@@ -428,7 +431,7 @@ public class StoreService {
                 s.getMaxAdvanceBookingHours(), s.getDepositPercent(), s.getGraceMinutes(), s.getEarlyCheckinMinutes(),
                 s.getStartWindowMinutes(), s.getRescheduleBeforeMinutes(),
                 s.getKioskMaxWaitMinutes(), s.isCheckoutRewardEnabled() ? s.getCheckoutRewardVnd() : 0,
-                s.getVoucherMinOrderVnd());
+                s.getVoucherMinOrderVnd(), s.getDepositRoundingVnd(), MIN_PAYMENT_VND);
     }
 
     /** Khóa lịch dùng chung với luồng đặt đơn (BookingSupport.lockSchedule): đơn đang đặt dở phải xong trước khi kiểm. */
