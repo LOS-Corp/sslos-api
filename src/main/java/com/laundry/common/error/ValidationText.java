@@ -67,7 +67,7 @@ final class ValidationText {
         label("machineId", "Máy");
         label("machineType", "Loại máy");
         label("modelId", "Model máy");
-        label("capacityKg", "Sức chứa (kg)");
+        label("capacityKg", "Tải trọng (kg)");
         label("cycleMinutes", "Thời gian một mẻ (phút)");
         label("compartments", "Số ngăn tủ");
         label("technicalSpecs", "Thông số kỹ thuật");
