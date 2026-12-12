@@ -61,6 +61,8 @@ public class DeviceAdminService {
         private final String lockerCode;
         private final boolean online;
         private final boolean connected;
+        /** Lần đầu bo chào máy chủ (devices.created_at); duyệt hay thu hồi không đổi mốc này. */
+        private final Instant firstSeenAt;
         private final Instant lastSeenAt;
         private final String lastIp;
         private final Integer lastRssi;
@@ -68,7 +70,7 @@ public class DeviceAdminService {
         private final Instant revokedAt;
         private final String revokeReason;
 
-        public DeviceView(String id, Device.Type type, Device.LinkState linkState, String keyFingerprint, String firmwareVersion, UUID machineId, String machineCode, UUID lockerId, String lockerCode, boolean online, boolean connected, Instant lastSeenAt, String lastIp, Integer lastRssi, Instant approvedAt, Instant revokedAt, String revokeReason) {
+        public DeviceView(String id, Device.Type type, Device.LinkState linkState, String keyFingerprint, String firmwareVersion, UUID machineId, String machineCode, UUID lockerId, String lockerCode, boolean online, boolean connected, Instant firstSeenAt, Instant lastSeenAt, String lastIp, Integer lastRssi, Instant approvedAt, Instant revokedAt, String revokeReason) {
             this.id = id;
             this.type = type;
             this.linkState = linkState;
@@ -80,6 +82,7 @@ public class DeviceAdminService {
             this.lockerCode = lockerCode;
             this.online = online;
             this.connected = connected;
+            this.firstSeenAt = firstSeenAt;
             this.lastSeenAt = lastSeenAt;
             this.lastIp = lastIp;
             this.lastRssi = lastRssi;
@@ -379,7 +382,7 @@ public class DeviceAdminService {
         }
         return new DeviceView(d.getId(), d.getDeviceType(), d.getLinkState(), d.getKeyFingerprint(),
                 d.getFirmwareVersion(), d.getMachineId(), machineCode, d.getLockerId(), lockerCode, d.isOnline(),
-                hub.isConnected(d.getId()), d.getLastSeenAt(), d.getLastIp(), d.getLastRssi(), d.getApprovedAt(),
+                hub.isConnected(d.getId()), d.getCreatedAt(), d.getLastSeenAt(), d.getLastIp(), d.getLastRssi(), d.getApprovedAt(),
                 d.getRevokedAt(), d.getRevokeReason());
     }
 }
