@@ -98,7 +98,15 @@ public class MachineService {
 
     @Transactional
     public MachineView create(CreateMachine body) {
-        if (machines.existsByCode(body.getCode())) throw new BusinessException(ErrorCode.CONFLICT, "Số hiệu máy đã tồn tại");
+        Optional<Machine> sameCode = machines.findByCode(body.getCode());
+        if (sameCode.isPresent()) {
+            if (sameCode.get().getAdminStatus() == Machine.AdminStatus.RETIRED) {
+                throw new BusinessException(ErrorCode.CONFLICT, "Mã " + sameCode.get().getCode()
+                        + " thuộc máy đã ngừng dùng. Mở lại máy đó hoặc chọn mã khác.",
+                        Map.of("retiredMachineCode", sameCode.get().getCode()));
+            }
+            throw new BusinessException(ErrorCode.CONFLICT, "Số hiệu máy đã tồn tại");
+        }
         Machine m = new Machine();
         m.setCode(body.getCode());
         m.setDisplayName(cleanName(body.getDisplayName()));

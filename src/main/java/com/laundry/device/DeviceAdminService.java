@@ -6,6 +6,7 @@ import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.device.link.DeviceLinkHub;
+import com.laundry.device.link.DeviceNotConnectedException;
 import com.laundry.locker.Locker;
 import com.laundry.locker.LockerRepository;
 import com.laundry.machine.EquipmentUsage;
@@ -310,6 +311,20 @@ public class DeviceAdminService {
         if (machineId != null) events.publishEvent(new MachineAvailabilityChanged(machineId, false, "Thu hồi bo mạch"));
         notifyBoard(id);
         return view(d);
+    }
+
+    /**
+     * Cho phép đặt lại Wi-Fi của bo và ghi nhật ký. Bo rời mạng để cài lại nên không làm khi máy đang có khách, đang chạy
+     * giặt hộ, còn đơn đã đặt, hoặc tủ còn ngăn đang giữ đồ.
+     */
+    @Transactional
+    public void networkReset(String id, String rawReason) {
+        String reason = Reasons.require(rawReason);
+        Device d = locked(id);
+        if (d.getMachineId() != null) usage.requireNoCustomerOrBooking(d.getMachineId());
+        if (d.getLockerId() != null) usage.requireLockerEmpty(d.getLockerId());
+        if (!hub.isConnected(id)) throw new DeviceNotConnectedException("Thiết bị " + id + " đang mất kết nối");
+        audit.user("DEVICE_WIFI_RESET", "device", id, reason, null, null);
     }
 
     /** Xóa hẳn bo chưa gắn (ví dụ sau khi reset nhà máy, bo có khóa mới): lần đăng ký sau là bo mới, chờ duyệt. */

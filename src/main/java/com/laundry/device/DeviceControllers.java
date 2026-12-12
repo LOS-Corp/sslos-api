@@ -1,6 +1,5 @@
 package com.laundry.device;
 
-import com.laundry.common.Reasons;
 import com.laundry.device.asset.DeviceAssetService;
 import com.laundry.device.link.DeviceIds;
 import io.swagger.v3.oas.annotations.Operation;
@@ -227,9 +226,9 @@ public final class DeviceControllers {
         }
 
         @PostMapping("/api/admin/devices/{id}/network-reset")
-        @Operation(summary = "Đưa bo về chế độ cài Wi-Fi (bo từ chối khi đang chạy)")
+        @Operation(summary = "Đưa bo về chế độ cài Wi-Fi; từ chối khi máy / tủ đang có khách")
         public Map<String, String> networkReset(@PathVariable String id, @Valid @RequestBody ReasonBody body) {
-            Reasons.require(body.getReason());
+            service.networkReset(id, body.getReason());
             commands.network(id, "RESET");
             return Map.of("message", "Đã gửi lệnh");
         }
