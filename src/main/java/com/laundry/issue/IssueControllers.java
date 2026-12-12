@@ -514,13 +514,13 @@ public final class IssueControllers {
         private final Clock clock;
 
         IssueReport update(IssueReport r, IssueReport.Status status, String rawResponse) {
-            if (r.getStatus().closed()) throw new BusinessException(ErrorCode.ORDER_STATE, "Ticket đã đóng");
+            if (r.getStatus().closed()) throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu này đã đóng");
             if (status == IssueReport.Status.OPEN) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn IN_PROGRESS, RESOLVED hoặc REJECTED");
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn Đang xử lý, Đã xử lý hoặc Từ chối");
             }
             String response = rawResponse == null || rawResponse.isBlank() ? null : rawResponse.strip();
             if (status.closed() && response == null) {
-                throw new BusinessException(ErrorCode.REASON_REQUIRED, "Ghi câu trả lời cho người gửi khi đóng ticket");
+                throw new BusinessException(ErrorCode.REASON_REQUIRED, "Ghi câu trả lời cho người gửi khi đóng yêu cầu");
             }
             IssueReport.Status before = r.getStatus();
             r.setStatus(status);

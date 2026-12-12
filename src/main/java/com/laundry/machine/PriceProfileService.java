@@ -178,7 +178,7 @@ public class PriceProfileService {
         String reason = Reasons.require(rawReason);
         PriceProfile p = lockProfile(id);
         if (p.getCapacityKg() == null) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "Profile chưa đặt công suất: sửa profile, chọn công suất máy trước");
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Bảng giá chưa đặt công suất: sửa bảng giá, chọn công suất máy trước");
         }
         List<PriceProfilePack> packs = profilePacks.findByProfileIdOrderByDisplayOrderAscMinutesAsc(id);
         List<String> assigned = new ArrayList<>();
@@ -212,7 +212,7 @@ public class PriceProfileService {
         List<PackView> packs = validPacks(p.getMachineType(), in.getPacks());
         profiles.saveAndFlush(p);
         List<PriceProfilePack> saved = replacePacks(p.getId(), packs);
-        audit.user("PRICE_PROFILE_CREATED", "price_profile", p.getId().toString(), "Thêm profile " + p.getName(), null,
+        audit.user("PRICE_PROFILE_CREATED", "price_profile", p.getId().toString(), "Thêm bảng giá " + p.getName(), null,
                 snapshot(p, saved));
         return view(p, saved, List.of(), machines.listInService());
     }
@@ -224,7 +224,7 @@ public class PriceProfileService {
         PriceProfile p = lockProfile(id);
         BusinessException.requireFresh(expectedVersion, p.getVersion());
         if (in.getMachineType() != null && in.getMachineType() != p.getMachineType()) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Không đổi được loại máy của profile; tạo profile mới");
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Không đổi được loại máy của bảng giá; tạo bảng giá mới");
         }
         requireUniqueName(in.getName(), id);
         List<PackView> packs = validPacks(p.getMachineType(), in.getPacks());
@@ -239,7 +239,7 @@ public class PriceProfileService {
             }
             if (!mismatched.isEmpty()) {
                 throw new BusinessException(ErrorCode.CONFLICT, "Máy " + String.join(", ", mismatched)
-                        + " đang theo profile nhưng khác công suất " + in.getCapacityKg().stripTrailingZeros().toPlainString()
+                        + " đang theo bảng giá này nhưng khác công suất " + in.getCapacityKg().stripTrailingZeros().toPlainString()
                         + " kg; gỡ các máy đó hoặc để trống công suất");
             }
         }
@@ -260,8 +260,8 @@ public class PriceProfileService {
         PriceProfile p = lockProfile(id);
         List<Machine> attached = machines.findByPriceProfileIdOrderByCode(id);
         if (!attached.isEmpty()) {
-            throw new BusinessException(ErrorCode.CONFLICT, "Profile đang có " + attached.size() + " máy dùng ("
-                    + String.join(", ", machineCodes(attached)) + "); gán các máy sang profile khác trước");
+            throw new BusinessException(ErrorCode.CONFLICT, "Bảng giá đang có " + attached.size() + " máy dùng ("
+                    + String.join(", ", machineCodes(attached)) + "); gán các máy sang bảng giá khác trước");
         }
         audit.user("PRICE_PROFILE_DELETED", "price_profile", id.toString(), reason,
                 snapshot(p, profilePacks.findByProfileIdOrderByDisplayOrderAscMinutesAsc(id)), null);
@@ -290,11 +290,11 @@ public class PriceProfileService {
             m.setPriceProfileId(null);
         } else {
             if (p.getMachineType() != m.getMachineType()) {
-                throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Profile " + p.getName() + " dành cho "
+                throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Bảng giá " + p.getName() + " dành cho "
                         + (p.getMachineType() == Machine.Type.DRYER ? "máy sấy" : "máy giặt"));
             }
             if (p.getCapacityKg() != null && (m.getCapacityKg() == null || m.getCapacityKg().compareTo(p.getCapacityKg()) != 0)) {
-                throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Profile " + p.getName() + " dành cho máy "
+                throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH, "Bảng giá " + p.getName() + " dành cho máy "
                         + p.getCapacityKg().stripTrailingZeros().toPlainString() + " kg; máy " + m.getCode() + " là "
                         + (m.getCapacityKg() == null ? "?" : m.getCapacityKg().stripTrailingZeros().toPlainString()) + " kg");
             }
@@ -379,7 +379,7 @@ public class PriceProfileService {
         List<PackView> list = packs == null ? List.of() : packs;
         if (list.isEmpty()) return list;
         if (type != Machine.Type.DRYER) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chỉ profile máy sấy mới bán thêm thời gian");
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chỉ bảng giá máy sấy mới bán thêm thời gian");
         }
         if (list.size() > MAX_PACKS) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Tối đa " + MAX_PACKS + " gói bán thêm");
         Set<Integer> seen = new HashSet<>();
@@ -415,7 +415,7 @@ public class PriceProfileService {
                 break;
             }
         }
-        if (taken) throw new BusinessException(ErrorCode.CONFLICT, "Đã có profile tên " + name.trim());
+        if (taken) throw new BusinessException(ErrorCode.CONFLICT, "Đã có bảng giá tên " + name.trim());
     }
 
     private static Map<String, Object> snapshot(PriceProfile p, List<PriceProfilePack> packs) {
@@ -464,7 +464,7 @@ public class PriceProfileService {
     private PriceProfile lockProfile(UUID id) {
         Optional<PriceProfile> locked = profiles.lock(id);
         if (!locked.isPresent()) {
-            throw BusinessException.notFound("profile giá");
+            throw BusinessException.notFound("bảng giá");
         }
         return locked.get();
     }

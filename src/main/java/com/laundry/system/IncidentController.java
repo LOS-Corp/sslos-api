@@ -57,6 +57,19 @@ public class IncidentController {
 
     public enum Status { OPEN, INVESTIGATING, RESOLVED, CLOSED }
 
+    private static String label(Status s) {
+        switch (s) {
+            case OPEN:
+                return "mới mở";
+            case INVESTIGATING:
+                return "đang xử lý";
+            case RESOLVED:
+                return "đã xử lý";
+            default:
+                return "đã đóng";
+        }
+    }
+
     private static final Map<Status, Set<Status>> NEXT = Map.of(
             Status.OPEN, Set.of(Status.INVESTIGATING, Status.RESOLVED, Status.CLOSED),
             Status.INVESTIGATING, Set.of(Status.OPEN, Status.RESOLVED, Status.CLOSED),
@@ -372,7 +385,7 @@ public class IncidentController {
             return get(id);
         }
         if (!NEXT.get(before.getStatus()).contains(body.getStatus())) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "Không chuyển được từ " + before.getStatus() + " sang " + body.getStatus());
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "Sự cố đang " + label(before.getStatus()) + ", không chuyển sang " + label(body.getStatus()) + " được");
         }
         boolean closing = body.getStatus() == Status.RESOLVED || body.getStatus() == Status.CLOSED;
         String resolution = blank(body.getResolution());
