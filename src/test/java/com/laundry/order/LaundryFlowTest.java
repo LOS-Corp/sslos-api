@@ -51,6 +51,8 @@ class LaundryFlowTest extends OrderFlowTestBase {
     @Autowired
     QrCodes qr;
     @Autowired
+    TrackController track;
+    @Autowired
     EntityManager em;
 
     final UUID kiosk = UUID.randomUUID();
@@ -255,6 +257,9 @@ class LaundryFlowTest extends OrderFlowTestBase {
         assertThat(owing.getOutcome()).isEqualTo(LaundryService.LockerOutcome.PAYMENT_REQUIRED);
         assertThat(owing.getPayment().getAmount()).isEqualTo(40_000);
 
+        TrackController.TrackView followed = track.get(o.getId(), qr.trackToken(o.getId()));
+        assertThat(followed.getQuotedAmount()).isEqualTo(80_000);
+        assertThat(followed.getRemainingAmount()).isEqualTo(40_000);
         assertState(() -> laundry.confirmPickedUp(o.getId(), "Giao tại quầy"), "chưa trả đủ");
         PaymentIntent i = laundry.pay(customer, o.getId(), false);
         assertThat(i.getAmount()).isEqualTo(40_000);

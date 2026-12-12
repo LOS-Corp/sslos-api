@@ -120,9 +120,10 @@ public class DeviceCommandService {
                 DeviceCommand.Status.FAILED, after);
     }
 
-    /** Lệnh mở máy gần nhất của chặng (id lệnh = authorizationId trên bo); null nếu chưa mở lần nào. */
+    /** Lệnh mở máy gần nhất của chặng (id lệnh = authorizationId trên bo); null nếu chưa mở lần nào. Lệnh bo không nhận hoặc từ chối thì bo không giữ. */
     public DeviceCommand lastAuthorization(UUID orderLegId) {
-        return commands.findFirstByOrderLegIdAndCommandTypeOrderByCreatedAtDesc(orderLegId, "AUTHORIZE_START").orElse(null);
+        return commands.findFirstByOrderLegIdAndCommandTypeAndStatusNotOrderByCreatedAtDesc(orderLegId, "AUTHORIZE_START",
+                DeviceCommand.Status.FAILED).orElse(null);
     }
 
     public Target machineTarget(UUID machineId) {

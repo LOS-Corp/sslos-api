@@ -143,8 +143,11 @@ public class TrackController {
         private final List<FoundItemService.CustomerView> foundItems;
         /** Chỉ đơn giặt hộ; đơn tự giặt: null. */
         private final TrackLaundry laundry;
+        /** Đơn giặt hộ: báo giá (null = chưa cân) và số còn phải trả, để khách không có tài khoản xem được (UAT G35, G37). */
+        private final Long quotedAmount;
+        private final Long remainingAmount;
 
-        public TrackView(String code, Order.Service service, Order.Status status, Instant scheduledStartAt, Instant checkinDeadlineAt, List<TrackLeg> legs, List<FoundItemService.CustomerView> foundItems, TrackLaundry laundry) {
+        public TrackView(String code, Order.Service service, Order.Status status, Instant scheduledStartAt, Instant checkinDeadlineAt, List<TrackLeg> legs, List<FoundItemService.CustomerView> foundItems, TrackLaundry laundry, Long quotedAmount, Long remainingAmount) {
             this.code = code;
             this.service = service;
             this.status = status;
@@ -153,6 +156,8 @@ public class TrackController {
             this.legs = legs;
             this.foundItems = foundItems;
             this.laundry = laundry;
+            this.quotedAmount = quotedAmount;
+            this.remainingAmount = remainingAmount;
         }
     }
 
@@ -228,13 +233,16 @@ public class TrackController {
                     l.getExpectedEndAt(), l.getFinishedAt(), OrderViews.unloadDeadline(l, unloadMinutes), OrderViews.drumCheckPending(l)));
         }
         TrackLaundry laundry = null;
+        Long quoted = null;
         if (o.getService() == Order.Service.LAUNDRY) {
             Optional<LaundryJob> job = laundryJobs.findById(o.getId());
             if (job.isPresent()) {
                 laundry = TrackLaundry.of(job.get(), job.get().getStorageFeePerDay());
+                quoted = job.get().getQuotedAmount();
             }
         }
         return new TrackView(o.getCode(), o.getService(), o.getStatus(), o.getScheduledStartAt(),
-                o.getCheckinDeadlineAt(), trackLegs, foundItems.ofOrder(o.getId()), laundry);
+                o.getCheckinDeadlineAt(), trackLegs, foundItems.ofOrder(o.getId()), laundry,
+                quoted, laundry == null ? null : o.isOpen() ? o.remainingAmount() : 0L);
     }
 }

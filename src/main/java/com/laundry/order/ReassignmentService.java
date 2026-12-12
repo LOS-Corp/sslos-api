@@ -44,6 +44,8 @@ public class ReassignmentService {
     private final NotificationService notifications;
     private final DeviceCommandService devices;
     private final OrderEventLog events;
+    private final MachineSwitchRepository switches;
+    private final com.laundry.payment.PaymentService payments;
     private final Clock clock;
 
     @EventListener
@@ -182,6 +184,14 @@ public class ReassignmentService {
         return moveToFree(o, leg, reason);
     }
 
+    /** Lượt đã đổi máy hoặc đã chạy: QR trả chênh lệch đổi máy cũ không còn trả được (UAT G20). */
+    void cancelUpgrades(OrderLeg leg) {
+        for (MachineSwitch s : switches.findByOrderLegIdAndStatus(leg.getId(), MachineSwitch.Status.PENDING_PAYMENT)) {
+            s.setStatus(MachineSwitch.Status.EXPIRED);
+            if (s.getPaymentIntentId() != null) payments.cancelIntent(s.getPaymentIntentId());
+        }
+    }
+
     /** Trước khi lượt rời máy: thu quyền START còn hiệu lực trên máy cũ để khách sau mở được máy đó (UAT G24). */
     public void releaseStart(OrderLeg leg, String reason) {
         if (leg.getStatus() == OrderLeg.Status.ACTIVATED) {
@@ -211,6 +221,7 @@ public class ReassignmentService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void applyMachine(OrderLeg leg, Machine target) {
+        cancelUpgrades(leg);
         leg.setCycleMinutes(target.getCycleMinutes());
         leg.setCapacityKg(target.getCapacityKg());
         if (leg.getStatus() == OrderLeg.Status.ACTIVATED) {

@@ -35,6 +35,12 @@ class PaymentFlowTest extends OrderFlowTestBase {
     PaymentIntentRepository intents;
     @Autowired
     EntityManager em;
+    @Autowired
+    MachineSwitchRepository switches;
+    @Autowired
+    ReassignmentService reassignment;
+    @Autowired
+    MachineRunService runs;
     @MockitoSpyBean
     PaymentGateways gateways;
 
@@ -80,6 +86,73 @@ class PaymentFlowTest extends OrderFlowTestBase {
         Payment twice = payments.onGatewayPaid(i.getPayosOrderCode(), 30_000, "FT-NEW-" + oldCode, null, null, null, null);
         assertThat(twice.getStatus()).isEqualTo(Payment.Status.REJECTED);
         assertThat(twice.getOrderId()).as("khoản dư vẫn gắn đơn để đối soát").isEqualTo(o.getId());
+    }
+
+    /** Phiếu mở ở kiosk trả xong là mở máy / ngăn ngay tại đó: khách đã về nhà trả trong ứng dụng thì phải là phiếu khác. */
+    @Test
+    void aBillOpenedAtTheKioskIsNotReusedInTheApp() {
+        Order o = unpaid(Order.Status.CONFIRMED, in(10));
+        leg(o, 1, w1, OrderLeg.Status.SCHEDULED, 0, 60);
+        PaymentIntent atKiosk = payments.create(o, PaymentIntent.Purpose.BALANCE, 30_000, false, in(5));
+        atKiosk.setKioskId(kiosk());
+        intents.flush();
+        PaymentIntent inApp = payments.create(o, PaymentIntent.Purpose.BALANCE, 30_000, false, in(5));
+        assertThat(inApp.getId()).isNotEqualTo(atKiosk.getId());
+        assertThat(inApp.getKioskId()).isNull();
+        assertThat(atKiosk.getStatus()).isEqualTo(PaymentIntent.Status.CANCELLED);
+    }
+
+    private MachineSwitch upgrade(Order o, OrderLeg l) {
+        PaymentIntent i = payments.create(o, PaymentIntent.Purpose.MACHINE_UPGRADE, 5_000, false, in(5));
+        MachineSwitch s = new MachineSwitch();
+        s.setOrderId(o.getId());
+        s.setOrderLegId(l.getId());
+        s.setReason(MachineSwitch.Reason.values()[0]);
+        s.setFromMachineId(l.getMachineId());
+        s.setToMachineId(w2.getId());
+        s.setPriceDiff(5_000);
+        s.setStatus(MachineSwitch.Status.PENDING_PAYMENT);
+        s.setPaymentIntentId(i.getId());
+        return switches.saveAndFlush(s);
+    }
+
+    private void assertClosed(MachineSwitch s) {
+        assertThat(s.getStatus()).isEqualTo(MachineSwitch.Status.EXPIRED);
+        assertThat(intents.findById(s.getPaymentIntentId()).get().getStatus()).isEqualTo(PaymentIntent.Status.CANCELLED);
+    }
+
+    @Test
+    void theUpgradeBillClosesWhenTheLegMovesOrStarts() {
+        Order o = order(Order.Service.WASH, in(10));
+        OrderLeg l = leg(o, 1, w1, OrderLeg.Status.SCHEDULED, 0, 60);
+        MachineSwitch moved = upgrade(o, l);
+        reassignment.applyMachine(l, w2);
+        assertClosed(moved);
+
+        MachineSwitch started = upgrade(o, l);
+        l.setStatus(OrderLeg.Status.ACTIVATED);
+        legs.saveAndFlush(l);
+        runs.onSnapshot(new com.laundry.device.DeviceEvents.Snapshot("ESP-0000000000F3", l.getMachineId(), null, "status",
+                new tools.jackson.databind.ObjectMapper().readTree("{\"status\":\"RUNNING\",\"phase\":\"WASHING\",\"running\":true,\"runId\":\""
+                        + l.getId() + "\"}")));
+        assertThat(l.getStatus()).isEqualTo(OrderLeg.Status.RUNNING);
+        assertClosed(started);
+    }
+
+    @Test
+    void aNewLinkIsDroppedWhenTheBillChangedWhileTheGatewayWasAnswering() {
+        Order o = unpaid(Order.Status.HOLD, in(10));
+        leg(o, 1, w1, OrderLeg.Status.SCHEDULED, 0, 60);
+        PaymentIntent i = payments.create(o, PaymentIntent.Purpose.FULL, 30_000, false, in(4));
+        doNothing().when(gateways).cancel(any(PaymentIntent.Gateway.class), any(), anyString());
+        intents.flush();
+        org.mockito.Mockito.doAnswer(call -> {
+            jdbc.update("update payment_intents set status = 'PAID' where id = ?", i.getId());
+            return new PaymentGateways.Created(i.getGateway(), "https://pay/2", "QR2", "L2");
+        }).when(gateways).create(any(), anyLong(), anyLong(), anyString(), any(), any());
+        assertThatThrownBy(() -> payments.renewLink(i.getId())).hasMessageContaining("vừa thay đổi");
+        verify(gateways).cancel(any(PaymentIntent.Gateway.class), any(), org.mockito.ArgumentMatchers.eq("Phiếu đã đổi"));
+        assertThat(i.getQrCode()).isNotEqualTo("QR2");
     }
 
     @Test

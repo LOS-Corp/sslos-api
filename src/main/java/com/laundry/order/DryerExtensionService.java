@@ -201,8 +201,8 @@ public class DryerExtensionService {
         if (ext.getStatus() != DryerExtension.Status.PAID) {
             return;
         }
+        Order o = orders.lock(legs.orderIdOf(ext.getOrderLegId()).get()).get();
         OrderLeg leg = legs.lock(ext.getOrderLegId()).get();
-        Order o = orders.lock(leg.getOrderId()).get();
         if (e.isSuccess()) {
             ext.setStatus(DryerExtension.Status.APPLIED);
             ext.setAppliedAt(clock.instant());
@@ -232,8 +232,8 @@ public class DryerExtensionService {
         if (!ext.getUpdatedAt().isBefore(clock.instant().minusSeconds(60))) {
             return;
         }
+        Order o = orders.lock(legs.orderIdOf(ext.getOrderLegId()).get()).get();
         OrderLeg leg = legs.lock(ext.getOrderLegId()).get();
-        Order o = orders.lock(leg.getOrderId()).get();
         fail(ext, o, leg, "Máy không xác nhận");
     }
 

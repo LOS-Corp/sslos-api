@@ -16,6 +16,12 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
     @Query("select i from PaymentIntent i where i.id = :id")
     Optional<PaymentIntent> lock(UUID id);
 
+    /** Khóa phiếu nếu vẫn đang chờ trả với đúng mã này. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select i from PaymentIntent i where i.id = :id and i.payosOrderCode = :code"
+            + " and i.status = com.laundry.payment.PaymentIntent.Status.PENDING")
+    Optional<PaymentIntent> lockUnchanged(UUID id, Long code);
+
     /** Đọc phiếu theo mã (không khóa), cho trang chuyển sang SePay. */
     Optional<PaymentIntent> findByPayosOrderCode(Long payosOrderCode);
 

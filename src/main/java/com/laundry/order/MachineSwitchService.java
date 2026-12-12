@@ -157,13 +157,7 @@ public class MachineSwitchService {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, message);
         }
         // Yêu cầu nâng cấp trước đó của lượt này (chưa trả) không còn dùng.
-        List<MachineSwitch> pendingSwitches = switches.findByOrderLegIdAndStatus(leg.getId(),
-                MachineSwitch.Status.PENDING_PAYMENT);
-        for (MachineSwitch s : pendingSwitches) {
-            s.setStatus(MachineSwitch.Status.EXPIRED);
-            // QR chênh lệch cũ không còn trả được (UAT G20).
-            if (s.getPaymentIntentId() != null) payments.cancelIntent(s.getPaymentIntentId());
-        }
+        reassignment.cancelUpgrades(leg);
 
         MachineSwitch change = new MachineSwitch();
         change.setOrderId(o.getId());
@@ -243,6 +237,7 @@ public class MachineSwitchService {
             // Không hoàn tiền tự động. Đơn còn nợ thì phần chênh đã trả được trừ vào nợ; chỉ phần dư mới cần báo lỗi Hoàn tiền.
             long extra = Math.min(change.getPriceDiff(), Math.max(0, o.getPaidAmount() - o.getTotalAmount()));
             long usedForDebt = change.getPriceDiff() - extra;
+            if (usedForDebt > 0) payments.cancelOrderPayments(o.getId());
             String money = (usedForDebt > 0 ? Money.format(usedForDebt) + " vừa trả đã trừ vào phần còn phải trả của đơn. " : "")
                     + (extra > 0 ? CancellationRules.MONEY_HELP + "." : "");
             notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đơn " + o.getCode() + ": chưa đổi được máy",
@@ -264,10 +259,10 @@ public class MachineSwitchService {
         MachineReservation r = support.reservation(leg);
         Instant now = clock.instant();
         Instant start = r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
+        change.setStatus(MachineSwitch.Status.APPLIED);
         reassignment.releaseStart(leg, "Đổi sang máy " + target.getCode());
         support.move(leg, target.getId(), start, reassignment.endOn(o, leg, target, r.getEndsAt(), now));
         reassignment.applyMachine(o, leg, target, now);
-        change.setStatus(MachineSwitch.Status.APPLIED);
         change.setAppliedAt(now);
         orders.saveAndFlush(o);
         events.record(o.getId(), "MACHINE_SWITCHED_BY_CUSTOMER", o.getStatus(), o.getStatus(), Map.of(

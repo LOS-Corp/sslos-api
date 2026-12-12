@@ -150,6 +150,7 @@ public class MachineRunService {
         Order o = orders.lock(leg.getOrderId()).get();
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
+        reassignment.cancelUpgrades(leg);
         leg.setStatus(OrderLeg.Status.RUNNING);
         leg.setStartedAt(now);
         leg.setExpectedEndAt(now.plus(Duration.ofMinutes(leg.getCycleMinutes() + leg.getExtraMinutes())));

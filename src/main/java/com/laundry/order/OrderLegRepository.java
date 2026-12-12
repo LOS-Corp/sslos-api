@@ -38,6 +38,10 @@ public interface OrderLegRepository extends JpaRepository<OrderLeg, UUID> {
     @Query("select l from OrderLeg l where l.id = :id")
     Optional<OrderLeg> lock(UUID id);
 
+    /** Đơn của chặng, để khóa đơn trước rồi mới khóa chặng. */
+    @Query("select l.orderId from OrderLeg l where l.id = :id")
+    Optional<UUID> orderIdOf(UUID id);
+
     @Query("select l from OrderLeg l where l.machineId = :machineId and l.status in :statuses order by l.plannedStartAt")
     List<OrderLeg> onMachine(UUID machineId, Collection<OrderLeg.Status> statuses);
 

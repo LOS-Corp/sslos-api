@@ -70,9 +70,9 @@ public class PaymentService {
         boolean byWallet = useWallet && order.getCustomerId() != null && wallets.exists(order.getCustomerId())
                 && wallets.get(order.getCustomerId()).getBalance() >= amount;
         if (purpose != PaymentIntent.Purpose.DRYER_EXTENSION) {
-            PaymentIntent same = byWallet ? null : reusable(order.getId(), purpose, amount, now);
+            PaymentIntent same = byWallet ? null : reusable(order.getId(), purpose, amount, now, kioskId());
             if (same != null) {
-                if (Actor.current() instanceof Actor.Kiosk) same.setKioskId(((Actor.Kiosk) Actor.current()).getId());
+                if (kioskId() != null) same.setKioskId(kioskId());
                 return same;
             }
             for (PaymentIntent i : intents.pending(order.getId())) {
@@ -136,10 +136,19 @@ public class PaymentService {
         return intent;
     }
 
-    /** Phiếu đang chờ giống hệt (đã có link) còn đủ thời gian để trả; null nếu không có. */
-    private PaymentIntent reusable(UUID orderId, PaymentIntent.Purpose purpose, long amount, Instant now) {
+    private static UUID kioskId() {
+        Actor a = Actor.current();
+        return a instanceof Actor.Kiosk ? ((Actor.Kiosk) a).getId() : null;
+    }
+
+    /**
+     * Phiếu đang chờ giống hệt (đã có link) còn đủ thời gian để trả; null nếu không có. Trả phiếu mở ở kiosk thì ngăn tủ /
+     * máy mở ngay cho người đang đứng đó, nên khách trả trong ứng dụng không được dùng lại phiếu của kiosk.
+     */
+    private PaymentIntent reusable(UUID orderId, PaymentIntent.Purpose purpose, long amount, Instant now, UUID kioskId) {
         for (PaymentIntent i : intents.pending(orderId)) {
             if (i.getPurpose() == purpose && i.getAmount() == amount && i.getWalletAmount() == 0 && i.getCheckoutUrl() != null
+                    && (i.getKioskId() == null || kioskId != null)
                     && i.getExpiresAt().isAfter(now.plusSeconds(REUSE_MIN_SECONDS))) {
                 return i;
             }
@@ -281,11 +290,11 @@ public class PaymentService {
         if (gateway == null || !gateways.available().contains(gateway)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Cổng thanh toán này chưa được bật");
         }
-        Optional<PaymentIntent> locked = intents.lock(intentId);
-        if (!locked.isPresent()) {
+        Optional<PaymentIntent> found = intents.findById(intentId);
+        if (!found.isPresent()) {
             throw BusinessException.notFound("phiếu thu");
         }
-        PaymentIntent i = locked.get();
+        PaymentIntent i = found.get();
         if (i.getStatus() != PaymentIntent.Status.PENDING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Phiếu thanh toán không còn chờ trả");
         }
@@ -301,6 +310,14 @@ public class PaymentService {
         Long code = jdbc.queryForObject("select nextval('payos_order_code_seq')", Long.class);
         PaymentGateways.Created link = gateways.create(gateway, code, i.getGatewayAmount(), "SSLOS " + orderCode, i.getExpiresAt(),
                 redirects.forIntent(i));
+        // Gọi cổng xong mới khóa phiếu: tiền về trong lúc chờ cổng không phải đợi (UAT G21). Phiếu đã đổi thì bỏ link mới.
+        boolean unchanged = false;
+        try {
+            unchanged = intents.lockUnchanged(intentId, oldCode).isPresent();
+        } finally {
+            if (!unchanged) gateways.cancel(link.getGateway(), code, "Phiếu đã đổi");
+        }
+        if (!unchanged) throw new BusinessException(ErrorCode.ORDER_STATE, "Phiếu thanh toán vừa thay đổi, mời tải lại");
         if (oldCode != null) {
             jdbc.update("insert into payment_intent_old_codes (order_code, payment_intent_id, gateway) values (?, ?, ?)",
                     oldCode, i.getId(), oldGateway == null ? null : oldGateway.name());
@@ -357,6 +374,14 @@ public class PaymentService {
             if (i.getExpiresAt().isAfter(clock.instant())) return true;
         }
         return false;
+    }
+
+    /** Nợ của đơn vừa đổi: phiếu trả nốt theo số cũ không còn đúng. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelOrderPayments(UUID orderId) {
+        for (PaymentIntent i : intents.pending(orderId)) {
+            if (isOrderPayment(i.getPurpose())) cancelInternal(i);
+        }
     }
 
     /** Hủy riêng một phiếu đang mở (đã khóa đơn). */
