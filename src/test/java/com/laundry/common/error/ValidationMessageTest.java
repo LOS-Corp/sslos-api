@@ -1,6 +1,7 @@
 package com.laundry.common.error;
 
 import com.laundry.auth.AuthController;
+import com.laundry.security.Role;
 import com.laundry.user.UserDtos;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Validation;
@@ -57,6 +58,35 @@ class ValidationMessageTest {
     void normalEmailIsAccepted() {
         assertThat(validator.validate(new AuthController.RegisterRequest("An", "an.nguyen@fpt.edu.vn", "0901234567",
                 "Abcdef12!"))).isEmpty();
+    }
+
+    @Test
+    void personNamesAcceptLettersOfAnyLanguageDigitsAndNamePunctuation() {
+        for (String name : new String[]{"Nguyễn Văn Á", "Nguye\u0302\u0303n An", "José", "Lê T. Hoa", "Anne-Marie", "O'Neil",
+                "O’Neil", "Nhân viên 1", "王小明", " An "}) {
+            for (Object dto : everyDtoWithAName(name)) {
+                assertThat(validator.validateProperty(dto, "fullName")).as(name + " in " + dto.getClass()).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void oddCharactersInAPersonNameAreRejectedWhereverANameIsSaved() throws Exception {
+        for (String name : new String[]{"Henith,÷=/_", "<b>An</b>", "An@", "An 😀", "1 An", "-An", "...", "An\nBình"}) {
+            for (Object dto : everyDtoWithAName(name)) {
+                assertThat(invalid(dto).getFields()).as(name + " in " + dto.getClass())
+                        .containsEntry("fullName", UserDtos.NAME_MESSAGE);
+            }
+        }
+    }
+
+    private static Object[] everyDtoWithAName(String name) {
+        return new Object[]{
+                new AuthController.RegisterRequest(name, "an@gmail.com", "0901234567", "Abcdef12!"),
+                new UserDtos.CreateStaff(name, "an@gmail.com", "0901234567", "Abcdef12!"),
+                new UserDtos.UpdateProfile(name, "0901234567"),
+                new UserDtos.CreateUser(name, "an@gmail.com", "0901234567", "Abcdef12!", Set.of(Role.STAFF)),
+                new UserDtos.AdminUpdateProfile(name, "0901234567", "Sửa tên")};
     }
 
     @Test

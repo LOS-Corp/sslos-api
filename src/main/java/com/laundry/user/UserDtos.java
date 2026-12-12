@@ -20,6 +20,13 @@ public final class UserDtos {
     }
 
     /**
+     * Họ tên (UAT ADM-14): bắt đầu bằng chữ cái (mọi thứ tiếng), sau đó gồm chữ, số, khoảng trắng và các dấu . ' ’ -.
+     * Để trống thì @NotBlank báo, nên mẫu này bỏ qua chuỗi trống. Web khách và web quản lý chép lại quy tắc và câu báo này.
+     */
+    public static final String NAME_REGEX = "^\\s*(\\p{L}[\\p{L}\\p{M}\\p{Nd} .'’-]*)?$";
+    public static final String NAME_MESSAGE = "Họ tên bắt đầu bằng chữ cái, chỉ gồm chữ, số, khoảng trắng và các dấu . ' -";
+
+    /**
      * Quy tắc mật khẩu chung (UAT 11/12, người dùng chọn bắt ký tự đặc biệt ở mọi nơi): 8–72 ký tự, có chữ thường, chữ hoa,
      * số và ký tự đặc biệt. Chỉ áp khi đặt mật khẩu mới; mật khẩu cũ vẫn đăng nhập được. Web khách, web quản lý chép lại
      * đúng quy tắc và câu báo lỗi này.
@@ -97,6 +104,7 @@ public final class UserDtos {
     public static final class CreateStaff {
         @NotBlank
         @Size(max = 120)
+        @Pattern(regexp = NAME_REGEX, message = NAME_MESSAGE)
         private final String fullName;
         @NotBlank
         @Email(regexp = EMAIL_REGEX, message = EMAIL_MESSAGE)
@@ -122,6 +130,7 @@ public final class UserDtos {
     public static final class UpdateProfile {
         @NotBlank
         @Size(max = 120)
+        @Pattern(regexp = NAME_REGEX, message = NAME_MESSAGE)
         private final String fullName;
         @NotBlank
         private final String phone;
@@ -138,6 +147,7 @@ public final class UserDtos {
     public static final class CreateUser {
         @NotBlank
         @Size(max = 120)
+        @Pattern(regexp = NAME_REGEX, message = NAME_MESSAGE)
         private final String fullName;
         @NotBlank
         @Email(regexp = EMAIL_REGEX, message = EMAIL_MESSAGE)
@@ -195,6 +205,7 @@ public final class UserDtos {
     public static final class AdminUpdateProfile {
         @NotBlank
         @Size(max = 120)
+        @Pattern(regexp = NAME_REGEX, message = NAME_MESSAGE)
         private final String fullName;
         @NotBlank
         private final String phone;

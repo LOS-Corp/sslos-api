@@ -64,6 +64,7 @@ public class AuthController {
     public static final class RegisterRequest {
         @NotBlank
         @Size(max = 120)
+        @Pattern(regexp = UserDtos.NAME_REGEX, message = UserDtos.NAME_MESSAGE)
         private final String fullName;
         @NotBlank
         @Email(regexp = UserDtos.EMAIL_REGEX, message = UserDtos.EMAIL_MESSAGE)
