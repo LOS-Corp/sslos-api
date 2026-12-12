@@ -44,7 +44,8 @@ public class StaffOrderService {
 
     /**
      * Nhân viên dừng máy của khách. {@code storeFault} (máy kêu lạ, rò nước...): lượt chuyển sang INTERRUPTED để chạy
-     * lại miễn phí hoặc bỏ lượt. Không phải lỗi cửa hàng: lượt coi như đã dùng.
+     * lại miễn phí hoặc bỏ lượt, kể cả khi máy mất kết nối (UAT G5; bo nối lại mà còn chạy thì hệ thống dừng). Không phải
+     * lỗi cửa hàng: lượt coi như đã dùng, và chỉ dừng được khi máy còn kết nối.
      */
     @Transactional
     public Order stop(UUID orderId, int legNo, boolean storeFault, String rawReason) {
@@ -54,6 +55,11 @@ public class StaffOrderService {
         if (leg.getStatus() != OrderLeg.Status.RUNNING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Máy không chạy");
         }
+        boolean online = commands.isOnline(leg.getMachineId());
+        if (!storeFault && !online) {
+            throw new BusinessException(ErrorCode.DEVICE_NOT_CONNECTED, "Máy đang mất kết nối nên không dừng được."
+                    + " Nếu máy hỏng hoặc mất điện, chọn lỗi cửa hàng để khách được chạy lại miễn phí.");
+        }
         if (storeFault) {
             leg.setStatus(OrderLeg.Status.INTERRUPTED);
         } else {
@@ -61,10 +67,13 @@ public class StaffOrderService {
         }
         leg.setInterruptionReason(reason);
         leg.setFinishedAt(clock.instant());
-        commands.send(commands.machineTarget(leg.getMachineId()), new DeviceCommandService.Spec("STOP", Map.of(),
-                DeviceCommand.Source.STAFF, reason, leg.getId(), null, null));
+        if (online) {
+            commands.send(commands.machineTarget(leg.getMachineId()), new DeviceCommandService.Spec("STOP", Map.of(),
+                    DeviceCommand.Source.STAFF, reason, leg.getId(), null, null));
+        }
+        if (storeFault) runs.noticeInterrupted(o, leg);
         audit.user("ORDER_LEG_STOPPED", "order", orderId.toString(), reason, null,
-                Map.of("legNo", legNo, "storeFault", storeFault));
+                Map.of("legNo", legNo, "storeFault", storeFault, "online", online));
         events.record(o.getId(), "LEG_STOPPED_BY_STAFF", o.getStatus(), o.getStatus(),
                 Map.of("legNo", legNo, "storeFault", storeFault, "reason", reason));
         return o;

@@ -85,6 +85,17 @@ public class OrderJobs {
                 runs.activateDryerIfDue(id);
             }
         });
+        // Trước "offline": máy giặt mất kết nối thì lượt gián đoạn, không mở máy sấy.
+        List<UUID> running = new ArrayList<>();
+        for (OrderLeg l : legs.withStatus(OrderLeg.Status.RUNNING)) {
+            running.add(l.getId());
+        }
+        each("link-lost", running, new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                runs.linkLost(id);
+            }
+        });
         each("offline", offline.candidates(now), new Consumer<UUID>() {
             @Override
             public void accept(UUID id) {

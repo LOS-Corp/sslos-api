@@ -220,6 +220,28 @@ public class MachineRunService {
                 leg.setExpectedEndAt(now.plusSeconds(b.path("remainingSeconds").asLong(0)));
             }
         }
+        strayRun(e, running, status, now);
+    }
+
+    /**
+     * Bo nối lại và báo một lượt ở đây đã ghi gián đoạn, đã bỏ hoặc đã chuyển máy (UAT G5): còn chạy thì dừng hẳn, báo lỗi
+     * thì máy chờ nhân viên kiểm tra. Lượt giữ nguyên kết quả đã ghi.
+     */
+    private void strayRun(DeviceEvents.Snapshot e, boolean running, String status, Instant now) {
+        UUID runId = uuid(e.getBody().path("runId").asString(null));
+        if (runId == null || (!running && !"ERROR".equals(status))) return;
+        Optional<OrderLeg> found = legs.findById(runId);
+        if (!found.isPresent()) return;
+        OrderLeg leg = found.get();
+        boolean over = leg.getStatus() == OrderLeg.Status.INTERRUPTED || leg.getStatus() == OrderLeg.Status.CANCELLED;
+        if (!over && leg.getMachineId().equals(e.getMachineId())) return;
+        if (!running) {
+            machineFault(e.getMachineId(), e.getBody().path("error").asString("Máy báo lỗi"));
+        } else if (!commands.stopSentSince(leg.getId(), now.minusSeconds(30))) {
+            commands.trySend(new DeviceCommandService.Target(e.getDeviceId(), e.getBody().path("machineId").asString("")),
+                    new DeviceCommandService.Spec("STOP", Map.of(), DeviceCommand.Source.SYSTEM,
+                            "Lượt đã kết thúc khi máy mất kết nối", leg.getId(), null, null));
+        }
     }
 
     @EventListener
@@ -348,7 +370,7 @@ public class MachineRunService {
                 Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg), "error", why));
     }
 
-    private void noticeInterrupted(Order o, OrderLeg leg) {
+    void noticeInterrupted(Order o, OrderLeg leg) {
         notifications.cancelCycleReminders(o.getId());
         String code = machineCode(leg);
         notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " dừng giữa chừng",
@@ -377,7 +399,13 @@ public class MachineRunService {
         // Máy đã dừng: nhả khoảng giữ máy ngay, không giữ tới hết giờ dự kiến. Chạy lại (khách / nhân viên) đặt khoảng
         // mới trên máy khác; máy này sửa xong (self-test đạt, đưa vào hoạt động lại) là nhận khách được ngay.
         support.release(leg);
-        Machine m = machines.lock(leg.getMachineId()).get();
+        machineFault(leg.getMachineId(), error);
+        events.record(o.getId(), "LEG_INTERRUPTED", o.getStatus(), o.getStatus(),
+                Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg), "error", error));
+    }
+
+    private void machineFault(UUID machineId, String error) {
+        Machine m = machines.lock(machineId).get();
         if (m.getAdminStatus() == Machine.AdminStatus.ACTIVE) {
             m.setAdminStatus(Machine.AdminStatus.ERROR);
             m.requireRetest(clock.instant());
@@ -387,13 +415,24 @@ public class MachineRunService {
                     Map.of("status", "ACTIVE"), Map.of("status", "ERROR"));
             publisher.publishEvent(new MachineAvailabilityChanged(m.getId(), false, "Máy " + m.getCode() + " báo lỗi"));
         }
-        events.record(o.getId(), "LEG_INTERRUPTED", o.getStatus(), o.getStatus(),
-                Map.of("legNo", leg.getLegNo(), "machine", m.getCode(), "error", error));
     }
 
     // ==================================================================================
     // Job
     // ==================================================================================
+
+    /**
+     * Bo mất kết nối hẳn khi máy đang chạy (cháy bo, mất điện lâu, mất mạng): không còn ai báo máy xong. Bo tự dừng máy khi
+     * mất mạng nên lượt coi là gián đoạn, trừ khi lần cuối bo báo đã sắp xong (UAT G5).
+     */
+    @Transactional
+    public void linkLost(UUID legId) {
+        OrderLeg leg = lockOrNull(legId);
+        if (leg == null || leg.getStatus() != OrderLeg.Status.RUNNING || leg.getStartedAt() == null
+                || commands.link(leg.getMachineId()) != DeviceCommandService.Link.LOST) return;
+        if (DeviceRestart.nearEnd(true, leg.getExpectedEndAt(), leg.getUpdatedAt(), clock.instant())) finish(leg);
+        else interrupted(leg, "Máy mất kết nối khi đang chạy");
+    }
 
     /** Hết thời hạn bấm START (chặng đầu): khách quét lại QR được tới hết ân hạn (§8.3). */
     @Transactional

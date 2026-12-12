@@ -13,6 +13,9 @@ public interface DeviceCommandRepository extends JpaRepository<DeviceCommand, UU
 
     Page<DeviceCommand> findByDeviceIdOrderByCreatedAtDesc(String deviceId, Pageable pageable);
 
+    boolean existsByOrderLegIdAndCommandTypeAndStatusNotAndCreatedAtAfter(UUID orderLegId, String commandType,
+                                                                         DeviceCommand.Status status, Instant after);
+
     @Modifying
     @Query("delete from DeviceCommand c where c.deviceId = :deviceId")
     int deleteByDevice(String deviceId);

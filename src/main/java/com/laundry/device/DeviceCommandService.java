@@ -114,6 +114,12 @@ public class DeviceCommandService {
         return found.get();
     }
 
+    /** Đã gửi được lệnh STOP cho chặng này sau {@code after}. */
+    public boolean stopSentSince(UUID orderLegId, Instant after) {
+        return commands.existsByOrderLegIdAndCommandTypeAndStatusNotAndCreatedAtAfter(orderLegId, "STOP",
+                DeviceCommand.Status.FAILED, after);
+    }
+
     public Target machineTarget(UUID machineId) {
         Optional<Machine> foundMachine = machines.findById(machineId);
         if (!foundMachine.isPresent()) {
