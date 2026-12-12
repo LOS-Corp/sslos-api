@@ -4,7 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** Ghi tin nhắn bo gửi lên vào device_messages (bỏ telemetry/heartbeat để bảng không phình). */
+/** Ghi tin nhắn bo gửi lên vào device_messages (bỏ telemetry/heartbeat và status lặp lại để bảng không phình). */
 @Component
 @RequiredArgsConstructor
 public class DeviceMessageLog {

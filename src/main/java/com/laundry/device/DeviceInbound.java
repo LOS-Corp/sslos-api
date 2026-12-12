@@ -13,7 +13,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -25,6 +27,8 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Slf4j
 public class DeviceInbound {
+
+    private static final List<String> STATE_FIELDS = List.of("status", "phase", "error", "runId");
 
     private final DeviceRepository devices;
     private final DeviceCommandRepository commands;
@@ -54,8 +58,10 @@ public class DeviceInbound {
             case "status":
             case "telemetry":
             case "heartbeat": {
+                String previous = d.getLastStatus();
                 devices.saveStatus(deviceId, payload, now);
-                if ("status".equals(channel)) {
+                // Bo gửi lại status mỗi 0,5-2 giây dù không có gì mới: chỉ ghi nhật ký khi trạng thái đổi.
+                if ("status".equals(channel) && stateChanged(previous, body)) {
                     messageLog.record(deviceId, channel, text(body, "status"), payload);
                 }
                 if (lockerId != null) {
@@ -86,6 +92,21 @@ public class DeviceInbound {
                 log.debug("[DEVICE] {} channel {} ignored", deviceId, channel);
                 break;
         }
+    }
+
+    /** Khác bản trạng thái trước ở trạng thái, bước đang chạy, lỗi hoặc lượt chạy (bỏ qua số giây còn lại, uptime...). */
+    private boolean stateChanged(String previous, JsonNode body) {
+        if (previous == null) return true;
+        JsonNode before;
+        try {
+            before = mapper.readTree(previous);
+        } catch (JacksonException e) {
+            return true;
+        }
+        for (String field : STATE_FIELDS) {
+            if (!Objects.equals(text(before, field), text(body, field))) return true;
+        }
+        return false;
     }
 
     private void onAck(String deviceId, JsonNode body, String payload, Instant now) {
