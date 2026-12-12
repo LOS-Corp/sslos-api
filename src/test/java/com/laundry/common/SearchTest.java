@@ -15,6 +15,18 @@ class SearchTest {
         assertThat(Search.like("Hà")).isEqualTo("%ha%");
     }
 
+    /** G51: số lưu dạng +84, người dùng gõ số 0 ở đầu. */
+    @Test
+    void aPhoneTypedWithALeadingZeroMatchesTheStoredForm() {
+        assertThat(Search.phone("0901234567")).isEqualTo("901234567");
+        assertThat(Search.phone(" 0901 234 567 ")).isEqualTo("901234567");
+        assertThat(Search.phone("+84901")).isEqualTo("+84901");
+        assertThat(Search.phone("901")).isEqualTo("901");
+        assertThat(Search.phone("0")).isEqualTo("0");
+        assertThat(Search.phone("Hà 01")).isEqualTo("ha 01");
+        assertThat(Search.phone(null)).isEmpty();
+    }
+
     @Test
     void sqlTableMapsEveryAccentedLetterToItsPlainLetter() {
         assertThat(Search.ACCENTED).hasSameSizeAs(Search.PLAIN);

@@ -28,6 +28,15 @@ public final class Search {
         return stripped.replace('đ', 'd').replace('Đ', 'D').toLowerCase(Locale.ROOT);
     }
 
+    /**
+     * Chữ tìm trong cột số điện thoại (lưu dạng +84…): gõ "0901 234" thì tìm "901234". Không phải số bắt đầu bằng 0 thì
+     * giữ như {@link #fold(String)}.
+     */
+    public static String phone(String text) {
+        String digits = fold(text).replaceAll("[\\s.\\-()]", "");
+        return digits.matches("0\\d+") ? digits.substring(1) : fold(text);
+    }
+
     /** Mẫu LIKE "%chữ đã bỏ dấu%". */
     public static String like(String text) {
         return "%" + fold(text) + "%";

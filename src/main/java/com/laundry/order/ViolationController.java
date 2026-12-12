@@ -208,7 +208,7 @@ public class ViolationController {
             }
         };
         List<ViolatorView> rows = jdbc.query(rowsSql, violatorMapper, Timestamp.from(windowStart), Timestamp.from(now),
-                like, like, like);
+                like, like, "%" + Search.phone(q) + "%");
 
         List<ViolatorView> items;
         if (onlyActive) {

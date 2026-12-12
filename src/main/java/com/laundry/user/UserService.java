@@ -126,7 +126,7 @@ public class UserService {
     @Transactional(readOnly = true)
     public Page<User> search(Role role, String q, int page, int size) {
         // Không truyền null cho :q — Postgres không suy được kiểu tham số trong concat/lower và trả lỗi; "" khớp mọi dòng.
-        return users.search(role, Search.fold(q),
+        return users.search(role, Search.fold(q), Search.phone(q),
                 PageRequest.of(page, Math.min(size, 100), Sort.by("createdAt").descending()));
     }
 
@@ -218,7 +218,7 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public java.util.List<UserView> staff() {
-        Page<User> page = users.search(Role.STAFF, "", PageRequest.of(0, 200, Sort.by("fullName")));
+        Page<User> page = users.search(Role.STAFF, "", "", PageRequest.of(0, 200, Sort.by("fullName")));
         java.util.List<UserView> views = new java.util.ArrayList<>();
         for (User u : page) {
             views.add(UserView.of(u));
