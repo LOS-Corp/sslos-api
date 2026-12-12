@@ -4,6 +4,7 @@ import com.laundry.audit.AuditService;
 import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import com.laundry.machine.EquipmentUsage;
 import com.laundry.security.Actor;
 import com.laundry.store.StoreDtos.ClosureView;
 import com.laundry.store.StoreDtos.HourSlot;
@@ -32,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 
 @Service
@@ -298,6 +300,7 @@ public class StoreService {
     public List<HourView> replaceHours(StoreHour.Kind kind, List<HourSlot> slots, String rawReason) {
         String reason = Reasons.require(rawReason);
         validateSlots(slots);
+        lockSchedule();
         List<HourView> before = hours(kind);
         hours.deleteByKind(kind);
         hours.flush();
@@ -315,7 +318,8 @@ public class StoreService {
             List<String> broken = ordersOutside(calendar());
             if (!broken.isEmpty()) {
                 throw new BusinessException(ErrorCode.CONFIG_BREAKS_ORDERS,
-                        "Giờ mở cửa mới làm " + broken.size() + " đơn đã đặt không chạy được; xử lý các đơn đó trước",
+                        "Giờ mở cửa mới làm " + broken.size() + " đơn đã đặt không chạy được ("
+                                + EquipmentUsage.join(broken) + "); xử lý các đơn đó trước",
                         Map.of("orders", broken));
             }
         }
@@ -340,16 +344,19 @@ public class StoreService {
         if (!endsAt.isAfter(startsAt)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
         }
+        lockSchedule();
         StoreClosure c = new StoreClosure();
         c.setStartsAt(startsAt);
         c.setEndsAt(endsAt);
         c.setReason(Reasons.require(reason));
         c.setCreatedBy(Actor.userId());
         closures.saveAndFlush(c);
-        List<String> broken = ordersOutside(calendar());
-        if (!broken.isEmpty()) {
-            throw new BusinessException(ErrorCode.CONFIG_BREAKS_ORDERS,
-                    "Ngày nghỉ trùng " + broken.size() + " đơn đã đặt; xử lý các đơn đó trước", Map.of("orders", broken));
+        Set<String> affected = new TreeSet<>(ordersOutside(calendar()));
+        affected.addAll(dropOffsWithin(startsAt, endsAt));
+        if (!affected.isEmpty()) {
+            List<String> broken = new ArrayList<>(affected);
+            throw new BusinessException(ErrorCode.CONFIG_BREAKS_ORDERS, "Ngày nghỉ trùng " + broken.size()
+                    + " đơn đã đặt (" + EquipmentUsage.join(broken) + "); xử lý các đơn đó trước", Map.of("orders", broken));
         }
         audit.user("STORE_CLOSURE_ADDED", "store_closure", c.getId().toString(), c.getReason(), null,
                 Map.of("startsAt", startsAt.toString(), "endsAt", endsAt.toString()));
@@ -422,6 +429,19 @@ public class StoreService {
                 s.getStartWindowMinutes(), s.getRescheduleBeforeMinutes(),
                 s.getKioskMaxWaitMinutes(), s.isCheckoutRewardEnabled() ? s.getCheckoutRewardVnd() : 0,
                 s.getVoucherMinOrderVnd());
+    }
+
+    /** Khóa lịch dùng chung với luồng đặt đơn (BookingSupport.lockSchedule): đơn đang đặt dở phải xong trước khi kiểm. */
+    private void lockSchedule() {
+        jdbc.queryForObject("select pg_advisory_xact_lock(424242)", Object.class);
+    }
+
+    /** Đơn giặt hộ chưa gửi đồ có khung giờ gửi chạm khoảng nghỉ (đơn giặt hộ không giữ máy nên ordersOutside không thấy). */
+    private List<String> dropOffsWithin(Instant startsAt, Instant endsAt) {
+        return jdbc.queryForList("select o.code from laundry_jobs j join orders o on o.id = j.order_id\n"
+                        + "where j.stage = 'AWAITING_DROP_OFF' and o.status in ('HOLD', 'CONFIRMED')\n"
+                        + "  and o.scheduled_start_at < ? and j.drop_off_deadline_at > ?\n", String.class,
+                java.sql.Timestamp.from(endsAt), java.sql.Timestamp.from(startsAt));
     }
 
     /**
