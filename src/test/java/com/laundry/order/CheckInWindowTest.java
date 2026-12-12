@@ -40,7 +40,7 @@ class CheckInWindowTest {
     final ActivationService activation = mock(ActivationService.class);
     final CheckInService checkIn = new CheckInService(orders, mock(MachineRepository.class), mock(UserRepository.class), support,
             activation, mock(ReassignmentService.class), mock(PaymentService.class), mock(DeviceCommandService.class),
-            mock(AuditService.class), mock(FoundItemRepository.class), mock(OrderEventLog.class), clock);
+            mock(AuditService.class), mock(FoundItemRepository.class), mock(FoundItemLocker.class), mock(OrderEventLog.class), clock);
 
     final Order o = new Order();
     final OrderLeg leg = new OrderLeg();

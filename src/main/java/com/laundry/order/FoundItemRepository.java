@@ -18,6 +18,17 @@ public interface FoundItemRepository extends JpaRepository<FoundItem, UUID> {
     @Query("select f from FoundItem f where f.id = :id")
     Optional<FoundItem> lock(UUID id);
 
+    /** Món giữ ở phiếu giữ ngăn này, khóa dòng (bo tủ báo về). */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select f from FoundItem f where f.lockerAssignmentId = :assignmentId")
+    Optional<FoundItem> lockByAssignment(UUID assignmentId);
+
+    /** Id món của đơn đang nằm trong ngăn tủ, chờ khách tự mở ở kiosk. */
+    @Query("select f.id from FoundItem f, LockerAssignment a where a.id = f.lockerAssignmentId and a.active = true"
+            + " and f.orderId = :orderId and f.status = com.laundry.order.FoundItem.Status.STORED"
+            + " and f.lockerStoredAt is not null")
+    List<UUID> readyInLocker(UUID orderId);
+
     Page<FoundItem> findByStatusInOrderByFoundAtDesc(Collection<FoundItem.Status> statuses, Pageable pageable);
 
     List<FoundItem> findByOrderIdOrderByFoundAt(UUID orderId);

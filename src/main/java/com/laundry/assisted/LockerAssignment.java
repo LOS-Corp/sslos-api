@@ -14,7 +14,8 @@ import java.time.Instant;
 import java.util.UUID;
 
 /**
- * Một lần giữ ngăn tủ cho đơn giặt hộ, kèm vé QR của lần đó: DROP_OFF = vé gửi đồ, PICK_UP = vé nhận đồ.
+ * Một lần giữ ngăn tủ cho đơn giặt hộ, kèm vé QR của lần đó: DROP_OFF = vé gửi đồ, PICK_UP = vé nhận đồ. FOUND_ITEM = ngăn
+ * giữ đồ khách để quên trong máy ({@code order.FoundItemLocker}); đơn là đơn giặt / sấy thường, khách mở bằng vé check-in.
  * Vé quét được nhiều lần trong hạn; hết hiệu lực khi đã dùng xong hoặc bị nhả ({@code active = false}).
  */
 @Entity
@@ -23,7 +24,7 @@ import java.util.UUID;
 @Setter
 public class LockerAssignment extends AssignedIdEntity<UUID> {
 
-    public enum Purpose { DROP_OFF, PICK_UP }
+    public enum Purpose { DROP_OFF, PICK_UP, FOUND_ITEM }
 
     @Id
     private UUID id = UUID.randomUUID();

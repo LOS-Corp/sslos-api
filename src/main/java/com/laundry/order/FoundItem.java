@@ -51,6 +51,15 @@ public class FoundItem extends AssignedIdEntity<UUID> {
     private boolean valuables;
     /** Chỗ cất (vd. "Kệ A, túi 3"). */
     private String storageLocation;
+    /** Ngăn tủ giữ món này ({@link FoundItemLocker}); còn ở trong tủ khi phiếu giữ ngăn còn hiệu lực. Null = cất kệ. */
+    private UUID lockerAssignmentId;
+    /** Nhân viên bấm "Đã bỏ đồ": từ đây khách mở được ngăn ở kiosk. Null khi đang cất. */
+    private Instant lockerStoredAt;
+    /** Khách đã mở ngăn ở kiosk mà chưa xác nhận đã lấy. */
+    private Instant customerOpenedAt;
+    /** Nhân viên đã gọi khách vãng lai (không có tài khoản nên không nhận được thông báo). */
+    private Instant calledAt;
+    private UUID calledBy;
     @Enumerated(EnumType.STRING)
     private Status status = Status.STORED;
     private Instant foundAt;

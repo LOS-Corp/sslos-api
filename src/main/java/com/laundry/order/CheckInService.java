@@ -60,8 +60,8 @@ public class CheckInService {
         /** Không gửi được lệnh xuống máy: gặp nhân viên. */
         MACHINE_PROBLEM,
         /**
-         * Vé của đơn đã đóng mà nhân viên còn giữ đồ khách để quên: kiosk hiện đồ đang giữ ({@code order.foundItems}) để
-         * khách đưa mã đơn cho nhân viên. Chỉ để xem, không mở máy.
+         * Vé của đơn đã đóng mà cửa hàng còn giữ đồ khách để quên: kiosk hiện đồ đang giữ ({@code order.foundItems}). Món có
+         * {@code compartment} thì khách tự mở ngăn tủ (/found-items/open), món khác thì đưa mã đơn cho nhân viên.
          */
         FOUND_ITEMS
     }
@@ -114,6 +114,7 @@ public class CheckInService {
     private final DeviceCommandService devices;
     private final AuditService audit;
     private final FoundItemRepository foundItems;
+    private final FoundItemLocker foundItemLocker;
     private final OrderEventLog events;
     private final Clock clock;
 
@@ -158,8 +159,10 @@ public class CheckInService {
         Order o = orders.lock(find(qrToken, code, phoneLast4).getId()).get();
         // Khách quay lại nhận đồ bỏ quên thường mang vé của đơn đã xong: cho xem đồ đang giữ thay vì báo vé hết hạn.
         if (CLOSED.contains(o.getStatus()) && foundItems.existsByOrderIdAndStatus(o.getId(), FoundItem.Status.STORED)) {
-            return new Result(Outcome.FOUND_ITEMS, o, null, null, null, List.of(),
-                    "Nhân viên cửa hàng đang giữ đồ bạn để quên. Đưa mã đơn " + o.getCode() + " cho nhân viên để nhận lại.");
+            FoundItem inLocker = foundItemLocker.ready(o.getId());
+            return new Result(Outcome.FOUND_ITEMS, o, null, null, null, List.of(), inLocker != null
+                    ? "Đồ bạn để quên đang ở ngăn " + foundItemLocker.readyCompartment(inLocker) + ". Bấm mở ngăn để lấy."
+                    : "Nhân viên cửa hàng đang giữ đồ bạn để quên. Đưa mã đơn " + o.getCode() + " cho nhân viên để nhận lại.");
         }
         return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
     }

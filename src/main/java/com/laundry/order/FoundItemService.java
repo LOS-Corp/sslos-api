@@ -1,10 +1,13 @@
 package com.laundry.order;
 
+import com.laundry.assisted.LockerAssignment;
 import com.laundry.audit.AuditService;
 import com.laundry.common.PageResponse;
 import com.laundry.common.Phones;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import com.laundry.device.DeviceCommand;
+import com.laundry.device.link.DeviceNotConnectedException;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.notification.Notification;
@@ -68,9 +71,11 @@ import java.util.function.Function;
  * Đồ bỏ quên trong lồng giặt / sấy, làm như tiệm tự phục vụ có nhân viên trực: máy chạy xong là dùng được ngay, không khóa
  * vì lồng còn đồ. Khách sau thấy lồng còn đồ thì gọi nhân viên; chỉ nhân viên được đụng vào đồ:
  * <ol>
- *   <li>Nhân viên lấy đồ ra, bỏ túi dán mã đơn, cất kệ rồi ghi nhận ({@link #record}): gắn với đơn dùng máy gần nhất (nhân
- *       viên chọn lại được), khách được báo; đơn đó còn trong giờ lấy đồ thì kết thúc luôn, máy nhường cho khách sau.</li>
- *   <li>Khách quay lại, đưa mã đơn / QR; nhân viên trả đồ ({@link #giveBack}).</li>
+ *   <li>Nhân viên lấy đồ ra, bỏ túi dán mã đơn, cất kệ hoặc ngăn tủ rồi ghi nhận ({@link #record}): gắn với đơn dùng máy gần
+ *       nhất (nhân viên chọn lại được), khách được báo; đơn đó còn trong giờ lấy đồ thì kết thúc luôn, máy nhường cho khách
+ *       sau.</li>
+ *   <li>Đồ ở kệ: khách quay lại, đưa mã đơn / QR; nhân viên trả đồ ({@link #giveBack}). Đồ ở ngăn tủ ({@link FoundItemLocker}):
+ *       khách tự mở ngăn ở kiosk ({@link #openForCustomer}) rồi xác nhận đã lấy ({@link #confirmTaken}).</li>
  *   <li>Trước hạn thanh lý khách được nhắc thêm {@code lost_item_notice_count} lần (job); quá hạn nhân viên thanh lý
  *       ({@link #dispose}).</li>
  * </ol>
@@ -100,6 +105,7 @@ public class FoundItemService {
     private final RealtimePublisher realtime;
     private final VoucherService vouchers;
     private final DrumCheckService drumChecks;
+    private final FoundItemLocker locker;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
@@ -167,9 +173,19 @@ public class FoundItemService {
         private final Instant disposedAt;
         private final FoundItem.DisposalMethod disposalMethod;
         private final String note;
+        /** Số của khách vãng lai để nhân viên gọi báo (không có tài khoản nên không nhận được thông báo); chỉ khi đang giữ. */
+        private final String guestPhone;
+        private final Instant calledAt;
+        private final String calledByName;
+        /** Khách tự lấy ở ngăn tủ, không qua nhân viên. */
+        private final boolean selfPickedUp;
+        /** Ngăn tủ đang giữ món này; null khi ở kệ hoặc đã xử lý xong. */
+        private final FoundItemLocker.LockerView locker;
 
         public StaffView(UUID id, FoundItem.Status status, String description, /** Có vật dụng cá nhân: cất riêng. */
-                            boolean valuables, String storageLocation, UUID machineId, String machineCode, UUID orderId, String orderCode, String customerName, String phoneLast4, Instant foundAt, String foundByName, Instant disposeAfter, boolean disposeDue, int noticeCount, Instant lastNoticeAt, Instant returnedAt, String returnedByName, Instant disposedAt, FoundItem.DisposalMethod disposalMethod, String note) {
+                            boolean valuables, String storageLocation, UUID machineId, String machineCode, UUID orderId, String orderCode, String customerName, String phoneLast4, Instant foundAt, String foundByName, Instant disposeAfter, boolean disposeDue, int noticeCount, Instant lastNoticeAt, Instant returnedAt, String returnedByName, Instant disposedAt, FoundItem.DisposalMethod disposalMethod, String note,
+                         String guestPhone, Instant calledAt, String calledByName, boolean selfPickedUp,
+                         FoundItemLocker.LockerView locker) {
             this.id = id;
             this.status = status;
             this.description = description;
@@ -192,10 +208,15 @@ public class FoundItemService {
             this.disposedAt = disposedAt;
             this.disposalMethod = disposalMethod;
             this.note = note;
+            this.guestPhone = guestPhone;
+            this.calledAt = calledAt;
+            this.calledByName = calledByName;
+            this.selfPickedUp = selfPickedUp;
+            this.locker = locker;
         }
     }
 
-    /** Cho khách (app, kiosk, trang theo dõi đơn): không lộ chỗ cất, không lộ nhân viên. */
+    /** Cho khách (app, kiosk, trang theo dõi đơn): không lộ chỗ cất ở kệ, không lộ nhân viên. */
     @Getter
     @EqualsAndHashCode
     @ToString
@@ -207,8 +228,12 @@ public class FoundItemService {
         private final Instant foundAt;
         private final Instant disposeAfter;
         private final Instant returnedAt;
+        /** Ngăn tủ khách tự mở ở kiosk để lấy ("L-02-1"); null khi phải gặp nhân viên. */
+        private final String compartment;
 
-        public CustomerView(UUID id, FoundItem.Status status, String description, String machineCode, Instant foundAt, Instant disposeAfter, Instant returnedAt) {
+        public CustomerView(UUID id, FoundItem.Status status, String description, String machineCode, Instant foundAt, Instant disposeAfter, Instant returnedAt,
+                            String compartment) {
+            this.compartment = compartment;
             this.id = id;
             this.status = status;
             this.description = description;
@@ -242,10 +267,13 @@ public class FoundItemService {
     public static final class Summary {
         private final long stored;
         private final long disposeDue;
+        /** Số món trong tủ nhân viên phải ra xem ({@link FoundItemLocker.Attention}). */
+        private final long lockerAttention;
 
-        public Summary(long stored, long disposeDue) {
+        public Summary(long stored, long disposeDue, long lockerAttention) {
             this.stored = stored;
             this.disposeDue = disposeDue;
+            this.lockerAttention = lockerAttention;
         }
     }
 
@@ -331,12 +359,17 @@ public class FoundItemService {
         Instant now = clock.instant();
         List<FoundItem> stored = items.findByStatus(FoundItem.Status.STORED);
         long disposeDue = 0;
+        long lockerAttention = 0;
         for (FoundItem f : stored) {
+            LockerAssignment a = locker.holding(f);
+            if (a != null && FoundItemLocker.attention(f, a, now) != null) {
+                lockerAttention++;
+            }
             if (!f.getDisposeAfter().isAfter(now)) {
                 disposeDue++;
             }
         }
-        return new Summary(stored.size(), disposeDue);
+        return new Summary(stored.size(), disposeDue, lockerAttention);
     }
 
     @Transactional(readOnly = true)
@@ -352,7 +385,8 @@ public class FoundItemService {
         List<CustomerView> out = new ArrayList<>();
         for (FoundItem f : list) {
             out.add(new CustomerView(f.getId(), f.getStatus(), f.getDescription(),
-                    codes.get(f.getMachineId()), f.getFoundAt(), f.getDisposeAfter(), f.getReturnedAt()));
+                    codes.get(f.getMachineId()), f.getFoundAt(), f.getDisposeAfter(), f.getReturnedAt(),
+                    locker.readyCompartment(f)));
         }
         return out;
     }
@@ -405,6 +439,17 @@ public class FoundItemService {
      */
     @Transactional
     public StaffView record(UUID machineId, UUID orderId, List<ItemCount> picked, String note, String rawLocation, String internalNote) {
+        return record(machineId, orderId, picked, note, rawLocation, internalNote, false);
+    }
+
+    /**
+     * {@code useLocker}: giữ một ngăn tủ và mở cho nhân viên bỏ đồ vào. Khách chỉ được báo khi nhân viên bấm "Đã bỏ đồ"
+     * ({@link #storedInLocker}). Không cất tủ được thì báo lý do và không ghi gì; ngăn không mở được thì món vẫn được ghi, nhân
+     * viên mở lại ({@link #openLocker}) hoặc chuyển ra kệ ({@link #moveToShelf}).
+     */
+    @Transactional
+    public StaffView record(UUID machineId, UUID orderId, List<ItemCount> picked, String note, String rawLocation, String internalNote,
+                            boolean useLocker) {
         String description = describe(picked, note);
         support.lockSchedule();
         Optional<Machine> machine = machines.findById(machineId);
@@ -444,10 +489,6 @@ public class FoundItemService {
         }
         Instant now = clock.instant();
         StoreSettings s = store.settings();
-        FoundItem f = new FoundItem();
-        f.setMachineId(machineId);
-        f.setOrderId(orderId);
-        f.setDescription(description);
         boolean valuables = false;
         if (picked != null) {
             for (ItemCount i : picked) {
@@ -457,8 +498,16 @@ public class FoundItemService {
                 }
             }
         }
+        if (useLocker) {
+            String refusal = locker.refusal(o, machineId, valuables);
+            if (refusal != null) throw new BusinessException(ErrorCode.ORDER_STATE, refusal + ". Chọn cất ở kệ.");
+        }
+        FoundItem f = new FoundItem();
+        f.setMachineId(machineId);
+        f.setOrderId(orderId);
+        f.setDescription(description);
         f.setValuables(valuables);
-        f.setStorageLocation(blankToNull(rawLocation));
+        f.setStorageLocation(useLocker ? null : blankToNull(rawLocation));
         f.setNote(blankToNull(internalNote));
         f.setFoundAt(now);
         f.setFoundBy(Actor.userId());
@@ -479,7 +528,7 @@ public class FoundItemService {
             for (OrderLeg leg : unloading) runs.completeUnload(leg.getId());
             events.record(o.getId(), "FOUND_ITEM_STORED", o.getStatus(), o.getStatus(),
                     Map.of("machine", m.getCode(), "foundItemId", f.getId().toString()));
-            notice(f, o, m.getCode(), s, true);
+            if (!useLocker) notice(f, o, m.getCode(), s, Notice.FIRST);
             // Khách đã xác nhận ở kiosk "lồng sạch" mà vẫn còn đồ: mã thưởng chưa dùng bị thu hồi.
             vouchers.revokeForFoundItem(o, m.getCode());
             realtime.orderChanged(o.getId(), "FOUND_ITEM");
@@ -489,9 +538,223 @@ public class FoundItemService {
         audit.user("FOUND_ITEM_STORED", "found_item", f.getId().toString(),
                 "Cất đồ bỏ quên ở máy " + m.getCode() + (o == null ? " (chưa rõ chủ)" : " của đơn " + o.getCode()), null,
                 Map.of("machine", m.getCode(), "description", f.getDescription(), "valuables", f.isValuables()));
+        if (useLocker) {
+            LockerAssignment a = locker.assign(f);
+            items.saveAndFlush(f);
+            try {
+                locker.open(a, FoundItemLocker.OPEN_STORE, DeviceCommand.Source.STAFF, null, "Cất đồ bỏ quên của đơn " + o.getCode());
+            } catch (DeviceNotConnectedException e) {
+                // Tủ vừa rớt mạng: món đã ghi, lastOpenedAt trống để màn hình mời mở lại hoặc cất kệ.
+                log.info("[FOUND-ITEM] {} locker went offline before opening: {}", f.getId(), e.getMessage());
+            }
+        }
         realtime.machineChanged(machineId, "FOUND_ITEM");
         return staffViews(List.of(f)).get(0);
     }
+
+    // ==================================================================================
+    // Ngăn tủ
+    // ==================================================================================
+
+    /** Cất món này vào tủ được không; không thì vì sao (form ghi nhận hiện lý do cạnh lựa chọn). */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LockerOption {
+        private final boolean available;
+        private final String reason;
+
+        public LockerOption(boolean available, String reason) {
+            this.available = available;
+            this.reason = reason;
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public LockerOption lockerOption(UUID machineId, UUID orderId, boolean valuables) {
+        Order o = null;
+        if (orderId != null) {
+            Optional<Order> found = orders.findById(orderId);
+            if (!found.isPresent()) {
+                throw BusinessException.notFound("đơn");
+            }
+            o = found.get();
+        }
+        String refusal = locker.refusal(o, machineId, valuables);
+        return new LockerOption(refusal == null, refusal);
+    }
+
+    @Transactional(readOnly = true)
+    public StaffView get(UUID id) {
+        Optional<FoundItem> found = items.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đồ bỏ quên");
+        }
+        return staffViews(List.of(found.get())).get(0);
+    }
+
+    /** Nhân viên mở (lại) ngăn: đang cất thì để bỏ đồ vào, đã cất thì để lấy ra hoặc giúp khách. */
+    @Transactional
+    public StaffView openLocker(UUID id) {
+        FoundItem f = stored(id);
+        LockerAssignment a = inLocker(f);
+        boolean storing = f.getLockerStoredAt() == null;
+        String code = orders.findById(f.getOrderId()).get().getCode();
+        locker.open(a, storing ? FoundItemLocker.OPEN_STORE : FoundItemLocker.OPEN_TAKE, DeviceCommand.Source.STAFF, null,
+                (storing ? "Cất" : "Lấy") + " đồ bỏ quên của đơn " + code);
+        realtime.orderChanged(f.getOrderId(), "FOUND_ITEM");
+        return staffViews(List.of(f)).get(0);
+    }
+
+    /**
+     * Nhân viên xác nhận đồ đang nằm trong ngăn: lần đầu ("Đã bỏ đồ") thì báo khách tới lấy; sau khi khách mở ngăn mà không xác
+     * nhận ("Đồ vẫn còn trong ngăn") thì chỉ bỏ dấu cần kiểm tra.
+     */
+    @Transactional
+    public StaffView storedInLocker(UUID id) {
+        FoundItem f = stored(id);
+        LockerAssignment a = inLocker(f);
+        f.setCustomerOpenedAt(null);
+        if (f.getLockerStoredAt() == null) {
+            if (a.getLastOpenedAt() == null) {
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Ngăn chưa mở được. Bấm mở lại ngăn, hoặc cất đồ ở kệ.");
+            }
+            f.setLockerStoredAt(clock.instant());
+            Order o = orders.findById(f.getOrderId()).get();
+            String compartment = locker.label(a);
+            events.record(o.getId(), "FOUND_ITEM_IN_LOCKER", o.getStatus(), o.getStatus(),
+                    Map.of("compartment", compartment, "foundItemId", f.getId().toString()));
+            // Quá lâu chưa bấm thì khách đã được báo gặp nhân viên (notifyStoringOverdue): lần này là tin đổi chỗ.
+            notice(f, o, machineCode(f), store.settings(), f.getNoticeCount() == 0 ? Notice.FIRST : Notice.MOVED);
+            audit.user("FOUND_ITEM_IN_LOCKER", "found_item", id.toString(), "Cất đồ bỏ quên vào ngăn " + compartment, null,
+                    Map.of("compartment", compartment));
+        }
+        items.saveAndFlush(f);
+        realtime.orderChanged(f.getOrderId(), "FOUND_ITEM");
+        return staffViews(List.of(f)).get(0);
+    }
+
+    /** Nhân viên đã lấy đồ ra khỏi ngăn (hoặc không cất tủ được) và để ở kệ: nhả ngăn, báo khách tới gặp nhân viên. */
+    @Transactional
+    public StaffView moveToShelf(UUID id, String rawLocation) {
+        FoundItem f = stored(id);
+        LockerAssignment a = inLocker(f);
+        String compartment = locker.label(a);
+        boolean wasStored = f.getLockerStoredAt() != null;
+        locker.release(a);
+        f.setLockerStoredAt(null);
+        f.setCustomerOpenedAt(null);
+        f.setStorageLocation(blankToNull(rawLocation));
+        Order o = orders.findById(f.getOrderId()).get();
+        events.record(o.getId(), "FOUND_ITEM_ON_SHELF", o.getStatus(), o.getStatus(),
+                Map.of("compartment", compartment, "foundItemId", f.getId().toString()));
+        // Chưa từng báo: báo lần đầu. Đã báo lấy ở ngăn tủ: báo đổi chỗ. Đã báo gặp nhân viên mà chưa vào tủ: không báo lại.
+        if (f.getNoticeCount() == 0) {
+            notice(f, o, machineCode(f), store.settings(), Notice.FIRST);
+        } else if (wasStored) {
+            notice(f, o, machineCode(f), store.settings(), Notice.MOVED);
+        }
+        items.saveAndFlush(f);
+        audit.user("FOUND_ITEM_ON_SHELF", "found_item", id.toString(), "Chuyển đồ bỏ quên từ ngăn " + compartment + " ra kệ", null,
+                Map.of("compartment", compartment));
+        realtime.orderChanged(o.getId(), "FOUND_ITEM");
+        return staffViews(List.of(f)).get(0);
+    }
+
+    /** Nhân viên đã gọi báo khách vãng lai. Gọi lại thì ghi lần mới nhất. */
+    @Transactional
+    public StaffView markCalled(UUID id) {
+        FoundItem f = stored(id);
+        if (f.getOrderId() == null) throw new BusinessException(ErrorCode.ORDER_STATE, "Đồ chưa rõ chủ, không có số để gọi");
+        f.setCalledAt(clock.instant());
+        f.setCalledBy(Actor.userId());
+        items.saveAndFlush(f);
+        Order o = orders.findById(f.getOrderId()).get();
+        events.record(o.getId(), "FOUND_ITEM_CUSTOMER_CALLED", o.getStatus(), o.getStatus(), Map.of("foundItemId", id.toString()));
+        return staffViews(List.of(f)).get(0);
+    }
+
+    /** Kết quả khách bấm "Mở ngăn lấy đồ" ở kiosk. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CustomerOpen {
+        private final boolean opened;
+        private final String compartment;
+        private final String message;
+
+        public CustomerOpen(boolean opened, String compartment, String message) {
+            this.opened = opened;
+            this.compartment = compartment;
+            this.message = message;
+        }
+    }
+
+    /** Khách (đã đối chiếu vé, hoặc mã đơn + 4 số cuối) mở ngăn lấy đồ ở kiosk. Mở lại được tới khi bấm "Đã lấy hết đồ". */
+    @Transactional
+    public CustomerOpen openForCustomer(UUID kioskId, UUID orderId) {
+        FoundItem f = readyForCustomer(orderId);
+        LockerAssignment a = inLocker(f);
+        String compartment = locker.label(a);
+        try {
+            locker.open(a, FoundItemLocker.OPEN_CUSTOMER, DeviceCommand.Source.KIOSK, kioskId, null);
+        } catch (DeviceNotConnectedException e) {
+            return new CustomerOpen(false, compartment, "Tủ đang mất kết nối, mời gặp nhân viên");
+        }
+        f.setCustomerOpenedAt(a.getLastOpenedAt());
+        items.saveAndFlush(f);
+        realtime.orderChanged(orderId, "FOUND_ITEM");
+        return new CustomerOpen(true, compartment, "Ngăn " + compartment + " đã mở, mời lấy đồ rồi đóng cửa");
+    }
+
+    /** Khách bấm "Đã lấy hết đồ": món đã trả, ngăn nhả cho người khác. */
+    @Transactional
+    public void confirmTaken(UUID orderId) {
+        FoundItem f = readyForCustomer(orderId);
+        LockerAssignment a = inLocker(f);
+        locker.requireTaken(f, a);
+        Instant now = clock.instant();
+        String compartment = locker.label(a);
+        a.setUsedAt(now);
+        locker.release(a);
+        f.setStatus(FoundItem.Status.RETURNED);
+        f.setReturnedAt(now);
+        items.saveAndFlush(f);
+        Order o = orders.findById(orderId).get();
+        events.record(orderId, "FOUND_ITEM_RETURNED", o.getStatus(), o.getStatus(),
+                Map.of("foundItemId", f.getId().toString(), "compartment", compartment, "by", "CUSTOMER"));
+        realtime.orderChanged(orderId, "FOUND_ITEM");
+    }
+
+    private FoundItem readyForCustomer(UUID orderId) {
+        // Chỉ lấy id rồi khóa, để đọc đúng trạng thái sau khi chờ khóa.
+        List<UUID> ready = items.readyInLocker(orderId);
+        if (ready.isEmpty()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Đồ của đơn này không ở trong tủ, mời gặp nhân viên");
+        }
+        return stored(ready.get(0));
+    }
+
+    private LockerAssignment inLocker(FoundItem f) {
+        LockerAssignment a = locker.holding(f);
+        if (a == null) throw new BusinessException(ErrorCode.ORDER_STATE, "Món này không ở trong tủ");
+        return a;
+    }
+
+    /** Món đang ở ngăn tủ mà nhân viên trả tận tay / thanh lý: nhân viên đã lấy ra, nhả ngăn. */
+    private void releaseLocker(FoundItem f) {
+        LockerAssignment a = locker.holding(f);
+        if (a != null) locker.release(a);
+    }
+
+    private String machineCode(FoundItem f) {
+        String code = machineCodes(List.of(f)).get(f.getMachineId());
+        return code == null ? "?" : code;
+    }
+
+    // ==================================================================================
+    // Trả đồ, thanh lý
+    // ==================================================================================
 
     /** Khách tới nhận (nhân viên đã đối chiếu mã đơn / QR): trả đồ. Không tính phí giữ đồ. */
     @Transactional
@@ -503,6 +766,7 @@ public class FoundItemService {
         f.setReturnedAt(now);
         f.setReturnedBy(Actor.userId());
         f.setNote(appendNote(f.getNote(), rawNote));
+        releaseLocker(f);
         items.saveAndFlush(f);
         if (f.getOrderId() != null) {
             Optional<Order> owner = orders.findById(f.getOrderId());
@@ -545,6 +809,7 @@ public class FoundItemService {
         f.setDisposedAt(now);
         f.setDisposalMethod(method);
         f.setNote(appendNote(f.getNote(), rawNote));
+        releaseLocker(f);
         items.saveAndFlush(f);
         if (f.getOrderId() != null) realtime.orderChanged(f.getOrderId(), "FOUND_ITEM");
         audit.user("FOUND_ITEM_DISPOSED", "found_item", id.toString(),
@@ -595,7 +860,34 @@ public class FoundItemService {
         if (machine.isPresent() && machine.get().getCode() != null) {
             code = machine.get().getCode();
         }
-        notice(f, o, code, s, false);
+        notice(f, o, code, s, Notice.REMINDER);
+        items.saveAndFlush(f);
+    }
+
+    /** Món đã giữ ngăn quá lâu mà nhân viên chưa bấm "Đã bỏ đồ", khách chưa được báo gì. */
+    @Transactional(readOnly = true)
+    public List<UUID> storingOverdue(Instant now) {
+        List<UUID> due = new ArrayList<>();
+        for (FoundItem f : items.findByStatus(FoundItem.Status.STORED)) {
+            if (f.getNoticeCount() > 0) continue;
+            LockerAssignment a = locker.holding(f);
+            if (a != null && FoundItemLocker.attention(f, a, now) == FoundItemLocker.Attention.NOT_STORED) {
+                due.add(f.getId());
+            }
+        }
+        return due;
+    }
+
+    /** Báo khách gặp nhân viên thay vì im lặng; ngăn vẫn giữ và trang quản lý nhắc nhân viên ra xem. */
+    @Transactional
+    public void notifyStoringOverdue(UUID id) {
+        Optional<FoundItem> locked = items.lock(id);
+        if (!locked.isPresent()) return;
+        FoundItem f = locked.get();
+        if (f.getStatus() != FoundItem.Status.STORED || f.getNoticeCount() > 0) return;
+        LockerAssignment a = locker.holding(f);
+        if (a == null || FoundItemLocker.attention(f, a, clock.instant()) != FoundItemLocker.Attention.NOT_STORED) return;
+        notice(f, orders.findById(f.getOrderId()).get(), machineCode(f), store.settings(), Notice.FIRST);
         items.saveAndFlush(f);
     }
 
@@ -605,23 +897,49 @@ public class FoundItemService {
         return f.getFoundAt().plusSeconds(span * f.getNoticeCount() / (extra + 1));
     }
 
-    private void notice(FoundItem f, Order o, String machineCode, StoreSettings s, boolean first) {
-        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(s.zone());
-        StringBuilder body = new StringBuilder();
-        if (first) {
-            body.append("Nhân viên đã lấy đồ bạn để quên ở máy ").append(machineCode).append(" ra cất giữ (")
-                    .append(f.getDescription()).append("). ");
+    /** Vì sao báo khách: lần đầu, nhắc trước hạn thanh lý, hay đồ vừa đổi chỗ (kệ ↔ ngăn tủ). */
+    enum Notice { FIRST, REMINDER, MOVED }
+
+    /** {@code compartment}: ngăn tủ khách tự mở được; null thì khách gặp nhân viên. */
+    static String noticeBody(Notice kind, String machine, String description, String compartment, String code, String until) {
+        String lead;
+        if (kind == Notice.FIRST) {
+            lead = "Nhân viên đã lấy đồ bạn để quên ở máy " + machine + " ra cất giữ (" + description + "). ";
+        } else if (kind == Notice.REMINDER) {
+            lead = "Cửa hàng vẫn đang giữ đồ bạn để quên ở máy " + machine + ". ";
+        } else if (compartment == null) {
+            lead = "Đồ bạn để quên ở máy " + machine + " đã chuyển từ ngăn tủ sang chỗ nhân viên giữ. ";
         } else {
-            body.append("Cửa hàng vẫn đang giữ đồ bạn để quên ở máy ").append(machineCode).append(". ");
+            lead = "Đồ bạn để quên ở máy " + machine + " đã được cất vào tủ. ";
         }
-        body.append("Đến cửa hàng gặp nhân viên, đưa mã đơn ").append(o.getCode()).append(" để nhận lại trước ")
-                .append(fmt.format(f.getDisposeAfter())).append("; quá hạn cửa hàng sẽ thanh lý.");
-        int n = f.getNoticeCount() + 1;
-        notifications.enqueue(Notification.Type.FOUND_ITEM_NOTICE, o.getId(), o.getCustomerId(),
-                first ? "Đồ bỏ quên của bạn đang được giữ" : "Nhắc nhận đồ bỏ quên", body.toString(), null,
-                "found:" + f.getId() + ":" + n);
-        f.setNoticeCount(n);
-        f.setLastNoticeAt(clock.instant());
+        String how;
+        if (compartment == null) {
+            how = "Đến cửa hàng gặp nhân viên, đưa mã đơn " + code + " để nhận lại trước " + until;
+        } else {
+            how = "Đồ đang ở ngăn " + compartment + ": đến kiosk tại cửa hàng, quét vé hoặc nhập mã đơn " + code
+                    + " và 4 số cuối điện thoại để mở ngăn lấy đồ trước " + until;
+        }
+        return lead + how + "; quá hạn cửa hàng sẽ thanh lý.";
+    }
+
+    private void notice(FoundItem f, Order o, String machineCode, StoreSettings s, Notice kind) {
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(s.zone());
+        String body = noticeBody(kind, machineCode, f.getDescription(), locker.readyCompartment(f), o.getCode(),
+                fmt.format(f.getDisposeAfter()));
+        Instant now = clock.instant();
+        String title;
+        String key;
+        if (kind == Notice.MOVED) {
+            // Tin đổi chỗ không tính vào số lần nhắc trước hạn thanh lý.
+            title = "Đồ bỏ quên của bạn đã đổi chỗ cất";
+            key = "found:" + f.getId() + ":moved:" + now.toEpochMilli();
+        } else {
+            f.setNoticeCount(f.getNoticeCount() + 1);
+            title = kind == Notice.FIRST ? "Đồ bỏ quên của bạn đang được giữ" : "Nhắc nhận đồ bỏ quên";
+            key = "found:" + f.getId() + ":" + f.getNoticeCount();
+        }
+        notifications.enqueue(Notification.Type.FOUND_ITEM_NOTICE, o.getId(), o.getCustomerId(), title, body, null, key);
+        f.setLastNoticeAt(now);
     }
 
     // ==================================================================================
@@ -663,6 +981,9 @@ public class FoundItemService {
             if (f.getReturnedBy() != null) {
                 staffIds.add(f.getReturnedBy());
             }
+            if (f.getCalledBy() != null) {
+                staffIds.add(f.getCalledBy());
+            }
         }
         Map<UUID, String> staff = new HashMap<>();
         for (User u : users.findAllById(new ArrayList<>(staffIds))) {
@@ -678,7 +999,10 @@ public class FoundItemService {
                     staff.get(f.getFoundBy()), f.getDisposeAfter(),
                     f.getStatus() == FoundItem.Status.STORED && !f.getDisposeAfter().isAfter(now), f.getNoticeCount(),
                     f.getLastNoticeAt(), f.getReturnedAt(), staff.get(f.getReturnedBy()),
-                    f.getDisposedAt(), f.getDisposalMethod(), f.getNote()));
+                    f.getDisposedAt(), f.getDisposalMethod(), f.getNote(),
+                    f.getStatus() == FoundItem.Status.STORED && o != null && o.getCustomerId() == null ? o.getGuestPhone() : null,
+                    f.getCalledAt(), staff.get(f.getCalledBy()),
+                    f.getStatus() == FoundItem.Status.RETURNED && f.getReturnedBy() == null, locker.view(f)));
         }
         return out;
     }
@@ -751,8 +1075,12 @@ public class FoundItemService {
         /** Ghi chú nội bộ của nhân viên, khách không thấy (UAT A3b). */
         @Size(max = 300)
         private final String internalNote;
+        /** Cất vào ngăn tủ thay vì kệ; bỏ trống = kệ (client cũ). */
+        private final Boolean useLocker;
 
-        public RecordBody(UUID machineId, UUID orderId, List<@Valid ItemCount> items, String note, String storageLocation, String internalNote) {
+        public RecordBody(UUID machineId, UUID orderId, List<@Valid ItemCount> items, String note, String storageLocation, String internalNote,
+                          Boolean useLocker) {
+            this.useLocker = useLocker;
             this.internalNote = internalNote;
             this.machineId = machineId;
             this.orderId = orderId;
@@ -771,6 +1099,18 @@ public class FoundItemService {
 
         public ReturnBody(String note) {
             this.note = note;
+        }
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ShelfBody {
+        @Size(max = 120)
+        private final String storageLocation;
+
+        public ShelfBody(String storageLocation) {
+            this.storageLocation = storageLocation;
         }
     }
 
@@ -817,11 +1157,48 @@ public class FoundItemService {
 
         @PostMapping("/api/staff/found-items")
         @ResponseStatus(HttpStatus.CREATED)
-        @Operation(summary = "Đã lấy đồ bỏ quên ra khỏi máy và cất kệ: báo khách của đơn; đơn còn trong giờ lấy đồ thì kết"
-                + " thúc luôn để máy nhận khách sau")
+        @Operation(summary = "Đã lấy đồ bỏ quên ra khỏi máy: cất kệ và báo khách của đơn, hoặc useLocker để giữ và mở một ngăn tủ"
+                + " (khách được báo sau khi gọi /locker/stored); máy nhận khách sau ngay")
         public StaffView record(@Valid @RequestBody RecordBody body) {
             return service.record(body.getMachineId(), body.getOrderId(), body.getItems(), body.getNote(), body.getStorageLocation(),
-                    body.getInternalNote());
+                    body.getInternalNote(), Boolean.TRUE.equals(body.getUseLocker()));
+        }
+
+        @GetMapping("/api/staff/found-items/locker-option")
+        @Operation(summary = "Đồ lấy ra từ máy này, của đơn này có cất vào ngăn tủ được không; không thì kèm lý do")
+        public LockerOption lockerOption(@RequestParam UUID machineId, @RequestParam(required = false) UUID orderId,
+                                         @RequestParam(defaultValue = "false") boolean valuables) {
+            return service.lockerOption(machineId, orderId, valuables);
+        }
+
+        @GetMapping("/api/staff/found-items/{id}")
+        @Operation(summary = "Một món đồ bỏ quên (theo dõi ngăn tủ khi đang cất)")
+        public StaffView get(@PathVariable UUID id) {
+            return service.get(id);
+        }
+
+        @PostMapping("/api/staff/found-items/{id}/locker/open")
+        @Operation(summary = "Mở (lại) ngăn tủ đang giữ món này")
+        public StaffView openLocker(@PathVariable UUID id) {
+            return service.openLocker(id);
+        }
+
+        @PostMapping("/api/staff/found-items/{id}/locker/stored")
+        @Operation(summary = "Xác nhận đồ đang nằm trong ngăn và cửa đã đóng: khách được báo tới kiosk mở ngăn")
+        public StaffView storedInLocker(@PathVariable UUID id) {
+            return service.storedInLocker(id);
+        }
+
+        @PostMapping("/api/staff/found-items/{id}/shelf")
+        @Operation(summary = "Đã lấy đồ ra khỏi ngăn tủ và để ở kệ: nhả ngăn, báo khách tới gặp nhân viên")
+        public StaffView moveToShelf(@PathVariable UUID id, @Valid @RequestBody(required = false) ShelfBody body) {
+            return service.moveToShelf(id, body == null ? null : body.getStorageLocation());
+        }
+
+        @PostMapping("/api/staff/found-items/{id}/called")
+        @Operation(summary = "Đã gọi điện báo khách vãng lai")
+        public StaffView called(@PathVariable UUID id) {
+            return service.markCalled(id);
         }
 
         @PostMapping("/api/staff/found-items/{id}/return")
@@ -853,6 +1230,18 @@ public class FoundItemService {
                     service.remind(id);
                 } catch (RuntimeException e) {
                     log.warn("[JOB found-item] {} failed: {}", id, e.getMessage());
+                }
+            }
+        }
+
+        /** Đã giữ ngăn mà chưa bấm "Đã bỏ đồ" quá 15 phút: báo khách gặp nhân viên. */
+        @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
+        public void storingOverdue() {
+            for (UUID id : service.storingOverdue(clock.instant())) {
+                try {
+                    service.notifyStoringOverdue(id);
+                } catch (RuntimeException e) {
+                    log.warn("[JOB found-item-locker] {} failed: {}", id, e.getMessage());
                 }
             }
         }

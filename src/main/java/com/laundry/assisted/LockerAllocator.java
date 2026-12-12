@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * Giữ / nhả ngăn tủ cho đơn giặt hộ và phát vé QR (§13). Một ngăn chỉ thuộc một phiếu đang hiệu lực
+ * Giữ / nhả ngăn tủ cho đơn giặt hộ (và đồ bỏ quên) và phát vé QR (§13). Một ngăn chỉ thuộc một phiếu đang hiệu lực
  * ({@code ends_at} để trống = giữ tới khi nhả); EXCLUDE constraint ở DB là lớp chặn cuối.
  * Gọi trong transaction đã khóa lịch ({@code BookingSupport.lockSchedule}).
  */
@@ -43,14 +43,34 @@ public class LockerAllocator {
      * gửi đồ tủ có thể đã online lại; nếu chưa, kiosk báo gặp nhân viên).
      */
     public UUID freeCompartment() {
-        // Ngăn trống đầu tiên của từng tủ.
+        List<UUID[]> perLocker = freePerLocker();
+        if (perLocker.isEmpty()) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Tủ locker đã hết ngăn trống");
+        // Tủ đầu tiên có bo online; không có tủ nào online thì lấy tủ đầu tiên.
+        UUID[] chosen = firstOnline(perLocker);
+        if (chosen == null) {
+            chosen = perLocker.get(0);
+        }
+        return chosen[1];
+    }
+
+    private UUID[] firstOnline(List<UUID[]> perLocker) {
+        for (UUID[] p : perLocker) {
+            if (devices.isLockerOnline(p[0])) {
+                return p;
+            }
+        }
+        return null;
+    }
+
+    /** Ngăn trống đầu tiên của từng tủ: {id tủ, id ngăn}. */
+    private List<UUID[]> freePerLocker() {
         String sql = "select distinct on (l.code) l.id, c.id from locker_compartments c\n"
                 + "join lockers l on l.id = c.locker_id\n"
                 + "join devices d on d.locker_id = l.id and d.link_state = 'BOUND'\n"
                 + "where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE'\n"
                 + "  and not exists (select 1 from locker_assignments a where a.compartment_id = c.id and a.active)\n"
                 + "order by l.code, c.compartment_no\n";
-        List<UUID[]> perLocker = jdbc.query(sql, new RowMapper<UUID[]>() {
+        return jdbc.query(sql, new RowMapper<UUID[]>() {
             @Override
             public UUID[] mapRow(ResultSet rs, int rowNum) throws SQLException {
                 UUID lockerId = rs.getObject(1, UUID.class);
@@ -58,19 +78,38 @@ public class LockerAllocator {
                 return new UUID[]{lockerId, compartmentId};
             }
         });
-        if (perLocker.isEmpty()) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Tủ locker đã hết ngăn trống");
-        // Tủ đầu tiên có bo online; không có tủ nào online thì lấy tủ đầu tiên.
-        UUID[] chosen = null;
-        for (UUID[] p : perLocker) {
-            if (devices.isLockerOnline(p[0])) {
-                chosen = p;
-                break;
+    }
+
+    /**
+     * Vì sao lúc này chưa cất thêm đồ bỏ quên vào tủ được; null = cất được. Đồ bỏ quên dùng nhiều nhất một nửa số ngăn của
+     * các tủ đang kết nối, phần còn lại luôn dành cho giặt hộ (quyết định 13/12/2026).
+     */
+    public String foundItemRefusal() {
+        String sql = "select l.id, count(*) from locker_compartments c\n"
+                + "join lockers l on l.id = c.locker_id\n"
+                + "join devices d on d.locker_id = l.id and d.link_state = 'BOUND'\n"
+                + "where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE' group by l.id\n";
+        List<Object[]> lockers = jdbc.query(sql, new RowMapper<Object[]>() {
+            @Override
+            public Object[] mapRow(ResultSet rs, int rowNum) throws SQLException {
+                return new Object[]{rs.getObject(1, UUID.class), rs.getInt(2)};
+            }
+        });
+        int connected = 0;
+        for (Object[] locker : lockers) {
+            if (devices.isLockerOnline((UUID) locker[0])) {
+                connected += (Integer) locker[1];
             }
         }
-        if (chosen == null) {
-            chosen = perLocker.get(0);
+        if (connected == 0) return "Tủ đồ đang mất kết nối";
+        int limit = connected / 2;
+        if (limit == 0) return "Tủ chỉ còn 1 ngăn, để dành cho giặt hộ";
+        Integer used = jdbc.queryForObject("select count(*) from locker_assignments where active and purpose = 'FOUND_ITEM'",
+                Integer.class);
+        if (used != null && used >= limit) {
+            return "Đồ bỏ quên đã dùng hết phần ngăn cho phép (" + used + "/" + limit + " ngăn)";
         }
-        return chosen[1];
+        return firstOnline(freePerLocker()) == null ? "Tủ đồ đã hết ngăn trống" : null;
     }
 
     /** Số ngăn còn trống (để hiện cho khách trước khi đặt). */
@@ -112,12 +151,12 @@ public class LockerAllocator {
         realtime.compartmentChanged(a.getCompartmentId(), "RELEASED");
     }
 
-    /** Nhả mọi phiếu còn hiệu lực của đơn (đơn bị hủy / hết giữ chỗ / quá hạn gửi đồ). */
+    /** Nhả mọi phiếu giặt hộ còn hiệu lực của đơn (đơn bị hủy / hết giữ chỗ / quá hạn gửi đồ). Ngăn giữ đồ bỏ quên thì không. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void releaseAll(UUID orderId) {
         List<LockerAssignment> active = assignments.findByOrderIdAndActiveTrue(orderId);
         for (LockerAssignment a : active) {
-            release(a);
+            if (a.getPurpose() != LockerAssignment.Purpose.FOUND_ITEM) release(a);
         }
     }
 

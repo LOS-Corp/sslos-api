@@ -590,7 +590,7 @@ public class LaundryService {
     private Found findTicket(String ticketToken, String orderCode, String phoneLast4) {
         if (ticketToken != null && !ticketToken.isBlank()) {
             Optional<LockerAssignment> ticket = assignments.findByTicketTokenHash(QrCodes.hash(ticketToken));
-            if (!ticket.isPresent()) {
+            if (!ticket.isPresent() || ticket.get().getPurpose() == LockerAssignment.Purpose.FOUND_ITEM) {
                 throw BusinessException.notFound("vé locker");
             }
             return new Found(ticket.get(), null, null);
@@ -636,6 +636,7 @@ public class LaundryService {
         Optional<LockerAssignment> locked = assignments.lock(cmd.getLockerAssignmentId());
         if (!locked.isPresent()) return;
         LockerAssignment a = locked.get();
+        if (a.getPurpose() == LockerAssignment.Purpose.FOUND_ITEM) return; // order.FoundItemLocker lo phần này
         String purpose = purposeOf(cmd);
         switch (e.getType()) {
             case "COMPARTMENT_CLOSED": {

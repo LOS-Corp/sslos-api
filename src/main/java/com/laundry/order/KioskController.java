@@ -56,6 +56,7 @@ public class KioskController {
     private final CheckoutService checkout;
     private final VoucherService vouchers;
     private final KioskReceiptService receipts;
+    private final FoundItemService foundItems;
 
     @Getter
     @EqualsAndHashCode
@@ -333,6 +334,38 @@ public class KioskController {
     @Operation(summary = "Quét QR đơn / biên nhận (hoặc mã đơn + 4 số cuối SĐT): check-in, thu phần còn lại, kích hoạt máy")
     public ScanView scan(@RequestBody ScanBody body) {
         return view(checkIn.scan(Actor.kiosk().getId(), body.getQrToken(), body.getOrderCode(), body.getPhoneLast4()));
+    }
+
+    /** Kết quả mở ngăn lấy đồ bỏ quên; {@code opened} false thì mời khách gặp nhân viên. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class FoundItemOpenView {
+        private final boolean opened;
+        private final String compartment;
+        private final String message;
+
+        public FoundItemOpenView(boolean opened, String compartment, String message) {
+            this.opened = opened;
+            this.compartment = compartment;
+            this.message = message;
+        }
+    }
+
+    @PostMapping("/found-items/open")
+    @Operation(summary = "Khách mở ngăn tủ giữ đồ bỏ quên (QR đơn, hoặc mã đơn + 4 số cuối SĐT). Gọi lại để mở lại")
+    public FoundItemOpenView openFoundItem(@RequestBody ScanBody body) {
+        Order o = checkIn.find(body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
+        FoundItemService.CustomerOpen r = foundItems.openForCustomer(Actor.kiosk().getId(), o.getId());
+        return new FoundItemOpenView(r.isOpened(), r.getCompartment(), r.getMessage());
+    }
+
+    @PostMapping("/found-items/confirm")
+    @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": món đã trả, ngăn tủ nhả cho người khác. Trả đơn với đồ còn giữ ở kệ (nếu có)")
+    public OrderViews.OrderView confirmFoundItem(@RequestBody ScanBody body) {
+        Order o = checkIn.find(body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
+        foundItems.confirmTaken(o.getId());
+        return views.kiosk(o);
     }
 
     @PostMapping("/orders/{id}/switch-machine")

@@ -62,13 +62,13 @@ class LaundryLockerFlowTest {
     static void setup() throws Exception {
         String email = "lowner" + run + "@e2e.local";
         api.post("/api/auth/register", null, Map.of("fullName", "Owner Locker E2E", "email", email,
-                "phone", "+847" + String.format("%08d", Long.parseLong(run)), "password", "Owner1234"));
+                "phone", "+847" + String.format("%08d", Long.parseLong(run)), "password", "Owner@1234"));
         markEmailVerified(email);
         try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
             c.createStatement().execute("insert into user_roles (user_id, role) select id, r from users, "
                     + "unnest(array['OWNER','ADMIN','STAFF']) r where email = '" + email + "' on conflict do nothing");
         }
-        owner = api.post("/api/auth/login", null, Map.of("email", email, "password", "Owner1234"))
+        owner = api.post("/api/auth/login", null, Map.of("email", email, "password", "Owner@1234"))
                 .path("accessToken").asString();
         api.put("/api/owner/store/settings", Api.bearer(owner), Map.of("laundryServiceEnabled", true,
                 "reason", "E2E bật giặt hộ"));
@@ -104,15 +104,15 @@ class LaundryLockerFlowTest {
         kioskKey = api.createPairedKiosk(owner, "LK" + run, "Kiosk tủ E2E");
         String cEmail = "lkhach" + run + "@e2e.local";
         api.post("/api/auth/register", null, Map.of("fullName", "Khach Locker E2E", "email", cEmail,
-                "phone", "+846" + String.format("%08d", Long.parseLong(run)), "password", "Khach1234"));
+                "phone", "+843" + String.format("%08d", Long.parseLong(run)), "password", "Khach@1234"));
         markEmailVerified(cEmail);
-        customer = api.post("/api/auth/login", null, Map.of("email", cEmail, "password", "Khach1234"))
+        customer = api.post("/api/auth/login", null, Map.of("email", cEmail, "password", "Khach@1234"))
                 .path("accessToken").asString();
         String iEmail = "lkhac" + run + "@e2e.local";
         api.post("/api/auth/register", null, Map.of("fullName", "Khach Khac E2E", "email", iEmail,
-                "phone", "+845" + String.format("%08d", Long.parseLong(run)), "password", "Khach1234"));
+                "phone", "+845" + String.format("%08d", Long.parseLong(run)), "password", "Khach@1234"));
         markEmailVerified(iEmail);
-        intruder = api.post("/api/auth/login", null, Map.of("email", iEmail, "password", "Khach1234"))
+        intruder = api.post("/api/auth/login", null, Map.of("email", iEmail, "password", "Khach@1234"))
                 .path("accessToken").asString();
 
         // Kiosk nghe tin realtime bằng khóa kiosk (như sslos-kiosk/src/lib/realtime.ts).
@@ -265,6 +265,7 @@ class LaundryLockerFlowTest {
         assertThat(quoted.path("laundry").path("quotedAmount").asLong()).isEqualTo(100000);
         api.post("/api/staff/laundry-jobs/" + id + "/progress", Api.bearer(owner), Map.of("step", "WASHING"));
         assertThat(stage(id)).isEqualTo("PROCESSING");
+        machinesDone(id);
 
         // 4. Cất đồ sạch vào ngăn trả đồ: READY, khách có vé nhận đồ.
         api.post("/api/staff/laundry-jobs/" + id + "/return", Api.bearer(owner), Map.of());
@@ -383,10 +384,111 @@ class LaundryLockerFlowTest {
         assertThat(api.get("/api/public/laundry", null).path("freeCompartments").asLong()).isEqualTo(free);
     }
 
+    /**
+     * Đồ để quên ở máy giặt: nhân viên cất vào ngăn tủ, khách mở ở kiosk bằng mã đơn + 4 số cuối, xác nhận đã lấy thì ngăn nhả.
+     * Đơn đã giặt xong được ghi thẳng vào DB (luồng giặt ở LiveFlowTest).
+     */
+    @Test
+    void itemsLeftInTheDrumArePickedUpFromTheLocker() throws Exception {
+        String orderId = java.util.UUID.randomUUID().toString();
+        String machineId = java.util.UUID.randomUUID().toString();
+        String reservationId = java.util.UUID.randomUUID().toString();
+        String code = com.laundry.common.Tokens.orderCode();
+        try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
+            java.sql.Statement st = c.createStatement();
+            st.execute("insert into machines (id, code, machine_type, capacity_kg, cycle_minutes, price_vnd, deployment_status)"
+                    + " values ('" + machineId + "', 'F" + run + "', 'WASHER', 8, 30, 30000, 'ACTIVE')");
+            st.execute("insert into orders (id, code, qr_token_hash, channel, service, customer_id, status, scheduled_start_at,"
+                    + " checkin_opens_at, checkin_deadline_at, total_amount, deposit_amount, paid_amount, policy_snapshot)"
+                    + " select '" + orderId + "', '" + code + "', md5(random()::text), 'APP', 'WASH', id, 'COMPLETED',"
+                    + " now() - interval '2 hours', now() - interval '2 hours', now() - interval '100 minutes', 30000, 0, 30000,"
+                    + " '{}' from users where phone = '+843" + String.format("%08d", Long.parseLong(run)) + "'");
+            st.execute("insert into machine_reservations (id, machine_id, kind, starts_at, ends_at) values ('" + reservationId
+                    + "', '" + machineId + "', 'ORDER_LEG', now() - interval '2 hours', now() - interval '1 hour')");
+            st.execute("insert into order_legs (order_id, leg_no, machine_type, machine_id, reservation_id, price_amount,"
+                    + " cycle_minutes, capacity_kg, planned_start_at, status, started_at, finished_at) values ('" + orderId
+                    + "', 1, 'WASHER', '" + machineId + "', '" + reservationId + "', 30000, 30, 8, now() - interval '2 hours',"
+                    + " 'DONE', now() - interval '2 hours', now() - interval '90 minutes')");
+        }
+        String staff = "/api/staff/found-items";
+        JsonNode option = api.get(staff + "/locker-option?machineId=" + machineId + "&orderId=" + orderId, Api.bearer(owner));
+        assertThat(option.path("available").asBoolean()).as(option.toString()).isTrue();
+
+        JsonNode item = api.post(staff, Api.bearer(owner), Map.of("machineId", machineId, "orderId", orderId,
+                "items", List.of(Map.of("category", "CLOTHES", "quantity", 2)), "useLocker", true));
+        String id = item.path("id").asString();
+        assertThat(item.path("locker").path("compartment").asString()).startsWith(lockerCode);
+        assertThat(item.path("locker").path("openedAt").isNull()).isFalse();
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("STAFF_FOUND_STORE") != null;
+            }
+        }, "OPEN STAFF_FOUND_STORE");
+        board.closeCompartment(board.lastOpen("STAFF_FOUND_STORE"), true);
+        JsonNode stored = api.post(staff + "/" + id + "/locker/stored", Api.bearer(owner), null);
+        assertThat(stored.path("locker").path("storedAt").isNull()).isFalse();
+        assertThat(order(orderId).path("foundItems").get(0).path("compartment").asString()).startsWith(lockerCode);
+
+        Map<String, String> creds = Map.of("orderCode", code, "phoneLast4",
+                String.format("%08d", Long.parseLong(run)).substring(4));
+        JsonNode scan = api.post("/api/kiosk/scan", kiosk(), creds);
+        assertThat(scan.path("outcome").asString()).isEqualTo("FOUND_ITEMS");
+        assertThat(scan.path("order").path("foundItems").get(0).path("compartment").asString()).startsWith(lockerCode);
+        JsonNode open = api.post("/api/kiosk/found-items/open", kiosk(), creds);
+        assertThat(open.path("opened").asBoolean()).as(open.toString()).isTrue();
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                return board.lastOpen("FOUND_PICKUP") != null;
+            }
+        }, "OPEN FOUND_PICKUP");
+        board.closeCompartment(board.lastOpen("FOUND_PICKUP"), true);
+        await(new Check() {
+            @Override
+            public boolean ok() throws Exception {
+                try {
+                    api.post("/api/kiosk/found-items/confirm", kiosk(), creds);
+                    return true;
+                } catch (AssertionError e) {
+                    return false;
+                }
+            }
+        }, "xác nhận đã lấy sau khi tủ báo cửa đóng");
+        JsonNode done = api.get(staff + "/" + id, Api.bearer(owner));
+        assertThat(done.path("status").asString()).isEqualTo("RETURNED");
+        assertThat(done.path("selfPickedUp").asBoolean()).isTrue();
+        assertThat(done.path("locker").isNull()).isTrue();
+
+        // Món thứ hai: nhân viên đổi ý, chuyển ra kệ (thân JSON một trường).
+        JsonNode second = api.post(staff, Api.bearer(owner), Map.of("machineId", machineId, "orderId", orderId,
+                "items", List.of(Map.of("category", "TOWEL", "quantity", 1)), "useLocker", true));
+        JsonNode shelf = api.post(staff + "/" + second.path("id").asString() + "/shelf", Api.bearer(owner),
+                Map.of("storageLocation", "Kệ A"));
+        assertThat(shelf.path("storageLocation").asString()).isEqualTo("Kệ A");
+        assertThat(shelf.path("locker").isNull()).isTrue();
+    }
+
+    /** Máy giặt và máy sấy đã chạy xong một mẻ cho đơn (lượt máy thật ở LiveFlowTest), để được cất đồ sạch vào tủ. */
+    private static void machinesDone(String orderId) throws Exception {
+        try (Connection c = DriverManager.getConnection(DB_URL, DB_USER, DB_PASSWORD)) {
+            for (String step : List.of("WASHING", "DRYING")) {
+                String type = step.equals("WASHING") ? "WASHER" : "DRYER";
+                String machineId = java.util.UUID.randomUUID().toString();
+                c.createStatement().execute("insert into machines (id, code, machine_type, capacity_kg, cycle_minutes, price_vnd,"
+                        + " deployment_status) values ('" + machineId + "', 'M" + machineId.substring(0, 6).toUpperCase() + "', '"
+                        + type + "', 8, 30, 30000, 'ACTIVE')");
+                c.createStatement().execute("insert into laundry_machine_runs (order_id, step, machine_id, authorization_id, status,"
+                        + " cycle_minutes, authorized_until, started_at, finished_at) values ('" + orderId + "', '" + step + "', '"
+                        + machineId + "', gen_random_uuid(), 'DONE', 30, now(), now() - interval '30 minutes', now())");
+            }
+        }
+    }
+
     /** SĐT nhập ở kiosk trùng tài khoản: đơn gắn vào tài khoản, khách thấy đơn (và vé) trong app. */
     @Test
     void kioskBookingLinksToExistingAccountByPhone() throws Exception {
-        String phone = "+846" + String.format("%08d", Long.parseLong(run));
+        String phone = "+843" + String.format("%08d", Long.parseLong(run));
         JsonNode booked = api.post("/api/kiosk/laundry", kiosk(), Map.of("phone", phone));
         String id = booked.path("order").path("id").asString();
         assertThat(order(id).path("code").asString()).isEqualTo(booked.path("order").path("code").asString());
@@ -436,6 +538,7 @@ class LaundryLockerFlowTest {
         api.post("/api/staff/laundry-jobs/" + id + "/receive", Api.bearer(owner), null);   // tủ không báo: xác nhận tay
         assertThat(staffStage(id)).isEqualTo("RECEIVED");
         api.post("/api/staff/laundry-jobs/" + id + "/quote", Api.bearer(owner), Map.of("measuredWeightKg", 3.2));
+        machinesDone(id);
         for (String step : List.of("WASHING", "DRYING", "IRONING", "FOLDING")) {
             JsonNode r = api.post("/api/staff/laundry-jobs/" + id + "/progress", Api.bearer(owner), Map.of("step", step));
             assertThat(r.path("laundry").path("processingStep").asString()).isEqualTo(step);
