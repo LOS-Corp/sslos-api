@@ -119,8 +119,7 @@ public class StaffOrderService {
         support.moveReleased(leg, machineId, now, end);
         leg.setStatus(OrderLeg.Status.SCHEDULED);
         leg.setCycleMinutes(m.getCycleMinutes());
-        leg.setStartedAt(null);
-        leg.setFinishedAt(null);
+        leg.clearLastRun();
         leg.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.getStartWindowMinutes())));
         legs.flush();
         ActivationService.Result r = booking.activateCurrentLeg(o, DeviceCommand.Source.STAFF, null, reason);
@@ -304,9 +303,9 @@ public class StaffOrderService {
             if (!m.sellable()) {
                 continue;
             }
-            // Lượt chạy lại chỉ lỡ bấm START (chưa từng chạy trên máy này) thì chọn lại được đúng máy đó.
-            boolean missedStart = leg.getStatus() == OrderLeg.Status.INTERRUPTED && leg.getStartedAt() == null;
-            if (m.getId().equals(leg.getMachineId()) && !missedStart) {
+            // Máy chỉ mất điện, hoặc lượt chạy lại lỡ bấm START ở đó, thì chọn lại được đúng máy này.
+            boolean same = leg.getStatus() == OrderLeg.Status.INTERRUPTED && leg.canRerunOnSameMachine();
+            if (m.getId().equals(leg.getMachineId()) && !same) {
                 continue;
             }
             if (!commands.isOnline(m.getId())) {

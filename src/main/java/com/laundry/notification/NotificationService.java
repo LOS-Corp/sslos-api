@@ -164,6 +164,12 @@ public class NotificationService {
                 Notification.Type.REMIND_AT_START, Notification.Type.GRACE_ENDING));
     }
 
+    /** Máy dừng giữa chừng: bỏ nhắc "máy sắp xong" chưa gửi. */
+    @Transactional
+    public void cancelCycleReminders(UUID orderId) {
+        repository.cancelPending(orderId, List.of(Notification.Type.CYCLE_ENDING));
+    }
+
     /** Khách đã lấy đồ: bỏ nhắc "sắp hết giờ lấy đồ" chưa gửi. */
     @Transactional
     public void cancelUnloadReminders(UUID orderId) {

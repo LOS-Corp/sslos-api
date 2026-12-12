@@ -41,15 +41,15 @@ class OrderNoticeFlowTest extends OrderFlowTestBase {
         Order o = order(Order.Service.WASH_DRY, in(-40));
         OrderLeg wash = running(o, 1, w1, -30, 25);
         OrderLeg dry = leg(o, 2, d1, OrderLeg.Status.SCHEDULED, 0, 75);
-        runs.finish(wash, false);
-        runs.finish(wash, false);
+        runs.finish(wash);
+        runs.finish(wash);
         assertThat(dry.getStatus()).isEqualTo(OrderLeg.Status.ACTIVATED);
         assertThat(count(o, "Máy đã xong")).isEqualTo(1);
         assertThat(count(o, "Mời chuyển đồ sang máy sấy")).isEqualTo(1);
 
         dry.setStatus(OrderLeg.Status.RUNNING);
         dry.setStartedAt(Instant.now());
-        runs.finish(dry, false);
+        runs.finish(dry);
         assertThat(count(o, "Máy đã xong")).isEqualTo(2);
     }
 
@@ -57,7 +57,7 @@ class OrderNoticeFlowTest extends OrderFlowTestBase {
     void anEmptyDrumIsReportedAfterTheOverdueNotice() {
         Order o = order(Order.Service.WASH, in(-40));
         OrderLeg l = running(o, 1, w1, -30, 25);
-        runs.finish(l, false);
+        runs.finish(l);
         runs.unloadTimedOut(l.getId());
         legs.flush();
         drums.confirmEmpty(w1.getId());

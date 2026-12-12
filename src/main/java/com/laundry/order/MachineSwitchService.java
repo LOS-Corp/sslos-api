@@ -354,8 +354,8 @@ public class MachineSwitchService {
             if (!m.sellable()) {
                 continue;
             }
-            // Máy vừa hỏng thì loại; máy chỉ lỡ bấm START khi chạy lại (chưa từng chạy) thì chọn lại được.
-            if (m.getId().equals(leg.getMachineId()) && leg.getStartedAt() != null) {
+            // Máy vừa hỏng thì loại; máy chỉ mất điện, hoặc khách lỡ bấm START ở đó thì chọn lại được.
+            if (m.getId().equals(leg.getMachineId()) && !leg.canRerunOnSameMachine()) {
                 continue;
             }
             if (!devices.isOnline(m.getId())) {
@@ -403,8 +403,7 @@ public class MachineSwitchService {
         leg.setStatus(OrderLeg.Status.SCHEDULED);
         leg.setCycleMinutes(m.getCycleMinutes());
         leg.setCapacityKg(m.getCapacityKg());
-        leg.setStartedAt(null);
-        leg.setFinishedAt(null);
+        leg.clearLastRun();
         leg.setStartDeadlineAt(now.plus(Duration.ofMinutes(p.getStartWindowMinutes())));
         legs.flush();
         com.laundry.device.DeviceCommand.Source source;

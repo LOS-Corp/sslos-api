@@ -207,12 +207,15 @@ public class MachineRunService {
             String runId = b.path("runId").asString("");
             if (!runId.isEmpty() && !runId.equals(leg.getId().toString())) continue;
             if ("COMPLETED".equals(phase) || "COMPLETED".equals(status)) {
-                finish(leg, false);
+                finish(leg);
             } else if ("ERROR".equals(status)) {
                 deviceFault(leg, b.path("error").asString("Máy báo lỗi"));
             } else if (!running && IDLE_PHASES.contains(phase) && leg.getStartedAt() != null
                     && leg.getStartedAt().isBefore(now.minusSeconds(30))) {
-                finish(leg, true);   // khách tự dừng giữa chừng: lượt coi như đã dùng, không hoàn (§9)
+                // Khách không tự dừng được máy: về rảnh khi chưa xong là mất điện / khởi động lại / lệnh STOP (UAT G4).
+                boolean restarted = DeviceRestart.since(b, leg.getStartedAt(), now);
+                if (DeviceRestart.nearEnd(restarted, leg.getExpectedEndAt(), leg.getUpdatedAt(), now)) finish(leg);
+                else interrupted(leg, restarted ? OrderLeg.RESTARTED : "Máy bị dừng trước khi xong");
             } else if (running && b.has("remainingSeconds")) {
                 leg.setExpectedEndAt(now.plusSeconds(b.path("remainingSeconds").asLong(0)));
             }
@@ -228,21 +231,20 @@ public class MachineRunService {
             for (OrderLeg l : legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.RUNNING))) {
                 if (runId.isEmpty() || runId.equals(l.getId().toString())) {
                     OrderLeg locked = legs.lock(l.getId()).get();
-                    finish(locked, false);
+                    finish(locked);
                 }
             }
         }
     }
 
     /** Máy chạy xong: khách có 10' lấy đồ; combo thì mở máy sấy (§9, §10.1). */
-    void finish(OrderLeg leg, boolean stoppedByCustomer) {
+    void finish(OrderLeg leg) {
         if (leg.getStatus() != OrderLeg.Status.RUNNING) return;
         Order o = orders.lock(leg.getOrderId()).get();
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
         leg.setStatus(OrderLeg.Status.AWAITING_UNLOAD);
         leg.setFinishedAt(now);
-        leg.setStoppedByCustomer(stoppedByCustomer);
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
         notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
                 "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.getUnloadMinutes() + " phút."
@@ -256,7 +258,7 @@ public class MachineRunService {
                             + ". Lấy xong, bấm \"Đã lấy hết đồ\" để nhường máy cho khách sau.",
                     unloadEnd.minus(Duration.ofMinutes(UNLOAD_REMIND_BEFORE_MINUTES)));
         }
-        events.record(o.getId(), stoppedByCustomer ? "LEG_STOPPED_BY_CUSTOMER" : "LEG_FINISHED", o.getStatus(),
+        events.record(o.getId(), "LEG_FINISHED", o.getStatus(),
                 o.getStatus(), Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg)));
         if (o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 1) {
             // Chặng sấy (chặng 2) chưa chạy: mở máy sấy
@@ -332,12 +334,46 @@ public class MachineRunService {
         }
     }
 
+    /**
+     * Máy không hỏng mà dừng khi chưa xong (UAT G4): khách chạy lại miễn phí hoặc bỏ lượt như khi máy hỏng. Đồ còn trong
+     * máy nên khoảng giữ máy để nguyên tới hết giờ của khách ({@link #interruptedHoldOver}).
+     */
+    private void interrupted(OrderLeg leg, String why) {
+        Order o = orders.lock(leg.getOrderId()).get();
+        leg.setStatus(OrderLeg.Status.INTERRUPTED);
+        leg.setInterruptionReason(why);
+        leg.setFinishedAt(clock.instant());
+        noticeInterrupted(o, leg);
+        events.record(o.getId(), "LEG_INTERRUPTED", o.getStatus(), o.getStatus(),
+                Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg), "error", why));
+    }
+
+    private void noticeInterrupted(Order o, OrderLeg leg) {
+        notifications.cancelCycleReminders(o.getId());
+        String code = machineCode(leg);
+        notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " dừng giữa chừng",
+                "Lượt ở máy " + code + " của đơn " + o.getCode() + " chưa xong. Mở đơn trên web hoặc quét vé ở kiosk để chạy"
+                        + " lại miễn phí hoặc bỏ lượt này.", null,
+                "INTERRUPTED:" + leg.getLegNo() + ":" + leg.getStartedAt().getEpochSecond());
+    }
+
+    /** Hết giờ giữ máy mà khách chưa chọn chạy lại hay bỏ lượt: nhả máy, nhân viên xem lồng trước khách sau. */
+    @Transactional
+    public void interruptedHoldOver(UUID legId) {
+        OrderLeg leg = lockOrNull(legId);
+        if (leg == null || leg.getStatus() != OrderLeg.Status.INTERRUPTED || leg.getDrumCheckDueAt() != null
+                || !support.reservation(leg).isActive()) return;
+        booking.drumCheckNeeded(orders.lock(leg.getOrderId()).get(), leg);
+        support.release(leg);
+    }
+
     /** Máy hỏng giữa chừng (§12): nhân viên giúp lấy đồ; khách chọn chạy lại miễn phí hoặc bỏ lượt đó (không hoàn tiền). */
     private void deviceFault(OrderLeg leg, String error) {
         Order o = orders.lock(leg.getOrderId()).get();
         leg.setStatus(OrderLeg.Status.INTERRUPTED);
         leg.setInterruptionReason("Máy báo lỗi: " + error);
         leg.setFinishedAt(clock.instant());
+        noticeInterrupted(o, leg);
         // Máy đã dừng: nhả khoảng giữ máy ngay, không giữ tới hết giờ dự kiến. Chạy lại (khách / nhân viên) đặt khoảng
         // mới trên máy khác; máy này sửa xong (self-test đạt, đưa vào hoạt động lại) là nhận khách được ngay.
         support.release(leg);

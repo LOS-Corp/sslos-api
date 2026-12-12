@@ -66,6 +66,30 @@ public class OrderLeg extends AssignedIdEntity<UUID> {
     @Version
     private long version;
 
+    /** Máy không hỏng, chỉ tắt giữa chừng: chạy lại được trên chính máy đó (UAT G4). Web khách và kiosk so đúng câu này. */
+    public static final String RESTARTED = "Máy mất điện hoặc khởi động lại giữa chừng";
+
+    /** Lượt bị gián đoạn chạy lại được trên chính máy đang gán: máy chỉ bị tắt, hoặc khách mới lỡ bấm START ở đó. */
+    public boolean canRerunOnSameMachine() {
+        return startedAt == null || RESTARTED.equals(interruptionReason);
+    }
+
+    /** Chạy lại: bỏ dấu của lần chạy trước (kể cả nhắc xem lồng, khách mang đồ theo). */
+    public void clearLastRun() {
+        startedAt = null;
+        finishedAt = null;
+        doneAt = null;
+        drumCheckDueAt = null;
+        drumCheckedAt = null;
+    }
+
+    /** Khách có thể còn để đồ trong máy: nhân viên xem lồng ngay. */
+    public void needDrumCheck(Instant now) {
+        doneAt = now;
+        drumCheckDueAt = now;
+        drumCheckedAt = null;
+    }
+
     /**
      * Lượt đang chờ START lại sau khi máy hỏng giữa chừng: lý do gián đoạn được giữ khi chạy lại. Khách đã đến và lỗi từ
      * phía cửa hàng, nên lỡ hạn START thì chọn lại, không bị tính "không đến".

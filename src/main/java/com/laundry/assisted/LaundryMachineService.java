@@ -493,8 +493,9 @@ public class LaundryMachineService {
             } else if (!running && (IDLE_PHASES.contains(phase) || IDLE_PHASES.contains(status))
                     && run.getStartedAt() != null && run.getStartedAt().isBefore(now.minusSeconds(30))) {
                 // Về rảnh mà không thấy COMPLETED: gần giờ xong thì coi như xong, còn sớm là bị dừng giữa chừng.
-                boolean nearEnd = run.getExpectedEndAt() == null || !run.getExpectedEndAt().isAfter(now.plusSeconds(60));
-                finished(e.getDeviceId(), run, nearEnd ? null : "Máy dừng trước khi xong");
+                boolean restarted = com.laundry.order.DeviceRestart.since(b, run.getStartedAt(), now);
+                boolean nearEnd = com.laundry.order.DeviceRestart.nearEnd(restarted, run.getExpectedEndAt(), run.getUpdatedAt(), now);
+                finished(e.getDeviceId(), run, nearEnd ? null : restarted ? com.laundry.order.OrderLeg.RESTARTED : "Máy dừng trước khi xong");
             } else if (running && b.has("remainingSeconds")) {
                 run.setExpectedEndAt(now.plusSeconds(b.path("remainingSeconds").asLong(0)));
             }

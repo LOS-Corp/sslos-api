@@ -13,6 +13,12 @@ import java.util.UUID;
 
 public interface OrderLegRepository extends JpaRepository<OrderLeg, UUID> {
 
+    /** Lượt gián đoạn mà máy không hỏng, đã qua giờ giữ máy: đồ có thể còn trong lồng (UAT G4). */
+    @Query(value = "select l.id from order_legs l join machine_reservations r on r.id = l.reservation_id"
+            + " where l.status = 'INTERRUPTED' and l.started_at is not null and l.drum_check_due_at is null"
+            + " and r.active and r.ends_at <= :now", nativeQuery = true)
+    List<UUID> interruptedHoldOver(Instant now);
+
     /** Lượt hết giờ lấy đồ trên máy này mà nhân viên chưa xem lồng. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select l from OrderLeg l where l.machineId = :machineId and l.drumCheckDueAt is not null"

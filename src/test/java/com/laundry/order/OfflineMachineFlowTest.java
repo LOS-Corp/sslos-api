@@ -131,7 +131,7 @@ class OfflineMachineFlowTest extends OrderFlowTestBase {
         OrderLeg wash = leg(o, 1, w1, OrderLeg.Status.RUNNING, -30, 25);
         wash.setStartedAt(in(-30));
         OrderLeg dry = leg(o, 2, d1, OrderLeg.Status.SCHEDULED, 0, dryerTo);
-        runs.finish(wash, false);
+        runs.finish(wash);
         return dry;
     }
 

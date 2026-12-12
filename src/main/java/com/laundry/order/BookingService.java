@@ -439,7 +439,11 @@ public class BookingService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelLeg(Order o, OrderLeg leg, String why) {
         if (leg.getStatus() == OrderLeg.Status.ACTIVATED) activation.revoke(leg, null, why);
+        // Bỏ lượt đang gián đoạn mà máy vẫn bán tiếp: đồ có thể còn trong lồng (UAT G4).
+        boolean drumCheck = leg.getStatus() == OrderLeg.Status.INTERRUPTED && leg.getStartedAt() != null
+                && support.reservation(leg).isActive();
         leg.setStatus(OrderLeg.Status.CANCELLED);
+        if (drumCheck) drumCheckNeeded(o, leg);
         support.release(leg);
         orders.saveAndFlush(o);
         events.record(o.getId(), "LEG_CANCELLED", o.getStatus(), o.getStatus(),
@@ -460,9 +464,18 @@ public class BookingService {
     public void rerunMissed(Order o, OrderLeg leg) {
         leg.setStatus(OrderLeg.Status.INTERRUPTED);
         leg.setInterruptionReason("Lượt chạy lại chưa bắt đầu");
+        drumCheckNeeded(o, leg);
         support.release(leg);
         orders.saveAndFlush(o);
         events.record(o.getId(), "ACTIVATION_EXPIRED", o.getStatus(), o.getStatus(), Map.of("legNo", leg.getLegNo()));
+    }
+
+    /** Nhắc nhân viên xem lồng trước khi khách sau bỏ đồ vào ({@link DrumCheckService}). */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void drumCheckNeeded(Order o, OrderLeg leg) {
+        leg.needDrumCheck(clock.instant());
+        events.record(o.getId(), "DRUM_CHECK_NEEDED", o.getStatus(), o.getStatus(),
+                Map.of("legNo", leg.getLegNo(), "machine", machines.findById(leg.getMachineId()).map(Machine::getCode).orElse("?")));
     }
 
     /** Mọi chặng đã xong / bị hủy: đơn hoàn tất. */

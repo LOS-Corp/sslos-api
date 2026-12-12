@@ -109,6 +109,12 @@ public class OrderJobs {
                 runs.unloadTimedOut(id);
             }
         });
+        each("interrupted", legs.interruptedHoldOver(now), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                runs.interruptedHoldOver(id);
+            }
+        });
     }
 
     private boolean unloadDue(OrderLeg leg, Instant now) {
