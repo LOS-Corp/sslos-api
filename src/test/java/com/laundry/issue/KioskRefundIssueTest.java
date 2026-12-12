@@ -62,8 +62,25 @@ class KioskRefundIssueTest {
         org.mockito.ArgumentCaptor<IssueReport> saved = org.mockito.ArgumentCaptor.forClass(IssueReport.class);
         verify(issues).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getOrderId()).isEqualTo(order.getId());
-        assertThat(saved.getValue().getContactPhone()).isEqualTo("0900000001");
+        assertThat(saved.getValue().getContactPhone()).isEqualTo("+84900000001");
         assertThat(created.getReference()).isEqualTo(IssueControllers.reference(saved.getValue().getId()));
+    }
+
+    /** UAT E1: cùng quy tắc số điện thoại với đặt máy (Phones.normalize). */
+    @Test
+    void phoneFollowsTheSharedRule() {
+        when(issues.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        for (String wrong : new String[]{"0123456789", "09012345678", "090"}) {
+            assertThatThrownBy(() -> controller.create(new IssueControllers.KioskIssueController.CreateBody(
+                    IssueReport.Category.SERVICE, null, "Bẩn", wrong, null)))
+                    .isInstanceOf(BusinessException.class).hasMessage(com.laundry.common.Phones.INVALID);
+        }
+        verify(issues, never()).saveAndFlush(any());
+        controller.create(new IssueControllers.KioskIssueController.CreateBody(
+                IssueReport.Category.SERVICE, null, "Bẩn", "006591234567", null));
+        org.mockito.ArgumentCaptor<IssueReport> saved = org.mockito.ArgumentCaptor.forClass(IssueReport.class);
+        verify(issues).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getContactPhone()).isEqualTo("+6591234567");
     }
 
     @Test

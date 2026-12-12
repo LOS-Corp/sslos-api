@@ -4,6 +4,7 @@ import com.laundry.audit.AuditLog;
 import com.laundry.audit.AuditLogRepository;
 import com.laundry.audit.AuditService;
 import com.laundry.common.PageResponse;
+import com.laundry.common.Phones;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.kiosk.Kiosk;
@@ -23,7 +24,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -251,7 +251,8 @@ public final class IssueControllers {
             @NotBlank
             @Size(max = 1000)
             private final String description;
-            @Pattern(regexp = "^0\\d{9,10}$", message = "Số điện thoại không hợp lệ")
+            /** Theo quy tắc chung {@link Phones#normalize} (UAT E1), lưu dạng E.164. */
+            @Size(max = 20)
             private final String phone;
             /** Mã đơn khách nhập (không bắt buộc), để gắn yêu cầu vào đơn (UAT KIO-08). */
             @Size(max = 20)
@@ -288,7 +289,7 @@ public final class IssueControllers {
         @Transactional
         public Created create(@Valid @RequestBody CreateBody body) {
             if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
-            String phone = body.getPhone() == null || body.getPhone().isBlank() ? null : body.getPhone().strip();
+            String phone = Phones.normalize(body.getPhone());
             // Hoàn tiền làm tay ngoài hệ thống (sslos-api 3e607e4): không có số điện thoại thì cửa hàng không có cách trả tiền.
             if (body.getCategory() == IssueReport.Category.REFUND && phone == null) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Để lại số điện thoại để cửa hàng liên hệ hoàn tiền");
