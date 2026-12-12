@@ -1211,7 +1211,7 @@ public class LaundryService {
         notifications.enqueue(Notification.Type.LAUNDRY_READY, o.getId(), o.getCustomerId(),
                 "Đồ giặt hộ đã xong", "Đơn " + o.getCode() + " đã sẵn sàng" + where + ". "
                         + (remaining > 0 ? "Trả nốt " + Money.format(remaining) + " rồi " : "")
-                        + how + ". Lưu miễn phí tới " + hhmm(j.getFreeStorageUntil()) + ".",
+                        + how + ". " + storageNote(j.getFreeStorageUntil(), store.settings().getLaundryStorageFeePerDay()),
                 null, dedupeKey);
     }
 
@@ -1364,6 +1364,13 @@ public class LaundryService {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    /** Mốc giữ đồ trong tin "đã xong": không tính phí thì chỉ nhắc nên lấy trước giờ nào (UAT CU1-04). */
+    static String storageNote(Instant until, long feePerDay) {
+        return feePerDay > 0
+                ? "Lưu miễn phí tới " + hhmm(until) + ", sau đó " + Money.format(feePerDay) + " mỗi ngày."
+                : "Lưu tủ miễn phí, nên lấy đồ trước " + hhmm(until) + ".";
     }
 
     private static String hhmm(Instant t) {

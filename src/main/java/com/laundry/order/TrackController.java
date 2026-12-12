@@ -53,6 +53,7 @@ public class TrackController {
     private final FoundItemService foundItems;
     private final LaundryJobRepository laundryJobs;
     private final TrackLookup lookup;
+    private final com.laundry.store.StoreService store;
 
     @Getter
     @EqualsAndHashCode
@@ -104,9 +105,11 @@ public class TrackController {
         private final Instant dueAt;
         private final Instant readyAt;
         private final Instant freeStorageUntil;
+        /** Phí giữ đồ mỗi ngày đang áp dụng; 0 = không tính phí, freeStorageUntil chỉ là mốc nên lấy đồ (UAT CU1-04). */
+        private final long storageFeePerDay;
         private final Instant pickedUpAt;
 
-        public TrackLaundry(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, Instant dueAt, Instant readyAt, Instant freeStorageUntil, Instant pickedUpAt) {
+        public TrackLaundry(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, Instant dueAt, Instant readyAt, Instant freeStorageUntil, long storageFeePerDay, Instant pickedUpAt) {
             this.stage = stage;
             this.processingStep = processingStep;
             this.express = express;
@@ -117,13 +120,14 @@ public class TrackController {
             this.dueAt = dueAt;
             this.readyAt = readyAt;
             this.freeStorageUntil = freeStorageUntil;
+            this.storageFeePerDay = storageFeePerDay;
             this.pickedUpAt = pickedUpAt;
         }
 
-        static TrackLaundry of(LaundryJob j) {
+        static TrackLaundry of(LaundryJob j, long storageFeePerDay) {
             return new TrackLaundry(j.getStage(), j.getProcessingStep(), j.isExpress(), j.isIroningRequested(),
                     j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(), j.getDueAt(), j.getReadyAt(),
-                    j.getFreeStorageUntil(), j.getPickedUpAt());
+                    j.getFreeStorageUntil(), storageFeePerDay, j.getPickedUpAt());
         }
     }
 
@@ -228,7 +232,7 @@ public class TrackController {
         if (o.getService() == Order.Service.LAUNDRY) {
             Optional<LaundryJob> job = laundryJobs.findById(o.getId());
             if (job.isPresent()) {
-                laundry = TrackLaundry.of(job.get());
+                laundry = TrackLaundry.of(job.get(), store.settings().getLaundryStorageFeePerDay());
             }
         }
         return new TrackView(o.getCode(), o.getService(), o.getStatus(), o.getScheduledStartAt(),

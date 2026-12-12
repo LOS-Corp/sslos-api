@@ -36,6 +36,7 @@ public class LaundryViews {
     private final com.laundry.user.UserRepository users;
     private final LaundryMachineRunRepository runs;
     private final com.laundry.machine.MachineRepository machines;
+    private final com.laundry.store.StoreService store;
 
     @Getter
     @EqualsAndHashCode
@@ -171,6 +172,8 @@ public class LaundryViews {
         private final Instant dueAt;
         private final Instant readyAt;
         private final Instant freeStorageUntil;
+        /** Phí giữ đồ mỗi ngày đang áp dụng; 0 = không tính phí, freeStorageUntil chỉ là mốc nên lấy đồ (UAT CU1-04). */
+        private final long storageFeePerDay;
         private final long storageFeeAmount;
         private final Instant pickedUpAt;
         private final Instant complaintDeadlineAt;
@@ -186,7 +189,7 @@ public class LaundryViews {
         private final Long version;
         private final UUID acceptedById;
 
-        public LaundryView(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, String customerNote, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, BigDecimal measuredWeightKg, BigDecimal billableWeightKg, long pricePerKg, int expressSurchargePercent, long expressFeeAmount, long minimumAmount, Long quotedAmount, Instant dueAt, Instant readyAt, Instant freeStorageUntil, long storageFeeAmount, Instant pickedUpAt, Instant complaintDeadlineAt, String staffNote, String conditionNote, Instant acceptedAt, String acceptedByName, List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos, List<MachineRunView> machineRuns, Long version, UUID acceptedById) {
+        public LaundryView(LaundryJob.Stage stage, LaundryJob.Step processingStep, boolean express, boolean ironingRequested, String customerNote, Instant dropOffDeadlineAt, Instant droppedOffAt, Instant receivedAt, BigDecimal measuredWeightKg, BigDecimal billableWeightKg, long pricePerKg, int expressSurchargePercent, long expressFeeAmount, long minimumAmount, Long quotedAmount, Instant dueAt, Instant readyAt, Instant freeStorageUntil, long storageFeePerDay, long storageFeeAmount, Instant pickedUpAt, Instant complaintDeadlineAt, String staffNote, String conditionNote, Instant acceptedAt, String acceptedByName, List<ItemView> items, List<TicketView> tickets, List<PhotoView> photos, List<MachineRunView> machineRuns, Long version, UUID acceptedById) {
             this.version = version;
             this.acceptedById = acceptedById;
             this.stage = stage;
@@ -207,6 +210,7 @@ public class LaundryViews {
             this.dueAt = dueAt;
             this.readyAt = readyAt;
             this.freeStorageUntil = freeStorageUntil;
+            this.storageFeePerDay = storageFeePerDay;
             this.storageFeeAmount = storageFeeAmount;
             this.pickedUpAt = pickedUpAt;
             this.complaintDeadlineAt = complaintDeadlineAt;
@@ -264,7 +268,7 @@ public class LaundryViews {
                 j.getCustomerNote(), j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(),
                 j.getMeasuredWeightKg(), j.getBillableWeightKg(), j.getPricePerKg(), j.getExpressSurchargePercent(), j.getExpressFeeAmount(),
                 j.getMinimumAmount(), j.getQuotedAmount(), j.getDueAt(), j.getReadyAt(), j.getFreeStorageUntil(),
-                j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
+                store.settings().getLaundryStorageFeePerDay(), j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
                 withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),
                 acceptedByName,
                 items, tickets, photos(orderId), machineRuns(orderId),
