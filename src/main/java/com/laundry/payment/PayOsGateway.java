@@ -49,6 +49,26 @@ public class PayOsGateway {
         }
     }
 
+    /** Tiền đã về đủ cho một link; {@code reference} là mã giao dịch ngân hàng, trùng với mã webhook gửi. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class PaidLink {
+        private final long amount;
+        private final String reference;
+        private final String payerBin;
+        private final String payerAccount;
+        private final String payerName;
+
+        public PaidLink(long amount, String reference, String payerBin, String payerAccount, String payerName) {
+            this.amount = amount;
+            this.reference = reference;
+            this.payerBin = payerBin;
+            this.payerAccount = payerAccount;
+            this.payerName = payerName;
+        }
+    }
+
     private final PayOsProperties props;
     private final ObjectMapper mapper;
     private final boolean simulationEnabled;
@@ -115,6 +135,37 @@ public class PayOsGateway {
         } catch (RestClientException e) {
             log.error("payOS create failed for {}: {}", orderCode, e.getMessage());
             throw new BusinessException(ErrorCode.PAYMENT_GATEWAY);
+        }
+    }
+
+    /** Hỏi payOS link của {@code orderCode} đã trả đủ chưa; null nếu chưa trả hoặc không hỏi được (lỗi chỉ ghi log). */
+    public PaidLink paid(long orderCode) {
+        if (simulated()) return null;
+        try {
+            String response = http.get().uri("/v2/payment-requests/{code}", orderCode)
+                    .header("x-client-id", props.getClientId()).header("x-api-key", props.getApiKey())
+                    .accept(MediaType.APPLICATION_JSON).retrieve().body(String.class);
+            JsonNode json = mapper.readTree(response);
+            if (!"00".equals(json.path("code").asString(""))) {
+                log.warn("payOS status {} refused: {} {}", orderCode, json.path("code").asString(""),
+                        json.path("desc").asString(""));
+                return null;
+            }
+            JsonNode d = json.path("data");
+            if (!"PAID".equals(d.path("status").asString(""))) return null;
+            JsonNode transactions = d.path("transactions");
+            JsonNode only = transactions.isArray() && transactions.size() == 1 ? transactions.get(0) : null;
+            String reference = only == null ? "" : only.path("reference").asString("");
+            // Trả nhiều lần hoặc thiếu mã giao dịch: ghi một khoản theo link.
+            if (reference.isBlank()) {
+                return new PaidLink(d.path("amountPaid").asLong(0), "payos-link-" + orderCode, null, null, null);
+            }
+            return new PaidLink(d.path("amountPaid").asLong(0), reference,
+                    only.path("counterAccountBankId").asString(null), only.path("counterAccountNumber").asString(null),
+                    only.path("counterAccountName").asString(null));
+        } catch (RuntimeException e) {
+            log.warn("payOS status {} not available: {}", orderCode, e.getMessage());
+            return null;
         }
     }
 
