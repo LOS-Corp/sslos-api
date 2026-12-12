@@ -31,6 +31,8 @@ public class WithdrawalService {
 
     static final int BUSINESS_DAYS = 3;
     static final long MIN_AMOUNT = 10_000;
+    /** Số tài khoản sau khi bỏ dấu cách; web khách chép lại quy tắc và câu báo này (UAT E4). */
+    private static final String ACCOUNT_NUMBER = "^[0-9]{6,30}$";
     private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
     private final WalletWithdrawalRepository withdrawals;
@@ -63,13 +65,17 @@ public class WithdrawalService {
         if (r.getAmount() < MIN_AMOUNT) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số tiền rút tối thiểu là 10.000 đ");
         }
+        String accountNumber = r.getAccountNumber().replaceAll("\\s", "");
+        if (!accountNumber.matches(ACCOUNT_NUMBER)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số tài khoản chỉ gồm 6–30 chữ số.");
+        }
         Instant now = clock.instant();
         WalletWithdrawal w = new WalletWithdrawal();
         w.setUserId(userId);
         w.setAmount(r.getAmount());
         w.setBankBin(r.getBankBin().trim());
         w.setBankName(r.getBankName());
-        w.setBankAccountNumber(r.getAccountNumber().replaceAll("\\s", ""));
+        w.setBankAccountNumber(accountNumber);
         w.setBankAccountName(r.getAccountName().trim().toUpperCase());
         w.setRequestedAt(now);
         w.setDueAt(addBusinessDays(now, BUSINESS_DAYS));

@@ -45,7 +45,23 @@ class WithdrawalBalanceTest {
     }
 
     private WithdrawalService.Request req(long amount) {
-        return new WithdrawalService.Request(amount, "970436", "Vietcombank", "0123 456 789", "nguyen van a");
+        return req(amount, "0123 456 789");
+    }
+
+    private WithdrawalService.Request req(long amount, String accountNumber) {
+        return new WithdrawalService.Request(amount, "970436", "Vietcombank", accountNumber, "nguyen van a");
+    }
+
+    /** UAT E4: số tài khoản 6–30 chữ số (bỏ dấu cách), sai thì từ chối trước khi đụng tới ví. */
+    @Test
+    void accountNumberMustBeSixToThirtyDigits() {
+        for (String wrong : new String[]{"12345", "1 2 3 4 5", "1".repeat(31), "abcdef", "0123-456-789", "٠١٢٣٤٥٦"}) {
+            assertThatThrownBy(() -> service.request(userId, req(10_000, wrong)))
+                    .isInstanceOf(BusinessException.class).hasMessage("Số tài khoản chỉ gồm 6–30 chữ số.");
+        }
+        verify(walletRepo, never()).lock(any());
+        assertThat(service.request(userId, req(10_000, "123456")).getBankAccountNumber()).isEqualTo("123456");
+        assertThat(service.request(userId, req(10_000, "1".repeat(30))).getBankAccountNumber()).hasSize(30);
     }
 
     /** Rút nhiều hơn số dư: báo thiếu số dư, số dư và tiền giữ không đổi. */

@@ -24,6 +24,7 @@ public enum ErrorCode {
     EMAIL_TAKEN(HttpStatus.CONFLICT, "Email đã được sử dụng"),
     PHONE_TAKEN(HttpStatus.CONFLICT, "Số điện thoại đã được sử dụng"),
     WRONG_PASSWORD(HttpStatus.BAD_REQUEST, "Mật khẩu hiện tại không đúng"),
+    SAME_PASSWORD(HttpStatus.BAD_REQUEST, "Mật khẩu mới phải khác mật khẩu hiện tại."),
     BOOKING_BANNED(HttpStatus.FORBIDDEN, "Tài khoản đang bị tạm khóa quyền đặt lịch do vi phạm"),
 
     // Cửa hàng / máy

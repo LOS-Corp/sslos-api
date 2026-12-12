@@ -238,6 +238,10 @@ public class AuthService {
         if (!passwordEncoder.matches(current, user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.WRONG_PASSWORD);
         }
+        // Kiểm sau mật khẩu hiện tại. Đặt lại mật khẩu (quên, Quản trị viên đặt) không áp quy tắc này (UAT E4).
+        if (passwordEncoder.matches(next, user.getPasswordHash())) {
+            throw new BusinessException(ErrorCode.SAME_PASSWORD);
+        }
         user.setPasswordHash(passwordEncoder.encode(next));
         userService.endSessions(user);
         return issue(user, UUID.randomUUID(), userAgent, ip);

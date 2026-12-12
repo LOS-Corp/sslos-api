@@ -120,6 +120,19 @@ class SessionEndTest {
         verify(refreshTokens, never()).revokeAll(any(UUID.class), any(Instant.class));
     }
 
+    /** UAT E4: mật khẩu mới trùng mật khẩu cũ bị từ chối, phiên giữ nguyên; sai mật khẩu hiện tại vẫn báo trước. */
+    @Test
+    void reusingTheCurrentPasswordIsRejected() {
+        String token = auth.login("an@gmail.com", "OldPass1", "A", "1.1.1.1").getAccessToken();
+        assertThatThrownBy(() -> auth.changePassword(user.getId(), "OldPass1", "OldPass1", "A", "1.1.1.1"))
+                .isInstanceOf(BusinessException.class)
+                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.SAME_PASSWORD);
+        assertThatThrownBy(() -> auth.changePassword(user.getId(), "Nope1234", "OldPass1", "A", "1.1.1.1"))
+                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.WRONG_PASSWORD);
+        assertThat(usable(token)).isTrue();
+        verify(refreshTokens, never()).revokeAll(any(UUID.class), any(Instant.class));
+    }
+
     @Test
     void logoutEndsEveryDevice() {
         String token = auth.login("an@gmail.com", "OldPass1", "A", "1.1.1.1").getAccessToken();

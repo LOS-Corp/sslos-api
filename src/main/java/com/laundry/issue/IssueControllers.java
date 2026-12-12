@@ -289,6 +289,10 @@ public final class IssueControllers {
         @Transactional
         public Created create(@Valid @RequestBody CreateBody body) {
             if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
+            // Cùng ngưỡng với màn báo lỗi của kiosk: một hai ký tự thì cửa hàng không hiểu chuyện gì (UAT E4).
+            if (body.getDescription().strip().length() < 3) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Mô tả sự cố cần ít nhất 3 ký tự");
+            }
             String phone = Phones.normalize(body.getPhone());
             // Hoàn tiền làm tay ngoài hệ thống (sslos-api 3e607e4): không có số điện thoại thì cửa hàng không có cách trả tiền.
             if (body.getCategory() == IssueReport.Category.REFUND && phone == null) {

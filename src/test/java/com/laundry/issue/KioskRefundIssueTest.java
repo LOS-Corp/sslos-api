@@ -87,7 +87,19 @@ class KioskRefundIssueTest {
     void unknownOrderCodeIsReported() {
         when(orders.findByCode("XXXXXX")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> controller.create(new IssueControllers.KioskIssueController.CreateBody(
-                IssueReport.Category.REFUND, null, "x", "0900000001", "xxxxxx"))).isInstanceOf(BusinessException.class);
+                IssueReport.Category.REFUND, null, "Đặt nhầm", "0900000001", "xxxxxx"))).isInstanceOf(BusinessException.class);
+    }
+
+    /** UAT E4: mô tả ít nhất 3 ký tự, không tính khoảng trắng hai đầu. */
+    @Test
+    void descriptionNeedsThreeCharacters() {
+        when(issues.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        assertThatThrownBy(() -> controller.create(new IssueControllers.KioskIssueController.CreateBody(
+                IssueReport.Category.SERVICE, null, " ab ", null, null)))
+                .isInstanceOf(BusinessException.class).hasMessage("Mô tả sự cố cần ít nhất 3 ký tự");
+        verify(issues, never()).saveAndFlush(any());
+        controller.create(new IssueControllers.KioskIssueController.CreateBody(IssueReport.Category.SERVICE, null, "Bẩn", null, null));
+        verify(issues).saveAndFlush(any());
     }
 
     @Test
