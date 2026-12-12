@@ -156,7 +156,8 @@ public class DrumCheckService {
                 if ("EMPTY".equals(result)) {
                     notifications.order(o, Notification.Type.UNLOAD_OVERDUE, "Lồng máy " + code + " đã được kiểm tra",
                             "Nhân viên đã kiểm tra lồng máy " + code + " của đơn " + o.getCode() + ": không còn đồ của bạn trong máy."
-                                    + " Nếu bạn thấy thiếu đồ, gửi báo lỗi cho cửa hàng.", null);
+                                    + " Nếu bạn thấy thiếu đồ, gửi báo lỗi cho cửa hàng.", null,
+                            "DRUM_CHECKED:" + leg.getLegNo());
                 }
             }
         }

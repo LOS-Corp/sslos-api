@@ -418,7 +418,7 @@ public class BookingService {
                 Map.of("cancellationKind", before.name()),
                 Map.of("cancellationKind", Order.CancellationKind.STORE_FAULT.name()));
         notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + " được miễn vi phạm",
-                "Cửa hàng xác nhận lỗi do hệ thống nên đơn không còn tính vi phạm.", null);
+                "Cửa hàng xác nhận lỗi do hệ thống nên đơn không còn tính vi phạm.", null, "WAIVED");
         return o;
     }
 
@@ -578,7 +578,7 @@ public class BookingService {
         o.setCheckinDeadlineAt(start.plus(Duration.ofMinutes(p.getGraceMinutes())));
         o.setRescheduleCount(o.getRescheduleCount() + 1);
         notifications.cancelReminders(o.getId());
-        notifications.confirmed(o);
+        notifications.rescheduled(o);
         events.record(o.getId(), "RESCHEDULED", o.getStatus(), o.getStatus(),
                 Map.of("from", before.toString(), "to", start.toString()));
         return o;

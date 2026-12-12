@@ -246,7 +246,7 @@ public class MachineRunService {
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
         notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
                 "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.getUnloadMinutes() + " phút."
-                        + (washerOfCombo(o, leg) ? "" : checkoutRewardHint()), null);
+                        + (washerOfCombo(o, leg) ? "" : checkoutRewardHint()), null, "DONE:" + leg.getLegNo());
         // Khách thường ra ngoài trong lúc máy chạy: nhắc lần nữa trước khi hết giờ lấy đồ (máy giặt của đơn giặt + sấy
         // thì đã có nhắc chuyển đồ sang máy sấy).
         Instant unloadEnd = now.plus(Duration.ofMinutes(p.getUnloadMinutes()));
@@ -320,7 +320,8 @@ public class MachineRunService {
         ActivationService.Result r = activation.activate(o, dryer, DeviceCommand.Source.SYSTEM, null, null, minutes);
         if (r.isOk()) {
             notifications.order(o, Notification.Type.CYCLE_DONE, "Mời chuyển đồ sang máy sấy",
-                    "Máy sấy " + r.getMachineCode() + " đã sẵn sàng; bấm START trong " + minutes + " phút.", null);
+                    "Máy sấy " + r.getMachineCode() + " đã sẵn sàng; bấm START trong " + minutes + " phút.", null,
+                    "DRYER_READY:" + dryer.getStartDeadlineAt().getEpochSecond());
         } else {
             events.record(o.getId(), "ACTIVATION_FAILED", o.getStatus(), o.getStatus(), Map.of("problem", r.getProblem()));
         }
@@ -447,7 +448,7 @@ public class MachineRunService {
         if (!washerOfCombo(o, leg)) {
             notifications.order(o, Notification.Type.UNLOAD_OVERDUE, "Đã hết giờ lấy đồ",
                     "Đã hết giờ lấy đồ ở máy " + machineCode(leg) + ". Nếu bạn đã lấy đồ, bỏ qua tin này. Nếu chưa, máy"
-                            + " có thể đã đến lượt khách sau: nhân viên sẽ lấy đồ ra cất giữ, vui lòng quay lại sớm.", null);
+                            + " có thể đã đến lượt khách sau: nhân viên sẽ lấy đồ ra cất giữ, vui lòng quay lại sớm.", null, "OVERDUE:" + leg.getLegNo());
         }
         completeUnload(legId, false);
     }

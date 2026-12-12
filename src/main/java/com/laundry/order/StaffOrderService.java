@@ -242,7 +242,8 @@ public class StaffOrderService {
         events.record(o.getId(), "MACHINE_SWITCHED", o.getStatus(), o.getStatus(),
                 Map.of("legNo", legNo, "from", from, "to", m.getCode(), "reason", reason));
         String message = "Đơn " + o.getCode() + " chuyển từ máy " + from + " sang máy " + m.getCode() + ".";
-        notifications.order(o, com.laundry.notification.Notification.Type.MACHINE_REASSIGNED, "Đổi máy", message, null);
+        notifications.order(o, com.laundry.notification.Notification.Type.MACHINE_REASSIGNED, "Đổi máy", message, null,
+                "MOVED:" + legNo + ":" + now.toEpochMilli());
         return o;
     }
 

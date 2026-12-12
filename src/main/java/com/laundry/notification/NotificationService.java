@@ -78,9 +78,18 @@ public class NotificationService {
                 UUID.randomUUID(), userId, orderId, type.name(), channel.name(), json, when, dedupeKey);
     }
 
+    /** Tin chỉ có một lần trong đời đơn cho mỗi loại (hoặc mỗi giờ hẹn {@code at}); việc lặp lại được thì dùng bản có event. */
     public void order(Order o, Notification.Type type, String title, String body, Instant at) {
-        enqueue(type, o.getId(), o.getCustomerId(), title, body, at,
-                "order:" + o.getId() + ":" + type + (at == null ? "" : ":" + at.getEpochSecond()));
+        order(o, type, title, body, at, null);
+    }
+
+    /**
+     * {@code event} nói rõ sự việc (lượt nào, lần nào): cùng loại tin nhưng khác sự việc thì gửi đủ, cùng sự việc gọi lại
+     * thì không trùng (UAT G2).
+     */
+    public void order(Order o, Notification.Type type, String title, String body, Instant at, String event) {
+        enqueue(type, o.getId(), o.getCustomerId(), title, body, at, "order:" + o.getId() + ":" + type
+                + (at == null ? "" : ":" + at.getEpochSecond()) + (event == null ? "" : ":" + event));
     }
 
     /** " Đã nhận 6.000 đ, còn 24.000 đ." cho đơn đặt trước; đơn kiosk đã có tin "Đã thanh toán" riêng (UAT CU2-11). */
@@ -113,21 +122,38 @@ public class NotificationService {
         order(o, Notification.Type.ORDER_CONFIRMED, "Đặt lượt thành công",
                 "Đơn " + o.getCode() + " lúc " + HHMM.format(o.getScheduledStartAt()) + ". Đến kiosk quét QR để check-in."
                         + paidLine(o), null);
+        remind(o);
+    }
+
+    /** Khách đổi giờ: báo giờ mới và đặt lại các nhắc lịch. */
+    public void rescheduled(Order o) {
+        order(o, Notification.Type.ORDER_CONFIRMED, "Đã đổi giờ", "Đơn " + o.getCode() + " chuyển sang "
+                + HHMM.format(o.getScheduledStartAt()) + ". Đến kiosk quét QR để check-in." + paidLine(o), null, rescheduleKey(o));
+        remind(o);
+    }
+
+    /** Lần đổi giờ thứ mấy: đổi đi rồi đổi về giờ cũ thì nhắc lịch (đã hủy ở lần trước) vẫn được tạo lại. */
+    private static String rescheduleKey(Order o) {
+        return o.getRescheduleCount() == 0 ? null : "R" + o.getRescheduleCount();
+    }
+
+    private void remind(Order o) {
+        String event = rescheduleKey(o);
         if (o.getChannel() == Order.Channel.APP) {
             Instant t = o.getScheduledStartAt();
             Instant now = clock.instant();
             if (t.minusSeconds(1800).isAfter(now)) {
                 order(o, Notification.Type.REMIND_BEFORE_START, "Còn 30 phút", "Đơn " + o.getCode()
-                        + " bắt đầu lúc " + HHMM.format(t) + ".", t.minusSeconds(1800));
+                        + " bắt đầu lúc " + HHMM.format(t) + ".", t.minusSeconds(1800), event);
             }
             if (t.isAfter(now)) {
                 order(o, Notification.Type.REMIND_AT_START, "Đến giờ rồi", "Mời bạn đến kiosk quét QR đơn "
-                        + o.getCode() + ".", t);
+                        + o.getCode() + ".", t, event);
             }
         }
         if (o.getCheckinDeadlineAt() != null && o.getCheckinDeadlineAt().minusSeconds(300).isAfter(clock.instant())) {
             order(o, Notification.Type.GRACE_ENDING, "Sắp hết giờ check-in", "Còn 5 phút để check-in đơn "
-                    + o.getCode() + ".", o.getCheckinDeadlineAt().minusSeconds(300));
+                    + o.getCode() + ".", o.getCheckinDeadlineAt().minusSeconds(300), event);
         }
     }
 

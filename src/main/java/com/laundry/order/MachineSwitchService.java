@@ -242,7 +242,8 @@ public class MachineSwitchService {
             o.setTotalAmount(o.getTotalAmount() - change.getPriceDiff());
             // Không hoàn tiền: khách đã trả phần chênh thì gửi báo lỗi loại Hoàn tiền, chủ cửa hàng xử lý.
             notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đơn " + o.getCode() + ": chưa đổi được máy",
-                    "Không đổi được máy: " + problem + ". " + CancellationRules.MONEY_HELP + ".", null);
+                    "Không đổi được máy: " + problem + ". " + CancellationRules.MONEY_HELP + ".", null,
+                    "SWITCH_FAILED:" + change.getId());
             events.record(o.getId(), "MACHINE_SWITCH_FAILED", o.getStatus(), o.getStatus(), Map.of("why", problem));
             orders.saveAndFlush(o);
             return;

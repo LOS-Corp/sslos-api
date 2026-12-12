@@ -234,7 +234,7 @@ public class DryerExtensionService {
         ext.setStatus(DryerExtension.Status.FAILED);
         giveBack(leg, ext.getMinutes());
         notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + ": chưa thêm được phút sấy",
-                why + ". " + CancellationRules.MONEY_HELP + ".", null);
+                why + ". " + CancellationRules.MONEY_HELP + ".", null, "EXTENSION_FAILED:" + ext.getId());
         events.record(o.getId(), "DRYER_EXTENSION_FAILED", o.getStatus(), o.getStatus(), Map.of("why", why));
     }
 

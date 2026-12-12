@@ -54,12 +54,12 @@ class DrumCheckNoticeTest {
         assertThat(service.confirmEmpty(machineId)).isEqualTo(1);
         verify(events).record(eq(order.getId()), eq("DRUM_CHECKED"), any(), any(), argThat(d -> "EMPTY".equals(d.get("result"))));
         verify(notifications).order(eq(order), eq(Notification.Type.UNLOAD_OVERDUE), eq("Lồng máy W-004 đã được kiểm tra"),
-                argThat(body -> body.contains("9MMWSW") && body.contains("không còn đồ của bạn")), any());
+                argThat(body -> body.contains("9MMWSW") && body.contains("không còn đồ của bạn")), any(), any());
     }
 
     @Test
     void takingOutAFoundItemDoesNotSendASecondNotice() {
         assertThat(service.resolvedByFoundItem(machineId)).isEqualTo(1);
-        verify(notifications, never()).order(any(), any(), anyString(), anyString(), any());
+        verify(notifications, never()).order(any(), any(), anyString(), anyString(), any(), any());
     }
 }

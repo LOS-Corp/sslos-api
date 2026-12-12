@@ -129,7 +129,8 @@ public class ReassignmentService {
         support.move(leg, target.getId(), start, endOn(o, leg, target, currentEnd, now));
         applyMachine(o, leg, target, now);
         String message = "Đơn " + o.getCode() + " chuyển từ máy " + fromCode + " sang máy " + target.getCode() + ".";
-        notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đổi máy", message, null);
+        notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đổi máy", message, null,
+                "MOVED:" + leg.getLegNo() + ":" + now.toEpochMilli());
         events.record(o.getId(), "MACHINE_REASSIGNED", o.getStatus(), o.getStatus(),
                 Map.of("legNo", leg.getLegNo(), "from", fromCode, "to", target.getCode(), "reason", reason));
         return true;
