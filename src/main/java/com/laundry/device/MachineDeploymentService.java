@@ -11,6 +11,7 @@ import com.laundry.machine.Machine;
 import com.laundry.machine.Machine.DeploymentStatus;
 import com.laundry.machine.MachineAvailabilityChanged;
 import com.laundry.machine.MachineRepository;
+import com.laundry.machine.MachineReservation;
 import com.laundry.machine.MachineReservationRepository;
 import com.laundry.security.Actor;
 import lombok.EqualsAndHashCode;
@@ -192,6 +193,10 @@ public class MachineDeploymentService {
         Instant now = clock.instant();
         m.setDeploymentStatus(DeploymentStatus.ACTIVE);
         m.setMaintenanceSince(null);
+        // Xong sớm hơn lịch bảo trì: nhả phần còn lại, không thì job kéo máy về bảo trì ngay sau đó.
+        for (MachineReservation r : reservations.upcomingMaintenance(m.getId(), now)) {
+            if (!r.getStartsAt().isAfter(now)) r.setActive(false);
+        }
         if (m.getCommissionedAt() == null) {
             m.setCommissionedAt(now);
         }
