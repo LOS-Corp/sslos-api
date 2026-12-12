@@ -121,8 +121,10 @@ class InterruptedLegFlowTest extends OrderFlowTestBase {
         assertThat(o.getStatus()).isEqualTo(Order.Status.IN_PROGRESS);
 
         // Khách không dùng máy sấy: hết cả lần giữ thêm thì đơn đóng là lỗi cửa hàng.
-        dry.setActivationCount(2);
-        dry.setActivationExpiresAt(Instant.now().minusSeconds(1));
+        dry.setActivationExpiresAt(Instant.now().minusSeconds(20));
+        runs.expireActivation(dry.getId());
+        assertThat(dry.getStatus()).as("giữ thêm một lần").isEqualTo(OrderLeg.Status.ACTIVATED);
+        dry.setActivationExpiresAt(Instant.now().minusSeconds(20));
         runs.expireActivation(dry.getId());
         assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.STORE_FAULT);
         assertThat(violation(o)).isFalse();

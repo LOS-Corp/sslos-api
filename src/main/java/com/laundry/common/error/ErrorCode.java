@@ -46,6 +46,7 @@ public enum ErrorCode {
 
     // Đơn
     ORDER_STATE(HttpStatus.CONFLICT, "Đơn không ở trạng thái phù hợp"),
+    LAUNDRY_ORDER(HttpStatus.CONFLICT, "Đây là đơn giặt hộ, mời chọn Giặt hộ qua tủ"),
     TOO_EARLY(HttpStatus.CONFLICT, "Chưa đến giờ"),
     CHECKIN_CLOSED(HttpStatus.CONFLICT, "Đã hết thời gian check-in"),
     RESCHEDULE_NOT_ALLOWED(HttpStatus.CONFLICT, "Không thể đổi giờ đơn này"),

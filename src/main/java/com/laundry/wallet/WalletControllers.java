@@ -109,12 +109,14 @@ public final class WalletControllers {
         private final WalletWithdrawal.Status status;
         private final Instant requestedAt;
         private final Instant dueAt;
+        /** Chủ đã nhận xử lý (đang chuyển khoản); null = khách còn hủy được. */
+        private final Instant processingAt;
         private final Instant processedAt;
         private final String transferReference;
         private final UUID proofAttachmentId;
         private final String rejectReason;
 
-        public WithdrawalView(UUID id, UUID userId, long amount, String bankBin, String bankName, String accountNumber, String accountName, WalletWithdrawal.Status status, Instant requestedAt, Instant dueAt, Instant processedAt, String transferReference, UUID proofAttachmentId, String rejectReason) {
+        public WithdrawalView(UUID id, UUID userId, long amount, String bankBin, String bankName, String accountNumber, String accountName, WalletWithdrawal.Status status, Instant requestedAt, Instant dueAt, Instant processingAt, Instant processedAt, String transferReference, UUID proofAttachmentId, String rejectReason) {
             this.id = id;
             this.userId = userId;
             this.amount = amount;
@@ -125,6 +127,7 @@ public final class WalletControllers {
             this.status = status;
             this.requestedAt = requestedAt;
             this.dueAt = dueAt;
+            this.processingAt = processingAt;
             this.processedAt = processedAt;
             this.transferReference = transferReference;
             this.proofAttachmentId = proofAttachmentId;
@@ -134,7 +137,7 @@ public final class WalletControllers {
         static WithdrawalView of(WalletWithdrawal w) {
             return new WithdrawalView(w.getId(), w.getUserId(), w.getAmount(), w.getBankBin(), w.getBankName(),
                     w.getBankAccountNumber(), w.getBankAccountName(), w.getStatus(), w.getRequestedAt(), w.getDueAt(),
-                    w.getProcessedAt(), w.getTransferReference(), w.getProofAttachmentId(), w.getRejectReason());
+                    w.getProcessingAt(), w.getProcessedAt(), w.getTransferReference(), w.getProofAttachmentId(), w.getRejectReason());
         }
     }
 
@@ -244,6 +247,12 @@ public final class WalletControllers {
                                                  @RequestParam(defaultValue = "0") int page,
                                                  @RequestParam(defaultValue = "50") int size) {
             return PageResponse.of(withdrawals.byStatus(status, page, size), TO_WITHDRAWAL_VIEW);
+        }
+
+        @PostMapping("/api/owner/withdrawals/{id}/start")
+        @Operation(summary = "Nhận xử lý trước khi chuyển khoản: khách không hủy được nữa")
+        public WithdrawalView start(@PathVariable UUID id) {
+            return WithdrawalView.of(withdrawals.start(id));
         }
 
         @PostMapping("/api/owner/withdrawals/{id}/complete")

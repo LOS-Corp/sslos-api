@@ -33,7 +33,7 @@ class WithdrawalBalanceTest {
     final WalletTransactionRepository ledger = mock(WalletTransactionRepository.class);
     final WalletWithdrawalRepository withdrawals = mock(WalletWithdrawalRepository.class);
     final WithdrawalService service = new WithdrawalService(withdrawals, new WalletService(walletRepo, ledger),
-            mock(AttachmentService.class), mock(AuditService.class),
+            mock(AttachmentService.class), mock(AuditService.class), mock(com.laundry.notification.NotificationService.class),
             Clock.fixed(Instant.parse("2026-12-05T03:00:00Z"), ZoneOffset.UTC));
 
     WithdrawalBalanceTest() {
@@ -104,5 +104,17 @@ class WithdrawalBalanceTest {
         assertThat(w.getStatus()).isEqualTo(WalletWithdrawal.Status.CANCELLED);
         assertThat(wallet.getBalance()).isEqualTo(20_000);
         assertThat(wallet.getHeldBalance()).isZero();
+    }
+
+    /** UAT G22: chủ nhận xử lý rồi thì khách không hủy được; chưa nhận thì chưa xác nhận chuyển khoản được. */
+    @Test
+    void theCustomerCannotCancelOnceTheOwnerStartedTheTransfer() {
+        WalletWithdrawal w = service.request(userId, req(10_000));
+        when(withdrawals.lock(w.getId())).thenReturn(Optional.of(w));
+        assertThatThrownBy(() -> service.complete(w.getId(), UUID.randomUUID(), null)).hasMessageContaining("Nhận xử lý");
+        w.setProcessingAt(Instant.parse("2026-12-05T04:00:00Z"));
+        assertThatThrownBy(() -> service.cancel(userId, w.getId())).hasMessageContaining("đang chuyển khoản");
+        assertThat(w.getStatus()).isEqualTo(WalletWithdrawal.Status.PENDING);
+        assertThat(wallet.getHeldBalance()).isEqualTo(10_000);
     }
 }

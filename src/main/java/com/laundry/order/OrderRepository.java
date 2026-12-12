@@ -43,6 +43,11 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
             + "       com.laundry.order.OrderLeg.Status.DONE, com.laundry.order.OrderLeg.Status.INTERRUPTED))\n")
     List<UUID> pastDeadlineNotStarted(Collection<Order.Status> statuses, Instant now);
 
+    /** Mã QR này là vé tủ của đơn giặt hộ. */
+    @Query(value = "select exists (select 1 from locker_assignments where ticket_token_hash = :hash and purpose <> 'FOUND_ITEM')",
+            nativeQuery = true)
+    boolean isLaundryTicket(String hash);
+
     @Query("select o.cancelledAt from Order o where o.customerId = :customerId and o.countsAsViolation = true\n"
             + "  and o.cancelledAt >= :since order by o.cancelledAt\n")
     List<Instant> violationTimes(UUID customerId, Instant since);

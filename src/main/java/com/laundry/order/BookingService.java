@@ -90,9 +90,7 @@ public class BookingService {
             throw new BusinessException(ErrorCode.BOOKING_BANNED, ErrorCode.BOOKING_BANNED.message(),
                     Map.of("until", banned.getBookingBannedUntil().toString()));
         }
-        boolean penalty = ViolationPolicy.penaltyActive(
-                orders.violationTimes(customerId, now.minus(Duration.ofDays(s.getViolationWindowDays() + s.getViolationPenaltyDays()))),
-                now, s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
+        boolean penalty = mustPrepay(customerId, s, now);
         OrderPolicy p = OrderPolicy.from(s, penalty ? 100 : s.getDepositPercent());
 
         AvailabilityService.AdvanceResult avail = availability.advance(service, start, washerId, null);
@@ -391,10 +389,49 @@ public class BookingService {
         return o;
     }
 
+    /** Khách đang bị phạt vì không đến nhiều lần: phải trả đủ 100% lúc đặt. */
+    private boolean mustPrepay(UUID customerId, StoreSettings s, Instant now) {
+        return ViolationPolicy.penaltyActive(
+                orders.violationTimes(customerId, now.minus(Duration.ofDays(s.getViolationWindowDays() + s.getViolationPenaltyDays()))),
+                now, s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
+    }
+
+    /** Điều kiện trả trước khi đặt, để web tính đúng số tiền giữ chỗ (UAT G66). */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class BookingTerms {
+        private final int depositPercent;
+        private final int depositRoundingVnd;
+        private final long minPaymentVnd;
+        private final boolean prepayFull;
+
+        public BookingTerms(int depositPercent, int depositRoundingVnd, long minPaymentVnd, boolean prepayFull) {
+            this.depositPercent = depositPercent;
+            this.depositRoundingVnd = depositRoundingVnd;
+            this.minPaymentVnd = minPaymentVnd;
+            this.prepayFull = prepayFull;
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public BookingTerms terms(UUID customerId) {
+        StoreSettings s = store.settings();
+        boolean full = mustPrepay(customerId, s, clock.instant());
+        OrderPolicy p = OrderPolicy.from(s, full ? 100 : s.getDepositPercent());
+        return new BookingTerms(p.getDepositPercent(), p.getDepositRoundingVnd(), BookingSupport.MIN_PAYMENT_VND, full);
+    }
+
     /** Nhân viên hủy: lỗi cửa hàng thì ghi nhận lỗi cửa hàng (§12); nếu không thì như khách hủy. Không hoàn tiền. */
     @Transactional
     public Order cancelByStaff(UUID orderId, boolean storeFault, String rawReason) {
-        if (isLaundry(orderId)) return laundry.cancelByStaff(orderId, storeFault, rawReason);
+        return cancelByStaff(orderId, storeFault, rawReason, false);
+    }
+
+    /** {@code itemsCleared}: chỉ cho đơn giặt hộ, nhân viên xác nhận không còn đồ của khách ở cửa hàng. */
+    @Transactional
+    public Order cancelByStaff(UUID orderId, boolean storeFault, String rawReason, boolean itemsCleared) {
+        if (isLaundry(orderId)) return laundry.cancelByStaff(orderId, storeFault, rawReason, itemsCleared);
         String reason = Reasons.require(rawReason);
         Optional<Order> found = orders.lock(orderId);
         if (!found.isPresent()) {

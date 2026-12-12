@@ -75,8 +75,11 @@ class OrderLifecycleTest {
         o.setHoldExpiresAt(NOW.plusSeconds(1));
         booking.expireHold(o.getId());
         assertThat(o.getStatus()).isEqualTo(Order.Status.HOLD);
+        o.setHoldExpiresAt(NOW.minusSeconds(29));
+        booking.expireHold(o.getId());
+        assertThat(o.getStatus()).as("tiền về trễ dưới 30 giây vẫn nhận").isEqualTo(Order.Status.HOLD);
 
-        o.setHoldExpiresAt(NOW.minusSeconds(1));
+        o.setHoldExpiresAt(NOW.minusSeconds(31));
         booking.expireHold(o.getId());
         assertThat(o.getStatus()).isEqualTo(Order.Status.EXPIRED);
         assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.UNPAID);
@@ -92,7 +95,11 @@ class OrderLifecycleTest {
         booking.noShow(o.getId());
         assertThat(o.getStatus()).isEqualTo(Order.Status.CONFIRMED);
 
-        o.setCheckinDeadlineAt(NOW.minusSeconds(1));
+        o.setCheckinDeadlineAt(NOW.minusSeconds(29));
+        booking.noShow(o.getId());
+        assertThat(o.getStatus()).isEqualTo(Order.Status.CONFIRMED);
+
+        o.setCheckinDeadlineAt(NOW.minusSeconds(31));
         booking.noShow(o.getId());
         assertThat(o.getStatus()).isEqualTo(Order.Status.NO_SHOW);
         assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.NO_SHOW);

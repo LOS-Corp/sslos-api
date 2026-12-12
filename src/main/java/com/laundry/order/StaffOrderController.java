@@ -64,10 +64,13 @@ public class StaffOrderController {
         private final boolean storeFault;
         @NotBlank
         private final String reason;
+        /** Đơn giặt hộ mà ngăn đã mở: đã trả hết đồ cho khách, hoặc đã kiểm ngăn và không có đồ. */
+        private final boolean itemsCleared;
 
-        public CancelBody(boolean storeFault, String reason) {
+        public CancelBody(boolean storeFault, String reason, boolean itemsCleared) {
             this.storeFault = storeFault;
             this.reason = reason;
+            this.itemsCleared = itemsCleared;
         }
     }
 
@@ -181,7 +184,7 @@ public class StaffOrderController {
     @PostMapping("/api/staff/orders/{id}/cancel")
     @Operation(summary = "Hủy đơn; storeFault = lỗi cửa hàng: không tính vi phạm (không hoàn tiền)")
     public OrderViews.OrderView cancel(@PathVariable UUID id, @Valid @RequestBody CancelBody body) {
-        return views.staff(booking.cancelByStaff(id, body.isStoreFault(), body.getReason()));
+        return views.staff(booking.cancelByStaff(id, body.isStoreFault(), body.getReason(), body.isItemsCleared()));
     }
 
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/stop")

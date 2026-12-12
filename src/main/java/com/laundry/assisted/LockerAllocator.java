@@ -53,6 +53,11 @@ public class LockerAllocator {
         return chosen[1];
     }
 
+    /** Có ít nhất một ngăn trống ở tủ đang kết nối: khách đứng ở tủ gửi đồ ngay được (UAT G36). */
+    public boolean canOpenNow() {
+        return firstOnline(freePerLocker()) != null;
+    }
+
     private UUID[] firstOnline(List<UUID[]> perLocker) {
         for (UUID[] p : perLocker) {
             if (devices.isLockerOnline(p[0])) {

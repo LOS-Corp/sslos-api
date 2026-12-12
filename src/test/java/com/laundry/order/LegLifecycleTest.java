@@ -71,7 +71,11 @@ class LegLifecycleTest {
         runs.expireActivation(leg.getId());
         assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.ACTIVATED);
 
-        leg.setActivationExpiresAt(NOW.minusSeconds(1));
+        leg.setActivationExpiresAt(NOW.minusSeconds(14));
+        runs.expireActivation(leg.getId());
+        assertThat(leg.getStatus()).as("chờ tin STARTED tới trễ").isEqualTo(OrderLeg.Status.ACTIVATED);
+
+        leg.setActivationExpiresAt(NOW.minusSeconds(16));
         runs.expireActivation(leg.getId());
         assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.SCHEDULED);
     }

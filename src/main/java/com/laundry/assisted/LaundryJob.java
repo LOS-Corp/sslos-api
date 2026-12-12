@@ -40,11 +40,11 @@ public class LaundryJob extends AssignedIdEntity<UUID> {
         READY,
         PICKED_UP,
         CANCELLED,
-        /** Quá hạn lưu, xử lý như đồ bỏ quên. */
+        /** Quá hạn lưu miễn phí, nhân viên đã chuyển đồ ra kho: ngăn nhả, phí dừng; chờ khách tới nhân viên nhận (UAT G35). */
         UNCLAIMED;
 
         public boolean terminal() {
-            return this == PICKED_UP || this == CANCELLED || this == UNCLAIMED;
+            return this == PICKED_UP || this == CANCELLED;
         }
     }
 
@@ -83,6 +83,8 @@ public class LaundryJob extends AssignedIdEntity<UUID> {
     private Instant readyAt;
     private Instant freeStorageUntil;
     private long storageFeeAmount;
+    /** Phí lưu tủ mỗi ngày chụp lúc đặt: chủ đổi mức phí không ảnh hưởng đơn đã đặt (UAT G38). */
+    private long storageFeePerDay;
     private Instant pickedUpAt;
     private Instant complaintDeadlineAt;
     private String staffNote;

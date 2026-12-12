@@ -2,6 +2,9 @@ package com.laundry.wallet;
 
 import com.laundry.attachment.AttachmentService;
 import com.laundry.audit.AuditService;
+import com.laundry.common.Money;
+import com.laundry.notification.Notification;
+import com.laundry.notification.NotificationService;
 import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
@@ -39,6 +42,7 @@ public class WithdrawalService {
     private final WalletService wallets;
     private final AttachmentService attachments;
     private final AuditService audit;
+    private final NotificationService notifications;
     private final Clock clock;
 
     @Getter
@@ -90,9 +94,25 @@ public class WithdrawalService {
         WalletWithdrawal w = locked(id);
         if (!w.getUserId().equals(userId)) throw BusinessException.notFound("yêu cầu rút");
         requirePending(w);
+        if (w.getProcessingAt() != null) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Cửa hàng đang chuyển khoản, không hủy được nữa");
+        }
         w.setStatus(WalletWithdrawal.Status.CANCELLED);
         w.setProcessedAt(clock.instant());
         wallets.releaseWithdrawal(userId, w.getAmount(), id);
+        return w;
+    }
+
+    /** Chủ nhận xử lý trước khi chuyển khoản: từ lúc này khách không hủy được. Bấm lại không đổi gì. */
+    @Transactional
+    public WalletWithdrawal start(UUID id) {
+        WalletWithdrawal w = locked(id);
+        requirePending(w);
+        if (w.getProcessingAt() != null) return w;
+        w.setProcessingAt(clock.instant());
+        w.setProcessedBy(Actor.userId());
+        audit.user("WITHDRAWAL_STARTED", "wallet_withdrawal", id.toString(), "Nhận xử lý yêu cầu rút", null,
+                Map.of("amount", w.getAmount()));
         return w;
     }
 
@@ -100,6 +120,9 @@ public class WithdrawalService {
     public WalletWithdrawal complete(UUID id, UUID proofAttachmentId, String transferReference) {
         WalletWithdrawal w = locked(id);
         requirePending(w);
+        if (w.getProcessingAt() == null) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Bấm Nhận xử lý trước khi chuyển khoản");
+        }
         attachments.requireOwned(proofAttachmentId, "WITHDRAWAL", id);
         w.setStatus(WalletWithdrawal.Status.COMPLETED);
         w.setProofAttachmentId(proofAttachmentId);
@@ -110,6 +133,10 @@ public class WithdrawalService {
         audit.user("WITHDRAWAL_COMPLETED", "wallet_withdrawal", id.toString(),
                 "Đã chuyển khoản " + w.getAmount() + " đ", null,
                 Map.of("amount", w.getAmount(), "reference", String.valueOf(transferReference)));
+        String account = w.getBankAccountNumber();
+        notice(w, "Đã chuyển tiền rút ví", "Cửa hàng đã chuyển " + Money.format(w.getAmount()) + " tới tài khoản đuôi "
+                + account.substring(Math.max(0, account.length() - 4)) + "."
+                + (transferReference == null || transferReference.isBlank() ? "" : " Mã giao dịch: " + transferReference.trim() + "."));
         return w;
     }
 
@@ -124,7 +151,13 @@ public class WithdrawalService {
         w.setProcessedAt(clock.instant());
         wallets.releaseWithdrawal(w.getUserId(), w.getAmount(), id);
         audit.user("WITHDRAWAL_REJECTED", "wallet_withdrawal", id.toString(), why, null, Map.of("amount", w.getAmount()));
+        notice(w, "Yêu cầu rút ví bị từ chối", Money.format(w.getAmount()) + " đã trả về ví. Lý do: " + why);
         return w;
+    }
+
+    private void notice(WalletWithdrawal w, String title, String body) {
+        notifications.enqueue(Notification.Type.WITHDRAWAL_UPDATED, null, w.getUserId(), title, body, null,
+                "withdrawal:" + w.getId() + ":" + w.getStatus());
     }
 
     public Page<WalletWithdrawal> mine(UUID userId, int page, int size) {

@@ -234,6 +234,12 @@ public final class OrderControllers {
             return PageResponse.of(found, toView);
         }
 
+        @GetMapping("/api/orders/booking-terms")
+        @Operation(summary = "Tỷ lệ giữ chỗ áp dụng cho khách này, mức làm tròn và mức thu tối thiểu")
+        public BookingService.BookingTerms bookingTerms() {
+            return booking.terms(Actor.userId());
+        }
+
         @GetMapping("/api/orders/{id}")
         public OrderViews.OrderView get(@PathVariable UUID id) {
             return views.view(owned(id), true);

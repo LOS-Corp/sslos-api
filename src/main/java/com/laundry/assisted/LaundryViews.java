@@ -36,7 +36,6 @@ public class LaundryViews {
     private final com.laundry.user.UserRepository users;
     private final LaundryMachineRunRepository runs;
     private final com.laundry.machine.MachineRepository machines;
-    private final com.laundry.store.StoreService store;
 
     @Getter
     @EqualsAndHashCode
@@ -268,7 +267,7 @@ public class LaundryViews {
                 j.getCustomerNote(), j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(),
                 j.getMeasuredWeightKg(), j.getBillableWeightKg(), j.getPricePerKg(), j.getExpressSurchargePercent(), j.getExpressFeeAmount(),
                 j.getMinimumAmount(), j.getQuotedAmount(), j.getDueAt(), j.getReadyAt(), j.getFreeStorageUntil(),
-                store.settings().getLaundryStorageFeePerDay(), j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
+                j.getStorageFeePerDay(), j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
                 withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),
                 acceptedByName,
                 items, tickets, photos(orderId), machineRuns(orderId),

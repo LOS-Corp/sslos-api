@@ -127,9 +127,10 @@ public class CheckInService {
         if (qrToken != null && !qrToken.isBlank()) {
             Optional<Order> byQr = orders.findByQrTokenHash(QrCodes.hash(qrToken));
             if (!byQr.isPresent()) {
+                if (orders.isLaundryTicket(QrCodes.hash(qrToken))) throw new BusinessException(ErrorCode.LAUNDRY_ORDER);
                 throw BusinessException.notFound("đơn của mã QR này");
             }
-            return byQr.get();
+            return selfService(byQr.get());
         }
         if (code == null || phoneLast4 == null || !phoneLast4.matches("\\d{4}")) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Quét QR, hoặc nhập mã đơn và 4 số cuối điện thoại");
@@ -150,6 +151,12 @@ public class CheckInService {
         if (phone == null || !Phones.lastFour(phone).equals(phoneLast4)) {
             throw BusinessException.notFound("đơn");
         }
+        return selfService(o);
+    }
+
+    /** Đơn giặt hộ đi đường quét vé tủ: kiosk gặp mã lỗi này thì tự gọi /locker/scan (UAT G40). */
+    private static Order selfService(Order o) {
+        if (o.getService() == Order.Service.LAUNDRY) throw new BusinessException(ErrorCode.LAUNDRY_ORDER);
         return o;
     }
 

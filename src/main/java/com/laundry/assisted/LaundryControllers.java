@@ -140,9 +140,11 @@ public final class LaundryControllers {
             private final int freeStorageHours;
             private final long storageFeePerDay;
             private final int freeCompartments;
+            /** Có ngăn trống ở tủ đang kết nối: gửi đồ ngay được. */
+            private final boolean lockerOnline;
             private final List<PriceItemView> items;
 
-            public LaundryInfo(boolean enabled, BigDecimal minWeightKg, BigDecimal weightStepKg, Long pricePerKg, Long minimumAmount, int standardHours, int expressHours, long expressFeeVnd, int dropOffWindowMinutes, int freeStorageHours, long storageFeePerDay, int freeCompartments, List<PriceItemView> items) {
+            public LaundryInfo(boolean enabled, BigDecimal minWeightKg, BigDecimal weightStepKg, Long pricePerKg, Long minimumAmount, int standardHours, int expressHours, long expressFeeVnd, int dropOffWindowMinutes, int freeStorageHours, long storageFeePerDay, int freeCompartments, boolean lockerOnline, List<PriceItemView> items) {
                 this.enabled = enabled;
                 this.minWeightKg = minWeightKg;
                 this.weightStepKg = weightStepKg;
@@ -155,6 +157,7 @@ public final class LaundryControllers {
                 this.freeStorageHours = freeStorageHours;
                 this.storageFeePerDay = storageFeePerDay;
                 this.freeCompartments = freeCompartments;
+                this.lockerOnline = lockerOnline;
                 this.items = items;
             }
         }
@@ -176,7 +179,7 @@ public final class LaundryControllers {
                     perKg == null ? null : LaundryPricing.minimumAmount(s.getLaundryMinWeightKg(), perKg, 0),
                     s.getLaundryStandardHours(), s.getLaundryExpressHours(), s.getLaundryExpressFeeVnd(),
                     s.getLaundryDropOffWindowMinutes(), s.getLaundryFreeStorageHours(), s.getLaundryStorageFeePerDay(),
-                    allocator.freeCount(), itemViews);
+                    allocator.freeCount(), allocator.canOpenNow(), itemViews);
         }
 
         @PostMapping("/api/laundry/orders")
@@ -683,6 +686,24 @@ public final class LaundryControllers {
         public JobView pickedUp(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
             laundry.confirmPickedUp(orderId, body.getReason());
             return job(orderId);
+        }
+
+        @PostMapping("/api/staff/laundry-jobs/{orderId}/unclaimed")
+        @Operation(summary = "Quá hạn lưu miễn phí: đã chuyển đồ ra kho, bắt buộc lý do. Nhả ngăn, dừng phí; khách nhận đồ từ nhân viên")
+        public JobView unclaimed(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
+            laundry.markUnclaimed(orderId, body.getReason());
+            return job(orderId);
+        }
+
+        @GetMapping("/api/staff/laundry-jobs/{orderId}/price-items")
+        @Operation(summary = "Bảng giá đơn giữ từ lúc đặt, dùng để báo giá")
+        public List<CustomerLaundryController.PriceItemView> priceItems(@PathVariable UUID orderId) {
+            find(orderId);
+            List<CustomerLaundryController.PriceItemView> result = new ArrayList<>();
+            for (LaundryPriceItem p : laundry.pricesOf(orderId)) {
+                result.add(CustomerLaundryController.PriceItemView.of(p));
+            }
+            return result;
         }
 
         @PostMapping("/api/staff/laundry-jobs/{orderId}/open")

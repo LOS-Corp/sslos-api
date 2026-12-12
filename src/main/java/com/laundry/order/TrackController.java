@@ -53,7 +53,6 @@ public class TrackController {
     private final FoundItemService foundItems;
     private final LaundryJobRepository laundryJobs;
     private final TrackLookup lookup;
-    private final com.laundry.store.StoreService store;
 
     @Getter
     @EqualsAndHashCode
@@ -232,7 +231,7 @@ public class TrackController {
         if (o.getService() == Order.Service.LAUNDRY) {
             Optional<LaundryJob> job = laundryJobs.findById(o.getId());
             if (job.isPresent()) {
-                laundry = TrackLaundry.of(job.get(), store.settings().getLaundryStorageFeePerDay());
+                laundry = TrackLaundry.of(job.get(), job.get().getStorageFeePerDay());
             }
         }
         return new TrackView(o.getCode(), o.getService(), o.getStatus(), o.getScheduledStartAt(),

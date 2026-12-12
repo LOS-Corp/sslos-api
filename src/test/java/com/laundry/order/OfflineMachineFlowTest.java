@@ -94,7 +94,7 @@ class OfflineMachineFlowTest extends OrderFlowTestBase {
         assertThat(support.reservation(l).isActive()).isTrue();
         assertThat(holdNotices(o)).isEqualTo(1);
 
-        o.setCheckinDeadlineAt(Instant.now().minusSeconds(1));
+        o.setCheckinDeadlineAt(Instant.now().minusSeconds(31));
         l.setStartDeadlineAt(o.getCheckinDeadlineAt());
         booking.noShow(o.getId());
         assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.STORE_FAULT);
@@ -121,7 +121,7 @@ class OfflineMachineFlowTest extends OrderFlowTestBase {
         link(w1, Link.RECONNECTING);
         scan(o);
         link(w1, Link.ONLINE);
-        o.setCheckinDeadlineAt(Instant.now().minusSeconds(1));
+        o.setCheckinDeadlineAt(Instant.now().minusSeconds(31));
         l.setStartDeadlineAt(o.getCheckinDeadlineAt());
         booking.noShow(o.getId());
         assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.STORE_FAULT);
@@ -159,6 +159,8 @@ class OfflineMachineFlowTest extends OrderFlowTestBase {
         Order o = order(Order.Service.WASH_DRY, in(-40));
         link(d1, Link.LOST);
         OrderLeg dry = washDone(o, 60);
+        // Giặt xong thì khoảng giữ được nới cho đủ giờ chuyển đồ; giả lập vài phút đã trôi qua: chỉ còn tới phút 60.
+        assertThat(support.tryResize(dry, support.reservation(dry).getStartsAt(), in(60))).isTrue();
         MachineReservation next = support.reserve(d1.getId(), in(60), in(120));
         dry.setStartDeadlineAt(in(-1));
         runs.activateDryerIfDue(dry.getId());

@@ -77,7 +77,8 @@ public class PaymentService {
             }
             for (PaymentIntent i : intents.pending(order.getId())) {
                 boolean samePurpose = i.getPurpose() == purpose
-                        || isOrderPayment(i.getPurpose()) && isOrderPayment(purpose);
+                        || isOrderPayment(i.getPurpose()) && isOrderPayment(purpose)
+                        || isLaundryPayment(i.getPurpose()) && isLaundryPayment(purpose);
                 if (samePurpose) {
                     cancelInternal(i);
                 }
@@ -349,6 +350,15 @@ public class PaymentService {
         }
     }
 
+    /** Khách đang có phiếu còn hạn để trả. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean hasOpenIntent(UUID orderId) {
+        for (PaymentIntent i : intents.pending(orderId)) {
+            if (i.getExpiresAt().isAfter(clock.instant())) return true;
+        }
+        return false;
+    }
+
     /** Hủy riêng một phiếu đang mở (đã khóa đơn). */
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelIntent(UUID intentId) {
@@ -425,6 +435,11 @@ public class PaymentService {
         p.setAmount(amount);
         p.setReceivedAt(now);
         return p;
+    }
+
+    private static boolean isLaundryPayment(PaymentIntent.Purpose p) {
+        return p == PaymentIntent.Purpose.LAUNDRY_MINIMUM || p == PaymentIntent.Purpose.LAUNDRY_BALANCE
+                || p == PaymentIntent.Purpose.STORAGE_FEE;
     }
 
     private static boolean isOrderPayment(PaymentIntent.Purpose p) {

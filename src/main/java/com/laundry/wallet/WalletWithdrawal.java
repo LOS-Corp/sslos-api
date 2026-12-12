@@ -33,6 +33,8 @@ public class WalletWithdrawal extends AssignedIdEntity<UUID> {
     private Status status = Status.PENDING;
     private Instant requestedAt;
     private Instant dueAt;
+    /** Chủ đã bấm "Nhận xử lý", đang chuyển khoản: khách không hủy được nữa (UAT G22). */
+    private Instant processingAt;
     private UUID processedBy;
     private Instant processedAt;
     private String transferReference;
