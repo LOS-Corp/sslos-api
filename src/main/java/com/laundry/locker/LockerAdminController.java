@@ -71,7 +71,7 @@ public class LockerAdminController {
         @Min(1)
         @Max(24)
         private final int count;
-        @Size(max = 500)
+        @Size(max = 255)
         private final String reason;
 
         public SyncCompartments(int count, String reason) {
