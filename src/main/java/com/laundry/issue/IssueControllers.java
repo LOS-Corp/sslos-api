@@ -5,6 +5,7 @@ import com.laundry.audit.AuditLogRepository;
 import com.laundry.audit.AuditService;
 import com.laundry.common.PageResponse;
 import com.laundry.common.Phones;
+import com.laundry.common.Search;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.kiosk.Kiosk;
@@ -48,17 +49,20 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 
 /**
  * Ticket hỗ trợ: khách báo lỗi (tới cửa hàng hoặc Quản trị viên tùy danh mục), nhân viên / chủ cửa hàng gửi yêu cầu lên
- * Quản trị viên. Cửa hàng xử lý ticket gửi cửa hàng; Quản trị viên xem và xử lý mọi ticket.
+ * Quản trị viên. Chủ cửa hàng xử lý ticket gửi cửa hàng, nhân viên nhận việc và ghi chú ở ticket máy / tủ / kiosk; Quản trị
+ * viên xem và xử lý mọi ticket.
  */
 public final class IssueControllers {
 
@@ -91,6 +95,10 @@ public final class IssueControllers {
         private final Long orderPaidAmount;
         /** Mọi câu trả lời, cũ trước; chỉ có ở danh sách của khách ({@code GET /api/issues}), nơi khác null (UAT CU1-09). */
         private List<Reply> replies;
+        /** Nhận việc, trả lời và ghi chú nội bộ, cũ trước; chỉ có ở màn của cửa hàng ({@code /api/staff/issues}), không bao giờ ra khách (DX 11, 14). */
+        private List<HistoryEntry> history;
+        /** Người đang giữ việc; cùng phạm vi với {@link #history}. */
+        private String handledByName;
 
         public IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId, String orderCode, String description, IssueReport.Status status, String response, Instant resolvedAt, Instant createdAt, Instant updatedAt, IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName, String reporterContact, Long orderPaidAmount) {
             this.id = id;
@@ -116,6 +124,35 @@ public final class IssueControllers {
         IssueView withReplies(List<Reply> all) {
             this.replies = all;
             return this;
+        }
+
+        IssueView withHistory(List<HistoryEntry> all, String handler) {
+            this.history = all;
+            this.handledByName = handler;
+            return this;
+        }
+    }
+
+    /** Một việc đã làm với ticket, cho người của cửa hàng xem. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class HistoryEntry {
+        private final Instant at;
+        private final String by;
+        /** true: ghi chú nội bộ, khách không thấy. */
+        private final boolean note;
+        /** Trạng thái sau thao tác; null với ghi chú. */
+        private final IssueReport.Status status;
+        /** Câu trả lời cho khách hoặc nội dung ghi chú; null khi chỉ nhận việc. */
+        private final String text;
+
+        public HistoryEntry(Instant at, String by, boolean note, IssueReport.Status status, String text) {
+            this.at = at;
+            this.by = by;
+            this.note = note;
+            this.status = status;
+            this.text = text;
         }
     }
 
@@ -154,6 +191,21 @@ public final class IssueControllers {
     }
 
     private static final List<IssueReport.Status> OPEN = List.of(IssueReport.Status.OPEN, IssueReport.Status.IN_PROGRESS);
+
+    /** Danh sách ticket theo bộ lọc; có {@code q} thì tìm theo mã yêu cầu, mã đơn hoặc số điện thoại (ít nhất 4 số). */
+    private static Page<IssueReport> find(IssueReportRepository issues, String q, List<IssueReport.Status> statuses,
+                                          Collection<IssueReport.Target> targets, Collection<IssueReport.ReporterRole> reporters,
+                                          Collection<IssueReport.Category> categories, PageRequest page) {
+        boolean searching = q != null && !q.isBlank();
+        // Khách đọc mã thì không biết yêu cầu đã đóng hay chưa: tìm ở mọi trạng thái nếu không chọn trạng thái.
+        Collection<IssueReport.Status> filter = statuses != null && !statuses.isEmpty() ? statuses
+                : searching ? Arrays.asList(IssueReport.Status.values()) : OPEN;
+        if (!searching) {
+            return issues.findByStatusInAndTargetInAndReporterRoleInAndCategoryInOrderByCreatedAtDesc(filter, targets, reporters, categories, page);
+        }
+        String phone = Search.phone(q);
+        return issues.search(filter, targets, reporters, categories, Search.fold(q), phone.matches("\\+?\\d{4,}") ? "%" + phone + "%" : "", page);
+    }
 
     private static PageRequest page(int page, int size, int max) {
         return PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), max));
@@ -194,7 +246,7 @@ public final class IssueControllers {
 
         @PostMapping("/api/issues")
         @ResponseStatus(HttpStatus.CREATED)
-        @Operation(summary = "Báo lỗi máy hoặc sự cố dịch vụ; danh mục ứng dụng / tài khoản / thiết bị tới Quản trị viên, còn lại tới cửa hàng")
+        @Operation(summary = "Báo lỗi máy hoặc sự cố dịch vụ; danh mục ứng dụng / tài khoản tới Quản trị viên, còn lại tới cửa hàng")
         @Transactional
         public IssueView create(@Valid @RequestBody CreateBody body) {
             UUID me = Actor.userId();
@@ -328,26 +380,78 @@ public final class IssueControllers {
 
     @RestController
     @RequiredArgsConstructor
-    @Tag(name = "Chủ cửa hàng · Yêu cầu của khách")
+    @Tag(name = "Cửa hàng · Yêu cầu của khách")
     public static class StaffIssueController {
         private final IssueReportRepository issues;
         private final IssueViews views;
         private final IssueWorkflow workflow;
 
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class NoteBody {
+            @NotBlank(message = "Nhập nội dung ghi chú")
+            @Size(max = REPLY_MAX, message = "Ghi chú tối đa 500 ký tự")
+            private final String note;
+
+            public NoteBody(String note) {
+                this.note = note;
+            }
+        }
+
         @GetMapping("/api/staff/issues")
-        @Operation(summary = "Ticket gửi chủ cửa hàng (yêu cầu hoàn tiền xử lý tay, giặt hộ, dịch vụ), lọc theo trạng thái (bỏ trống = đang mở và đang xử lý)")
+        @Operation(summary = "Ticket gửi cửa hàng, kèm lịch sử xử lý và ghi chú nội bộ. Chủ cửa hàng thấy mọi danh mục; nhân viên chỉ thấy"
+                + " máy, tủ, kiosk. Bỏ trống trạng thái = đang mở và đang xử lý; q = mã yêu cầu, mã đơn hoặc số điện thoại (mọi trạng thái)")
+        @Transactional(readOnly = true)
         public PageResponse<IssueView> list(@RequestParam(required = false) List<IssueReport.Status> status,
+                                            @RequestParam(required = false) String q,
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "30") int size) {
-            requireOwner();
-            List<IssueReport.Status> filter = status == null || status.isEmpty() ? OPEN : status;
-            return PageResponse.of(issues.findByStatusInAndTargetInAndReporterRoleInOrderByCreatedAtDesc(filter,
-                    List.of(IssueReport.Target.STORE), List.of(IssueReport.ReporterRole.values()), page(page, size, 100)),
-                    viewer(views));
+            Page<IssueReport> result = find(issues, q, status, List.of(IssueReport.Target.STORE),
+                    List.of(IssueReport.ReporterRole.values()), visibleCategories(), page(page, size, 100));
+            Map<UUID, IssueView> byId = new HashMap<>();
+            for (IssueView v : views.storeViews(result.getContent())) byId.put(v.getId(), v);
+            return PageResponse.of(result, r -> byId.get(r.getId()));
+        }
+
+        @PostMapping("/api/staff/issues/{id}/take")
+        @Operation(summary = "Nhận việc (OPEN -> IN_PROGRESS): nhân viên với ticket máy / tủ / kiosk, chủ cửa hàng với mọi ticket; đã có"
+                + " người nhận thì báo tên người đó")
+        @Transactional
+        public IssueView take(@PathVariable UUID id) {
+            IssueReport r = visible(issues.lock(id));
+            if (r.getStatus() == IssueReport.Status.IN_PROGRESS) {
+                String name = views.name(r.getHandledBy());
+                throw new BusinessException(ErrorCode.ORDER_STATE, (name == null ? "Người khác" : name) + " đã nhận yêu cầu này");
+            }
+            return storeView(workflow.update(r, IssueReport.Status.IN_PROGRESS, null));
+        }
+
+        @PostMapping("/api/staff/issues/{id}/notes")
+        @Operation(summary = "Ghi chú nội bộ cho ticket đang mở; khách không thấy, không sửa hay xóa được sau khi lưu")
+        @Transactional
+        public IssueView note(@PathVariable UUID id, @Valid @RequestBody NoteBody body) {
+            IssueReport r = visible(issues.lock(id));
+            workflow.note(r, body.getNote());
+            return storeView(r);
+        }
+
+        /** Ticket gửi cửa hàng trong phần việc của người gọi; ngoài phạm vi thì như không có, để nhân viên không dò được. */
+        private static IssueReport visible(Optional<IssueReport> found) {
+            return found.filter(r -> r.getTarget() == IssueReport.Target.STORE && visibleCategories().contains(r.getCategory()))
+                    .orElseThrow(() -> BusinessException.notFound("báo lỗi"));
+        }
+
+        private static Collection<IssueReport.Category> visibleCategories() {
+            return Actor.user().has(Role.OWNER) ? Arrays.asList(IssueReport.Category.values()) : IssueReport.STAFF_CATEGORIES;
+        }
+
+        private IssueView storeView(IssueReport r) {
+            return views.storeViews(List.of(r)).get(0);
         }
 
         @PutMapping("/api/staff/issues/{id}")
-        @Operation(summary = "Nhận xử lý (IN_PROGRESS) hoặc đóng (RESOLVED / REJECTED, bắt buộc trả lời) ticket gửi cửa hàng")
+        @Operation(summary = "Chủ cửa hàng trả lời khách (IN_PROGRESS) hoặc đóng (RESOLVED / REJECTED, bắt buộc trả lời) ticket gửi cửa hàng")
         @Transactional
         public IssueView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
             requireOwner();
@@ -356,7 +460,7 @@ public final class IssueControllers {
                 throw BusinessException.notFound("báo lỗi");
             }
             IssueReport r = found.get();
-            return views.view(workflow.update(r, body.getStatus(), body.getResponse()));
+            return storeView(workflow.update(r, body.getStatus(), body.getResponse()));
         }
     }
 
@@ -370,7 +474,7 @@ public final class IssueControllers {
         };
     }
 
-    /** Ticket gửi cửa hàng là việc quyết định tiền / bồi thường: chỉ Chủ cửa hàng xử lý (nhân viên không thấy). */
+    /** Trả lời khách và đóng ticket là lời hứa của cửa hàng (tiền, bồi thường): chỉ Chủ cửa hàng. */
     private static void requireOwner() {
         if (!Actor.user().has(Role.OWNER)) throw new BusinessException(ErrorCode.FORBIDDEN);
     }
@@ -458,17 +562,18 @@ public final class IssueControllers {
         }
 
         @GetMapping("/api/admin/tickets")
-        @Operation(summary = "Mọi ticket, lọc theo trạng thái (bỏ trống = đang mở và đang xử lý), nơi nhận, người gửi")
+        @Operation(summary = "Mọi ticket, lọc theo trạng thái (bỏ trống = đang mở và đang xử lý), nơi nhận, người gửi; q = mã yêu cầu, mã đơn"
+                + " hoặc số điện thoại (bỏ trống trạng thái = mọi trạng thái)")
         public PageResponse<IssueView> list(@RequestParam(required = false) List<IssueReport.Status> status,
                                             @RequestParam(required = false) List<IssueReport.Target> target,
                                             @RequestParam(required = false) List<IssueReport.ReporterRole> reporter,
+                                            @RequestParam(required = false) String q,
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "20") int size) {
-            return PageResponse.of(issues.findByStatusInAndTargetInAndReporterRoleInOrderByCreatedAtDesc(
-                    status == null || status.isEmpty() ? OPEN : status,
+            return PageResponse.of(find(issues, q, status,
                     target == null || target.isEmpty() ? Arrays.asList(IssueReport.Target.values()) : target,
                     reporter == null || reporter.isEmpty() ? Arrays.asList(IssueReport.ReporterRole.values()) : reporter,
-                    page(page, size, 100)), viewer(views));
+                    Arrays.asList(IssueReport.Category.values()), page(page, size, 100)), viewer(views));
         }
 
         @GetMapping("/api/admin/tickets/summary")
@@ -516,6 +621,17 @@ public final class IssueControllers {
         /** Lý do ghi nhật ký (bắt buộc có) khi nhận xử lý mà không trả lời người gửi; không hiện như một câu trả lời. */
         static final String NO_REPLY = "Nhận xử lý, chưa trả lời";
 
+        /**
+         * Ghi chú nội bộ. Action riêng, không phải ISSUE_UPDATED: mọi ISSUE_UPDATED có lý do đều hiện cho khách như một câu
+         * trả lời ({@link IssueViews#replies}).
+         */
+        static final String NOTED = "ISSUE_NOTED";
+
+        void note(IssueReport r, String text) {
+            if (r.getStatus().closed()) throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu này đã đóng");
+            audit.user(NOTED, "issue_report", r.getId().toString(), text.strip(), null, null);
+        }
+
         IssueReport update(IssueReport r, IssueReport.Status status, String rawResponse) {
             if (r.getStatus().closed()) throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu này đã đóng");
             if (status == IssueReport.Status.OPEN) {
@@ -528,7 +644,8 @@ public final class IssueControllers {
             IssueReport.Status before = r.getStatus();
             r.setStatus(status);
             if (response != null) r.setResponse(response);
-            r.setHandledBy(Actor.userId());
+            // Trả lời thêm trong lúc đang xử lý không đổi người đã nhận việc.
+            if (before != status || r.getHandledBy() == null) r.setHandledBy(Actor.userId());
             if (status.closed()) r.setResolvedAt(clock.instant());
             issues.saveAndFlush(r);
             audit.user("ISSUE_UPDATED", "issue_report", r.getId().toString(), response == null ? NO_REPLY : response, Map.of("status", before),
@@ -583,6 +700,34 @@ public final class IssueControllers {
                         .add(new Reply(log.getOccurredAt(), status, log.getReason()));
             }
             return byIssue;
+        }
+
+        /** Ticket kèm lịch sử xử lý và ghi chú nội bộ: chỉ cho màn của cửa hàng, không dùng cho API của khách. */
+        List<IssueView> storeViews(List<IssueReport> reports) {
+            if (reports.isEmpty()) return List.of();
+            List<String> ids = reports.stream().map(r -> r.getId().toString()).toList();
+            List<AuditLog> logs = auditLogs.findByEntityTypeAndActionInAndEntityIdInOrderById("issue_report",
+                    List.of("ISSUE_UPDATED", IssueWorkflow.NOTED), ids);
+            List<UUID> people = new ArrayList<>();
+            for (AuditLog log : logs) people.add(log.getActorUserId());
+            for (IssueReport r : reports) people.add(r.getHandledBy());
+            Map<UUID, String> names = new HashMap<>();
+            for (User u : users.findAllById(people.stream().filter(Objects::nonNull).distinct().toList())) names.put(u.getId(), u.getFullName());
+            Map<UUID, List<HistoryEntry>> byIssue = new HashMap<>();
+            for (AuditLog log : logs) {
+                boolean note = IssueWorkflow.NOTED.equals(log.getAction());
+                IssueReport.Status status = note ? null
+                        : IssueReport.Status.valueOf(mapper.readTree(log.getAfterData()).path("status").asString());
+                String text = IssueWorkflow.NO_REPLY.equals(log.getReason()) ? null : log.getReason();
+                byIssue.computeIfAbsent(UUID.fromString(log.getEntityId()), k -> new ArrayList<>())
+                        .add(new HistoryEntry(log.getOccurredAt(), names.get(log.getActorUserId()), note, status, text));
+            }
+            return reports.stream().map(r -> view(r).withHistory(byIssue.getOrDefault(r.getId(), List.of()), names.get(r.getHandledBy()))).toList();
+        }
+
+        /** Họ tên tài khoản; null khi không có. */
+        String name(UUID userId) {
+            return userId == null ? null : users.findById(userId).map(User::getFullName).orElse(null);
         }
 
         public IssueView view(IssueReport r) {

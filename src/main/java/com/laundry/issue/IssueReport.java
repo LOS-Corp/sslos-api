@@ -42,17 +42,22 @@ public class IssueReport extends AssignedIdEntity<UUID> {
     /** Nơi nhận: cửa hàng (nhân viên, chủ cửa hàng) hay quản trị hệ thống. */
     public enum Target { STORE, ADMIN }
 
-    /** Việc của chủ cửa hàng: yêu cầu hoàn tiền, đồ giặt hộ (thiếu / hỏng), dịch vụ / nhân viên. */
-    static final Set<Category> STORE_CATEGORIES = Set.of(Category.REFUND, Category.LAUNDRY, Category.SERVICE);
+    /** Việc của Quản trị viên khi khách gửi: ứng dụng / web và tài khoản. Mọi việc khác cửa hàng xử lý được tại chỗ (DX 14). */
+    static final Set<Category> ADMIN_CATEGORIES = Set.of(Category.APP, Category.ACCOUNT);
 
     /**
-     * Nơi nhận: ticket của nhân viên / chủ cửa hàng luôn lên Quản trị viên. Của khách: yêu cầu hoàn tiền, đồ giặt hộ, dịch
-     * vụ tới chủ cửa hàng; mọi vấn đề kỹ thuật (máy, thanh toán, tủ, ứng dụng, tài khoản, thiết bị) và "khác" tới Quản trị
-     * viên.
+     * Ticket của khách mà nhân viên được thấy, nhận việc và ghi chú: máy, tủ, kiosk. Hoàn tiền, thanh toán, giặt hộ, góp ý
+     * dịch vụ / nhân viên và "khác" chỉ Chủ cửa hàng thấy (DX 14).
+     */
+    static final Set<Category> STAFF_CATEGORIES = Set.of(Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE);
+
+    /**
+     * Nơi nhận: ticket của nhân viên / chủ cửa hàng luôn lên Quản trị viên. Của khách: ứng dụng và tài khoản tới Quản trị
+     * viên, mọi việc khác tới cửa hàng.
      */
     public static Target routeFor(Category category, ReporterRole reporter) {
         if (reporter != ReporterRole.CUSTOMER) return Target.ADMIN;
-        return STORE_CATEGORIES.contains(category) ? Target.STORE : Target.ADMIN;
+        return ADMIN_CATEGORIES.contains(category) ? Target.ADMIN : Target.STORE;
     }
 
     @Id

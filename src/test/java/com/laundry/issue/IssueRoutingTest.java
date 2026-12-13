@@ -12,17 +12,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 class IssueRoutingTest {
 
     @Test
-    void refundLaundryAndServiceRequestsGoToTheOwner() {
-        for (IssueReport.Category c : new IssueReport.Category[]{REFUND, LAUNDRY, SERVICE}) {
+    void whatTheStoreCanFixGoesToTheStore() {
+        for (IssueReport.Category c : new IssueReport.Category[]{REFUND, LAUNDRY, SERVICE, MACHINE_ERROR, LOCKER, DEVICE, PAYMENT, OTHER}) {
             assertThat(IssueReport.routeFor(c, CUSTOMER)).as(c.name()).isEqualTo(STORE);
         }
     }
 
     @Test
-    void technicalMattersGoToTheAdmin() {
-        for (IssueReport.Category c : new IssueReport.Category[]{MACHINE_ERROR, PAYMENT, LOCKER, APP, ACCOUNT, DEVICE, OTHER}) {
+    void appAndAccountMattersGoToTheAdmin() {
+        for (IssueReport.Category c : new IssueReport.Category[]{APP, ACCOUNT}) {
             assertThat(IssueReport.routeFor(c, CUSTOMER)).as(c.name()).isEqualTo(ADMIN);
         }
+    }
+
+    /** Nhân viên chỉ thấy việc tại chỗ: không tiền, không góp ý về nhân viên. */
+    @Test
+    void staffOnlySeeMachineLockerAndKioskTickets() {
+        assertThat(IssueReport.STAFF_CATEGORIES).containsExactlyInAnyOrder(MACHINE_ERROR, LOCKER, DEVICE);
     }
 
     @Test
