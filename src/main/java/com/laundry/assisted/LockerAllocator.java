@@ -8,6 +8,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -18,6 +19,7 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -38,24 +40,21 @@ public class LockerAllocator {
     private final Clock clock;
 
     /**
-     * Ngăn đang dùng được, thuộc tủ đã gắn bo, và không có phiếu giữ nào còn hiệu lực. Ưu tiên tủ có bo đang online
-     * (khách ra kiosk là mở được ngay); mọi tủ đều mất kết nối thì vẫn giữ ngăn ở tủ đầu tiên (đơn đặt trước, tới giờ
-     * gửi đồ tủ có thể đã online lại; nếu chưa, kiosk báo gặp nhân viên).
+     * Ngăn trống đầu tiên ở tủ đang kết nối (khách đứng ở tủ là mở được ngay). Không giữ ngăn ở tủ mất kết nối: mọi tủ mất
+     * kết nối và tủ đã đầy là hai lỗi khác nhau để khách biết nên gặp nhân viên hay quay lại sau.
      */
     public UUID freeCompartment() {
-        List<UUID[]> perLocker = freePerLocker();
-        if (perLocker.isEmpty()) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Tủ locker đã hết ngăn trống");
-        // Tủ đầu tiên có bo online; không có tủ nào online thì lấy tủ đầu tiên.
-        UUID[] chosen = firstOnline(perLocker);
-        if (chosen == null) {
-            chosen = perLocker.get(0);
+        UUID[] chosen = firstOnline(freePerLocker());
+        if (chosen != null) return chosen[1];
+        if (!anyLockerOnline()) {
+            throw new BusinessException(ErrorCode.DEVICE_NOT_CONNECTED, "Tủ đang mất kết nối, mời gặp nhân viên");
         }
-        return chosen[1];
+        throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Tủ đang hết ngăn trống, vui lòng thử lại sau");
     }
 
-    /** Có ít nhất một ngăn trống ở tủ đang kết nối: khách đứng ở tủ gửi đồ ngay được (UAT G36). */
-    public boolean canOpenNow() {
-        return firstOnline(freePerLocker()) != null;
+    /** Có ít nhất một tủ đang dùng được và đang kết nối (không xét còn ngăn trống hay không). */
+    public boolean anyLockerOnline() {
+        return !onlineLockers().isEmpty();
     }
 
     private UUID[] firstOnline(List<UUID[]> perLocker) {
@@ -90,22 +89,8 @@ public class LockerAllocator {
      * các tủ đang kết nối, phần còn lại luôn dành cho giặt hộ (quyết định 13/12/2026).
      */
     public String foundItemRefusal() {
-        String sql = "select l.id, count(*) from locker_compartments c\n"
-                + "join lockers l on l.id = c.locker_id\n"
-                + "join devices d on d.locker_id = l.id and d.link_state = 'BOUND'\n"
-                + "where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE' group by l.id\n";
-        List<Object[]> lockers = jdbc.query(sql, new RowMapper<Object[]>() {
-            @Override
-            public Object[] mapRow(ResultSet rs, int rowNum) throws SQLException {
-                return new Object[]{rs.getObject(1, UUID.class), rs.getInt(2)};
-            }
-        });
         int connected = 0;
-        for (Object[] locker : lockers) {
-            if (devices.isLockerOnline((UUID) locker[0])) {
-                connected += (Integer) locker[1];
-            }
-        }
+        for (int[] locker : onlineLockers()) connected += locker[0];
         if (connected == 0) return "Tủ đồ đang mất kết nối";
         int limit = connected / 2;
         if (limit == 0) return "Tủ chỉ còn 1 ngăn, để dành cho giặt hộ";
@@ -117,15 +102,48 @@ public class LockerAllocator {
         return firstOnline(freePerLocker()) == null ? "Tủ đồ đã hết ngăn trống" : null;
     }
 
-    /** Số ngăn còn trống (để hiện cho khách trước khi đặt). */
+    /** Số ngăn khách đặt được ngay lúc này: ngăn trống ở các tủ đang kết nối. */
     public int freeCount() {
-        String sql = "select count(*) from locker_compartments c\n"
+        int free = 0;
+        for (int[] locker : onlineLockers()) free += locker[1];
+        return free;
+    }
+
+    /** {số ngăn dùng được, số ngăn còn trống} của từng tủ đang dùng được và đang kết nối. */
+    private List<int[]> onlineLockers() {
+        String sql = "select l.id, count(*), count(*) filter (where not exists (select 1 from locker_assignments a\n"
+                + "  where a.compartment_id = c.id and a.active)) from locker_compartments c\n"
                 + "join lockers l on l.id = c.locker_id\n"
                 + "join devices d on d.locker_id = l.id and d.link_state = 'BOUND'\n"
-                + "where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE'\n"
-                + "  and not exists (select 1 from locker_assignments a where a.compartment_id = c.id and a.active)\n";
-        Integer n = jdbc.queryForObject(sql, Integer.class);
-        return n == null ? 0 : n;
+                + "where c.admin_status = 'ACTIVE' and l.admin_status = 'ACTIVE' group by l.id\n";
+        List<int[]> online = new ArrayList<>();
+        jdbc.query(sql, new RowCallbackHandler() {
+            @Override
+            public void processRow(ResultSet rs) throws SQLException {
+                if (devices.isLockerOnline(rs.getObject(1, UUID.class))) {
+                    online.add(new int[]{rs.getInt(2), rs.getInt(3)});
+                }
+            }
+        });
+        return online;
+    }
+
+    /**
+     * Ngăn đang giữ nằm ở tủ mất kết nối: chuyển phiếu sang ngăn trống ở tủ đang kết nối, vé QR giữ nguyên. Chỉ dùng cho
+     * phiếu chưa từng mở ngăn (ngăn cũ chắc chắn chưa có đồ). Trả về false khi tủ đang giữ vẫn kết nối hoặc không còn ngăn
+     * nào để chuyển.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean moveToOnlineLocker(LockerAssignment a) {
+        if (a.getOpenCount() > 0 || devices.isLockerOnline(place(a.getCompartmentId()).getLockerId())) return false;
+        UUID[] chosen = firstOnline(freePerLocker());
+        if (chosen == null) return false;
+        UUID old = a.getCompartmentId();
+        a.setCompartmentId(chosen[1]);
+        assignments.saveAndFlush(a);
+        realtime.compartmentChanged(old, "RELEASED");
+        realtime.compartmentChanged(chosen[1], "ASSIGNED");
+        return true;
     }
 
     /** Giữ một ngăn trống cho đơn từ {@code startsAt}, vé có hiệu lực trong [validFrom, validUntil]. */

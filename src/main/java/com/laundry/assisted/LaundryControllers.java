@@ -78,6 +78,7 @@ public final class LaundryControllers {
         @EqualsAndHashCode
         @ToString
         public static final class CreateBody {
+            /** Chỉ còn để từ chối app / web bản cũ gửi giờ hẹn; bản mới bỏ trống. */
             private final Instant dropOffAt;
             private final boolean express;
             private final boolean ironingRequested;
@@ -139,8 +140,9 @@ public final class LaundryControllers {
             private final int dropOffWindowMinutes;
             private final int freeStorageHours;
             private final long storageFeePerDay;
+            /** Số ngăn đặt được ngay: ngăn trống ở tủ đang kết nối. */
             private final int freeCompartments;
-            /** Có ngăn trống ở tủ đang kết nối: gửi đồ ngay được. */
+            /** Có tủ đang kết nối. False: mọi tủ mất kết nối, {@code freeCompartments} = 0. */
             private final boolean lockerOnline;
             private final List<PriceItemView> items;
 
@@ -179,15 +181,16 @@ public final class LaundryControllers {
                     perKg == null ? null : LaundryPricing.minimumAmount(s.getLaundryMinWeightKg(), perKg, 0),
                     s.getLaundryStandardHours(), s.getLaundryExpressHours(), s.getLaundryExpressFeeVnd(),
                     s.getLaundryDropOffWindowMinutes(), s.getLaundryFreeStorageHours(), s.getLaundryStorageFeePerDay(),
-                    allocator.freeCount(), allocator.canOpenNow(), itemViews);
+                    allocator.freeCount(), allocator.anyLockerOnline(), itemViews);
         }
 
         @PostMapping("/api/laundry/orders")
         @ResponseStatus(HttpStatus.CREATED)
-        @Operation(summary = "Đặt giặt hộ: giữ một ngăn tủ cho giờ gửi đồ (bỏ trống = ngay), giữ chỗ 5 phút để trả "
+        @Operation(summary = "Đặt giặt hộ gửi ngay: giữ một ngăn ở tủ đang kết nối (không nhận hẹn giờ), giữ chỗ 5 phút để trả "
                 + "tiền mức tối thiểu qua POST /api/orders/{id}/payments. Vé gửi đồ nằm ở order.laundry.tickets")
         public OrderViews.OrderView create(@Valid @RequestBody CreateBody body) {
-            Order o = laundry.create(Actor.userId(), body.getDropOffAt(), body.isExpress(), body.isIroningRequested(), body.getNote());
+            laundry.requireDropOffNow(body.getDropOffAt());
+            Order o = laundry.create(Actor.userId(), body.isExpress(), body.isIroningRequested(), body.getNote());
             return views.view(o, true);
         }
     }
@@ -518,6 +521,12 @@ public final class LaundryControllers {
                     out.add(new AttentionItem(j.getOrderId(), orderCode(j.getOrderId()), j.getStage(),
                             "Đã mở ngăn nhưng tủ chưa ghi nhận khách bỏ đồ: kiểm tra ngăn rồi xác nhận",
                             a.getLastOpenedAt()));
+                    continue;
+                }
+                Instant fault = laundry.lockerFaultAt(j.getOrderId());
+                if (fault != null) {
+                    out.add(new AttentionItem(j.getOrderId(), orderCode(j.getOrderId()), j.getStage(),
+                            "Khách tới gửi đồ nhưng tủ không mở được: liên hệ khách để nhận đồ tại quầy hoặc hủy đơn", fault));
                 }
             }
             for (LaundryJob j : jobs.findByStageIn(EnumSet.of(LaundryJob.Stage.DROPPED_OFF, LaundryJob.Stage.RECEIVED,

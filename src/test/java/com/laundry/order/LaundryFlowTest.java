@@ -1,14 +1,17 @@
 package com.laundry.order;
 
+import com.laundry.assisted.LaundryControllers;
 import com.laundry.assisted.LaundryJob;
 import com.laundry.assisted.LaundryJobRepository;
 import com.laundry.assisted.LaundryPriceItem;
 import com.laundry.assisted.LaundryService;
+import com.laundry.assisted.LockerAllocator;
 import com.laundry.assisted.LockerAssignment;
 import com.laundry.assisted.LockerAssignmentRepository;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.device.DeviceCommandService;
+import com.laundry.device.link.DeviceNotConnectedException;
 import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentIntentRepository;
 import com.laundry.payment.PaymentService;
@@ -42,6 +45,12 @@ class LaundryFlowTest extends OrderFlowTestBase {
     LaundryJobRepository jobs;
     @Autowired
     LockerAssignmentRepository assignments;
+    @Autowired
+    LockerAllocator allocator;
+    @Autowired
+    LaundryControllers.CustomerLaundryController customerApi;
+    @Autowired
+    LaundryControllers.StaffLaundryController staffApi;
     @Autowired
     PaymentService payments;
     @Autowired
@@ -89,7 +98,7 @@ class LaundryFlowTest extends OrderFlowTestBase {
 
     /** Đơn app đã trả mức tối thiểu 60.000 đ, vé gửi đồ còn hiệu lực. */
     private Order paidOrder() {
-        Order o = laundry.create(customer, null, false, false, null);
+        Order o = laundry.create(customer, false, false, null);
         PaymentIntent i = laundry.pay(customer, o.getId(), false);
         payments.onGatewayPaid(i.getPayosOrderCode(), i.getGatewayAmount(), "FT-" + i.getPayosOrderCode(), null, null, null, null);
         assertThat(o.getStatus()).isEqualTo(Order.Status.CONFIRMED);
@@ -294,7 +303,119 @@ class LaundryFlowTest extends OrderFlowTestBase {
         when(devices.isLockerOnline(lockerId)).thenReturn(false);
         assertThatThrownBy(() -> laundry.createAtKiosk(kiosk, "0901234567", false, false, null))
                 .hasMessage("Tủ đang mất kết nối, mời gặp nhân viên");
-        assertThatThrownBy(() -> laundry.create(customer, null, false, false, null)).isInstanceOf(BusinessException.class);
+        assertThat(allocator.freeCount()).isZero();
+        assertThat(allocator.anyLockerOnline()).isFalse();
+        assertThatThrownBy(() -> laundry.create(customer, false, false, null)).isInstanceOf(BusinessException.class);
+    }
+
+    /** Tủ thứ hai với {@code compartments} ngăn, đang kết nối. */
+    private UUID secondLocker(int compartments) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("insert into lockers (id, code, name) values (?, 'T99', 'Tủ test 2')", id);
+        for (int no = 1; no <= compartments; no++) {
+            jdbc.update("insert into locker_compartments (locker_id, compartment_no) values (?, ?)", id, no);
+        }
+        jdbc.update("insert into devices (id, device_type, public_key, key_fingerprint, link_state, locker_id)"
+                + " values ('ESP-0000000000F3', 'LOCKER', 'k', 'TEST', 'BOUND', ?)", id);
+        when(devices.isLockerOnline(id)).thenReturn(true);
+        return id;
+    }
+
+    private String compartment(Order o) {
+        return allocator.place(ticket(o, LockerAssignment.Purpose.DROP_OFF).getCompartmentId()).label();
+    }
+
+    private void deadlinePassed(Order o) {
+        LaundryJob j = job(o);
+        j.setDropOffDeadlineAt(in(-5));
+        jobs.saveAndFlush(j);
+        laundry.dropOffExpired(o.getId());
+    }
+
+    private List<String> attention(Order o) {
+        List<String> messages = new java.util.ArrayList<>();
+        for (LaundryControllers.StaffLaundryController.AttentionItem i : staffApi.attention()) {
+            if (i.getOrderId().equals(o.getId())) messages.add(i.getProblem());
+        }
+        return messages;
+    }
+
+    @Test
+    void aPreBookedDropOffIsRefused() {
+        assertThatThrownBy(() -> customerApi.create(new LaundryControllers.CustomerLaundryController.CreateBody(in(120), false, false, null)))
+                .hasMessageContaining("không còn nhận hẹn giờ")
+                .satisfies(e -> assertThat(((BusinessException) e).code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+        assertThat(allocator.freeCount()).isEqualTo(2);
+
+        Order o = laundry.create(customer, false, false, null);
+        assertThat(job(o).getDropOffDeadlineAt()).isEqualTo(o.getScheduledStartAt().plusSeconds(
+                60L * jdbc.queryForObject("select laundry_drop_off_window_minutes from store_settings", Integer.class)));
+    }
+
+    @Test
+    void onlyCompartmentsThatOpenNowCanBeBooked() {
+        when(devices.isLockerOnline(lockerId)).thenReturn(false);
+        UUID second = secondLocker(1);
+        assertThat(allocator.freeCount()).isEqualTo(1);
+        Order o = paidOrder();
+        assertThat(compartment(o)).isEqualTo("T99-1");
+
+        assertThat(allocator.freeCount()).isZero();
+        assertThat(allocator.anyLockerOnline()).isTrue();
+        assertThatThrownBy(() -> laundry.create(customer, false, false, null))
+                .as("tủ khác mất kết nối, tủ đang kết nối đã đầy").hasMessageContaining("hết ngăn trống");
+
+        received(o);
+        assertThat(allocator.freeCount()).as("nhân viên lấy đồ ra thì ngăn nhả").isEqualTo(1);
+        assertThat(compartment(paidOrder())).as("khách sau đặt được đúng ngăn đó").isEqualTo("T99-1");
+        when(devices.isLockerOnline(second)).thenReturn(false);
+    }
+
+    @Test
+    void theTicketMovesToAnotherLockerWhenItsOwnGoesOffline() {
+        Order o = paidOrder();
+        assertThat(compartment(o)).isEqualTo("T9-1");
+        String token = qr.lockerTicketToken(ticket(o, LockerAssignment.Purpose.DROP_OFF).getId());
+        when(devices.isLockerOnline(lockerId)).thenReturn(false);
+        secondLocker(1);
+
+        LaundryService.LockerScan s = laundry.scan(kiosk, token, null, null);
+        assertThat(s.getOutcome()).isEqualTo(LaundryService.LockerOutcome.OPENED);
+        assertThat(s.getCompartment()).isEqualTo("T99-1");
+        assertThat(s.getMessage()).contains("T99-1");
+        assertThat(compartment(o)).isEqualTo("T99-1");
+        assertThat(allocator.freeCount()).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from order_events where order_id = ? and event_type = 'LOCKER_COMPARTMENT_CHANGED'",
+                Integer.class, o.getId())).isEqualTo(1);
+
+        // Đã mở ngăn (có thể đã có đồ): không chuyển phiếu đi nữa dù tủ rớt.
+        when(devices.isLockerOnline(any())).thenReturn(false);
+        when(devices.isLockerOnline(lockerId)).thenReturn(true);
+        laundry.scan(kiosk, token, null, null);
+        assertThat(compartment(o)).isEqualTo("T99-1");
+    }
+
+    @Test
+    void aCustomerStoppedByALockerFaultIsNotANoShow() {
+        Order o = paidOrder();
+        when(devices.isLockerOnline(lockerId)).thenReturn(false);
+        when(devices.send(any(), any())).thenThrow(new DeviceNotConnectedException("Tủ đang mất kết nối"));
+        assertThat(attention(o)).isEmpty();
+        for (int i = 0; i < 2; i++) {
+            assertThat(scan(o, LockerAssignment.Purpose.DROP_OFF).getOutcome()).isEqualTo(LaundryService.LockerOutcome.LOCKER_PROBLEM);
+        }
+        assertThat(jdbc.queryForObject("select count(*) from order_events where order_id = ? and event_type = 'LOCKER_OPEN_FAILED'",
+                Integer.class, o.getId())).as("thử lại nhiều lần chỉ ghi một lần").isEqualTo(1);
+        assertThat(attention(o)).singleElement().asString().contains("tủ không mở được");
+
+        deadlinePassed(o);
+        assertThat(o.getStatus()).isEqualTo(Order.Status.CONFIRMED);
+        assertThat(ticket(o, LockerAssignment.Purpose.DROP_OFF).isActive()).isTrue();
+
+        booking.cancelByStaff(o.getId(), true, "Tủ mất kết nối", false);
+        assertThat(o.getStatus()).isEqualTo(Order.Status.CANCELLED);
+        assertThat(ticket(o, LockerAssignment.Purpose.DROP_OFF).isActive()).isFalse();
+        assertThat(attention(o)).isEmpty();
     }
 
     @Test

@@ -42,12 +42,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -111,10 +111,21 @@ public class LaundryService {
     // Khách đặt và trả tiền
     // ==================================================================================
 
-    /** Khách đặt giặt hộ trên app / web: giữ một ngăn tủ cho giờ gửi đồ, giữ chỗ 5 phút để trả mức tối thiểu. */
+    /**
+     * Khách đặt giặt hộ trên app / web để gửi đồ ngay: giữ một ngăn ở tủ đang kết nối, giữ chỗ 5 phút để trả mức tối thiểu.
+     * Không nhận hẹn giờ (quyết định 13/12/2026): phiếu giữ ngăn từ lúc đặt, đơn hẹn xa khóa ngăn của khách gửi ngay.
+     */
     @Transactional
-    public Order create(UUID customerId, Instant dropOffAt, boolean express, boolean ironingRequested, String note) {
-        return book(customerId, null, null, dropOffAt, express, ironingRequested, note);
+    public Order create(UUID customerId, boolean express, boolean ironingRequested, String note) {
+        return book(customerId, null, null, express, ironingRequested, note);
+    }
+
+    /** App / web bản cũ còn gửi giờ hẹn: từ chối, không tự đổi thành đơn gửi ngay vì khách chưa sẵn đồ. */
+    public void requireDropOffNow(Instant dropOffAt) {
+        if (dropOffAt != null && dropOffAt.isAfter(clock.instant().plus(Duration.ofMinutes(1)))) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "Giặt hộ không còn nhận hẹn giờ. Mời bạn tải lại trang và đặt khi sẵn sàng gửi đồ.");
+        }
     }
 
     @Getter
@@ -149,7 +160,7 @@ public class LaundryService {
         } catch (RuntimeException e) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, Phones.INVALID);
         }
-        Order o = book(null, kioskId, phone, null, express, ironingRequested, note);
+        Order o = book(null, kioskId, phone, express, ironingRequested, note);
         PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.LAUNDRY_MINIMUM, o.getDepositAmount(), false,
                 o.getHoldExpiresAt());
         String compartment = null;
@@ -177,34 +188,24 @@ public class LaundryService {
     private static final DateTimeFormatter CLOSURE_TIME = DateTimeFormatter.ofPattern("HH:mm dd/MM");
 
     /**
-     * UAT CU1-10: giờ gửi đồ giặt hộ không được rơi vào lịch nghỉ của cửa hàng (cả "Gửi ngay" lúc đang nghỉ).
-     * Câu báo nêu khoảng nghỉ theo giờ cửa hàng để khách chọn giờ khác.
+     * UAT CU1-10: không nhận đơn giặt hộ khi cửa hàng đang trong lịch nghỉ. Câu báo nêu khoảng nghỉ theo giờ cửa hàng để
+     * khách biết khi nào quay lại.
      */
-    static void requireNotClosed(StoreCalendar calendar, Instant dropOffAt) {
-        StoreCalendar.Closure c = calendar.closureAt(dropOffAt);
+    static void requireNotClosed(StoreCalendar calendar, Instant at) {
+        StoreCalendar.Closure c = calendar.closureAt(at);
         if (c == null) return;
         ZoneId zone = calendar.zone();
         throw new BusinessException(ErrorCode.STORE_CLOSED, "Cửa hàng nghỉ từ " + CLOSURE_TIME.format(c.getStartsAt().atZone(zone))
-                + " đến " + CLOSURE_TIME.format(c.getEndsAt().atZone(zone)) + ". Chọn giờ gửi đồ khác.");
+                + " đến " + CLOSURE_TIME.format(c.getEndsAt().atZone(zone)) + ". Mời bạn đặt lại sau.");
     }
 
     /** {@code kioskId} khác null: đơn đặt ngay tại kiosk (khách vãng lai, {@code guestPhone}). */
-    private Order book(UUID customerId, UUID kioskId, String guestPhone, Instant dropOffAt, boolean express,
-                       boolean ironingRequested, String note) {
+    private Order book(UUID customerId, UUID kioskId, String guestPhone, boolean express, boolean ironingRequested, String note) {
         support.lockSchedule();
         StoreSettings s = store.settings();
         if (!s.isLaundryServiceEnabled()) throw new BusinessException(ErrorCode.SERVICE_DISABLED);
         Instant now = clock.instant();
-        Instant t = dropOffAt == null ? now : dropOffAt.truncatedTo(ChronoUnit.MINUTES);
-        if (t.isBefore(now.minus(Duration.ofMinutes(1)))) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ gửi đồ đã qua");
-        }
-        if (t.isBefore(now)) t = now;
-        if (t.isAfter(now.plus(Duration.ofHours(s.getMaxAdvanceBookingHours())))) {
-            throw new BusinessException(ErrorCode.ADVANCE_LIMIT,
-                    "Chỉ đặt trước tối đa " + s.getMaxAdvanceBookingHours() + " giờ");
-        }
-        requireNotClosed(store.calendar(), t);
+        requireNotClosed(store.calendar(), now);
         if (customerId != null) {
             Optional<User> customer = users.findById(customerId);
             if (customer.isPresent() && customer.get().bookingBanned(now)) {
@@ -217,14 +218,11 @@ public class LaundryService {
         if (perKg == null) {
             throw new BusinessException(ErrorCode.SERVICE_DISABLED, "Cửa hàng chưa đặt giá giặt hộ theo kg");
         }
-        // Gửi ngay thì khách đang đứng ở tủ: tủ mất kết nối không mở được ngăn nên không thu tiền (UAT G36). Đặt trước thì
-        // tới giờ gửi tủ có thể đã kết nối lại.
-        if (dropOffAt == null && !allocator.canOpenNow() && allocator.freeCount() > 0) {
-            throw new BusinessException(ErrorCode.DEVICE_NOT_CONNECTED, "Tủ đang mất kết nối, mời gặp nhân viên");
-        }
+        // Không có ngăn mở được ngay thì dừng trước khi thu tiền (UAT G36): hết ngăn hoặc mọi tủ mất kết nối.
+        allocator.freeCompartment();
         long expressFee = express ? s.getLaundryExpressFeeVnd() : 0;
         long minimum = LaundryPricing.minimumAmount(s.getLaundryMinWeightKg(), perKg.getUnitPrice(), expressFee);
-        Instant deadline = t.plus(Duration.ofMinutes(s.getLaundryDropOffWindowMinutes()));
+        Instant deadline = now.plus(Duration.ofMinutes(s.getLaundryDropOffWindowMinutes()));
 
         Order o = new Order();
         String code;
@@ -239,9 +237,9 @@ public class LaundryService {
         o.setCustomerId(customerId);
         o.setKioskId(kioskId);
         o.setGuestPhone(guestPhone);
-        o.setScheduledStartAt(t);
+        o.setScheduledStartAt(now);
         o.setHoldExpiresAt(now.plus(PAY_WINDOW));
-        o.setCheckinOpensAt(t);
+        o.setCheckinOpensAt(now);
         o.setPolicySnapshot(support.json(OrderPolicy.from(s, 100)));
         o.setTotalAmount(minimum);
         o.setDepositAmount(minimum);
@@ -262,9 +260,9 @@ public class LaundryService {
         // Bảng giá của lúc đặt: báo giá sau khi cân dùng đúng các mức này (UAT G38).
         jdbc.update("insert into laundry_job_prices (order_id, price_item_id, code, name, category, unit_price, display_order, base)\n"
                 + "select ?, id, code, name, category, unit_price, display_order, base from laundry_price_items where active", o.getId());
-        LockerAssignment a = allocator.assign(o.getId(), LockerAssignment.Purpose.DROP_OFF, t, t, deadline);
+        LockerAssignment a = allocator.assign(o.getId(), LockerAssignment.Purpose.DROP_OFF, now, now, deadline);
         events.record(o.getId(), "CREATED", null, Order.Status.HOLD, Map.of("channel", o.getChannel().name(), "service", "LAUNDRY",
-                "dropOffAt", t.toString(), "express", express, "minimum", minimum,
+                "dropOffAt", now.toString(), "express", express, "minimum", minimum,
                 "compartment", allocator.place(a.getCompartmentId()).label()));
         return o;
     }
@@ -326,8 +324,8 @@ public class LaundryService {
                 return;
             }
             notifications.order(o, Notification.Type.ORDER_CONFIRMED, "Đặt giặt hộ thành công",
-                    "Đơn " + o.getCode() + ": mời bạn quét vé gửi đồ tại kiosk từ " + hhmm(o.getScheduledStartAt())
-                            + " đến " + hhmm(j.getDropOffDeadlineAt()) + "." + where
+                    "Đơn " + o.getCode() + ": mời bạn quét vé gửi đồ tại kiosk trước "
+                            + hhmm(j.getDropOffDeadlineAt()) + "." + where
                             + " Đã nhận " + Money.format(o.getPaidAmount()) + ".", null);
             return;
         }
@@ -454,7 +452,20 @@ public class LaundryService {
                 || !clock.instant().isAfter(j.getDropOffDeadlineAt())) return;
         // Ngăn đã mở: có thể đã có đồ. Không nhả ngăn cho khách khác; mục "cần xử lý" nhắc nhân viên kiểm ngăn (UAT G8).
         if (dropOffOpened(orderId)) return;
+        // Khách đã tới nhưng tủ không mở được: không phải khách vắng mặt, chờ nhân viên xử lý.
+        if (lockerFaultAt(orderId) != null) return;
         close(o, j, Order.CancellationKind.NO_SHOW, Order.Status.NO_SHOW, "Không gửi đồ đúng hạn", null);
+    }
+
+    /**
+     * Lần đầu khách tới gửi đồ mà tủ không mở được, khi ngăn gửi đồ vẫn chưa mở lần nào; null = không có. Mục "cần xử lý"
+     * của nhân viên dùng mốc này.
+     */
+    public Instant lockerFaultAt(UUID orderId) {
+        if (dropOffOpened(orderId)) return null;
+        Timestamp at = jdbc.queryForObject("select min(created_at) from order_events where order_id = ? and event_type = 'LOCKER_OPEN_FAILED'",
+                Timestamp.class, orderId);
+        return at == null ? null : at.toInstant();
     }
 
     /** Đồ đã sẵn sàng quá thời gian lưu miễn phí: cập nhật phí lưu tủ vào tổng tiền đơn. */
@@ -526,6 +537,8 @@ public class LaundryService {
     /** Khách quét vé locker (hoặc nhập mã đơn + 4 số cuối điện thoại) tại kiosk. */
     @Transactional
     public LockerScan scan(UUID kioskId, String ticketToken, String orderCode, String phoneLast4) {
+        // Quét gửi đồ có thể phải đổi ngăn: khóa lịch trước đơn, cùng thứ tự với các luồng khác.
+        support.lockSchedule();
         Found lookup = findTicket(ticketToken, orderCode, phoneLast4);
         if (lookup.ticket == null) {
             return lookup.job.getStage() == LaundryJob.Stage.UNCLAIMED ? inStorage(lookup.order.getId())
@@ -556,6 +569,13 @@ public class LaundryService {
             if (a.getValidUntil() != null && now.isAfter(a.getValidUntil())) {
                 return new LockerScan(LockerOutcome.EXPIRED, o, a.getPurpose(), compartment, a.getValidUntil(), null,
                         "Đã hết giờ gửi đồ, mời gặp nhân viên");
+            }
+            // Tủ giữ ngăn mất kết nối sau khi đặt: đổi sang ngăn trống ở tủ khác, khách vẫn dùng vé đang cầm.
+            if (allocator.moveToOnlineLocker(a)) {
+                String from = compartment;
+                compartment = allocator.place(a.getCompartmentId()).label();
+                events.record(o.getId(), "LOCKER_COMPARTMENT_CHANGED", o.getStatus(), o.getStatus(),
+                        Map.of("from", from, "to", compartment));
             }
             return openForScan(o, a, OPEN_DROP_OFF, kioskId, compartment, "Ngăn " + compartment
                     + " đã mở, mời bỏ đồ vào rồi đóng cửa");
@@ -591,6 +611,11 @@ public class LaundryService {
         try {
             open(a, purpose, DeviceCommand.Source.KIOSK, kioskId, null);
         } catch (DeviceNotConnectedException e) {
+            // Khách thử lại nhiều lần chỉ ghi một lần.
+            if (!events.has(o.getId(), "LOCKER_OPEN_FAILED")) {
+                events.record(o.getId(), "LOCKER_OPEN_FAILED", o.getStatus(), o.getStatus(),
+                        Map.of("purpose", purpose, "problem", e.getMessage()));
+            }
             return new LockerScan(LockerOutcome.LOCKER_PROBLEM, o, a.getPurpose(), compartment, null, null,
                     "Tủ đang mất kết nối, mời gặp nhân viên");
         }
