@@ -1,5 +1,6 @@
 package com.laundry.order;
 
+import com.laundry.assisted.LaundryService;
 import com.laundry.assisted.LockerAllocator;
 import com.laundry.assisted.LockerAssignment;
 import com.laundry.assisted.LockerAssignmentRepository;
@@ -195,7 +196,8 @@ public class FoundItemLocker {
                 reason, null, a.getId(), kioskId));
         a.setOpenCount(a.getOpenCount() + 1);
         a.setLastOpenedAt(clock.instant());
-        events.record(a.getOrderId(), "LOCKER_OPENED", null, null, Map.of("compartment", place.label(), "purpose", purpose));
+        events.record(a.getOrderId(), "LOCKER_OPENED", null, null,
+                LaundryService.openedData(place.label(), purpose, source));
     }
 
     /**

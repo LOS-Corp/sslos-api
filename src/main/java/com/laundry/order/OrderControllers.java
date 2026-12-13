@@ -82,6 +82,7 @@ public final class OrderControllers {
         private final OrderRepository orders;
         private final OrderViews views;
         private final MachineRunService runs;
+        private final FoundItemService foundItems;
 
         @Getter
         @EqualsAndHashCode
@@ -321,6 +322,21 @@ public final class OrderControllers {
         @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": kết thúc phần lấy đồ sớm, máy nhường ngay cho khách sau")
         public void unloaded(@PathVariable UUID id) {
             runs.unloadedByCustomer(owned(id).getId());
+        }
+
+        @PostMapping("/api/orders/{id}/found-items/open")
+        @Operation(summary = "Khách đứng trước tủ tự mở ngăn giữ đồ để quên của đơn mình, không cần kiosk. opened = false: tủ mất "
+                + "kết nối, gặp nhân viên")
+        public FoundItemService.CustomerOpen openFoundItem(@PathVariable UUID id) {
+            return foundItems.openByOwner(owned(id).getId());
+        }
+
+        @PostMapping("/api/orders/{id}/found-items/confirm")
+        @Operation(summary = "Khách bấm \"Đã lấy hết đồ\" để quên: món đã trả, ngăn nhả cho người khác")
+        public OrderViews.OrderView confirmFoundItem(@PathVariable UUID id) {
+            UUID orderId = owned(id).getId();
+            foundItems.confirmTaken(orderId);
+            return views.view(owned(orderId), true);
         }
 
         @GetMapping("/api/orders/{id}/history")

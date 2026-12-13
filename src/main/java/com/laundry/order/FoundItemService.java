@@ -1,5 +1,6 @@
 package com.laundry.order;
 
+import com.laundry.assisted.LaundryService;
 import com.laundry.assisted.LockerAssignment;
 import com.laundry.audit.AuditService;
 import com.laundry.common.PageResponse;
@@ -674,7 +675,7 @@ public class FoundItemService {
         return staffViews(List.of(f)).get(0);
     }
 
-    /** Kết quả khách bấm "Mở ngăn lấy đồ" ở kiosk. */
+    /** Kết quả khách bấm "Mở ngăn lấy đồ" ở kiosk, app hoặc web. */
     @Getter
     @EqualsAndHashCode
     @ToString
@@ -694,10 +695,25 @@ public class FoundItemService {
     @Transactional
     public CustomerOpen openForCustomer(UUID kioskId, UUID orderId) {
         FoundItem f = readyForCustomer(orderId);
+        return openToTake(f, inLocker(f), kioskId);
+    }
+
+    /** Khách đăng nhập mở ngăn trên app / web, không qua kiosk. Nơi gọi đã kiểm đơn là của khách. */
+    @Transactional
+    public CustomerOpen openByOwner(UUID orderId) {
+        FoundItem f = readyForCustomer(orderId);
         LockerAssignment a = inLocker(f);
+        LaundryService.requireReopenPause(f.getCustomerOpenedAt(), clock.instant());
+        return openToTake(f, a, null);
+    }
+
+    /** {@code kioskId} null: khách mở trên app / web; người mở nằm ở lịch sử đơn (LOCKER_OPENED, actor là khách). */
+    private CustomerOpen openToTake(FoundItem f, LockerAssignment a, UUID kioskId) {
+        UUID orderId = f.getOrderId();
         String compartment = locker.label(a);
         try {
-            locker.open(a, FoundItemLocker.OPEN_CUSTOMER, DeviceCommand.Source.KIOSK, kioskId, null);
+            locker.open(a, FoundItemLocker.OPEN_CUSTOMER,
+                    kioskId == null ? DeviceCommand.Source.SYSTEM : DeviceCommand.Source.KIOSK, kioskId, null);
         } catch (DeviceNotConnectedException e) {
             return new CustomerOpen(false, compartment, "Tủ đang mất kết nối, mời gặp nhân viên");
         }
@@ -916,8 +932,8 @@ public class FoundItemService {
         if (compartment == null) {
             how = "Đến cửa hàng gặp nhân viên, đưa mã đơn " + code + " để nhận lại trước " + until;
         } else {
-            how = "Đồ đang ở ngăn " + compartment + ": đến kiosk tại cửa hàng, quét vé hoặc nhập mã đơn " + code
-                    + " và 4 số cuối điện thoại để mở ngăn lấy đồ trước " + until;
+            how = "Đồ đang ở ngăn " + compartment + ": đến cửa hàng, mở ngăn ngay trên đơn hoặc tại kiosk (quét vé, hoặc nhập mã đơn " + code
+                    + " và 4 số cuối điện thoại), lấy đồ trước " + until;
         }
         return lead + how + "; quá hạn cửa hàng sẽ thanh lý.";
     }

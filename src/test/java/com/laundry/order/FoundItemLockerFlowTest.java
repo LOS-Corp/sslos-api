@@ -52,6 +52,8 @@ class FoundItemLockerFlowTest extends OrderFlowTestBase {
     @Autowired
     ObjectMapper mapper;
     @Autowired
+    OrderControllers.CustomerOrderController customerApi;
+    @Autowired
     EntityManager em;
 
     final UUID kiosk = UUID.randomUUID();
@@ -204,6 +206,35 @@ class FoundItemLockerFlowTest extends OrderFlowTestBase {
         assertThat(done.getLocker()).isNull();
         assertThat(holding(v).isActive()).isFalse();
         assertThat(allocator.freeCount()).isEqualTo(2);
+    }
+
+    /** Người đăng nhập trong test có id của khách {@code customer}. */
+    @Test
+    void theOwnerTakesTheItemFromTheAppWithoutTheKiosk() {
+        Order o = leftBehind();
+        FoundItemService.StaffView v = stored(o);
+        FoundItemService.CustomerOpen opened = customerApi.openFoundItem(o.getId());
+        assertThat(opened.isOpened()).isTrue();
+        assertThat(opened.getCompartment()).isEqualTo("T9-1");
+        assertThat(lastCommand().getSource()).isEqualTo(DeviceCommand.Source.SYSTEM);
+        assertThatThrownBy(() -> customerApi.openFoundItem(o.getId())).hasMessageContaining("Ngăn vừa được mở");
+        assertThatThrownBy(() -> customerApi.confirmFoundItem(o.getId())).hasMessageContaining("đóng chặt cửa");
+        doorOpenedAndClosed();
+        customerApi.confirmFoundItem(o.getId());
+        em.flush();
+        assertThat(item(v).getStatus()).isEqualTo(FoundItem.Status.RETURNED);
+        assertThat(allocator.freeCount()).isEqualTo(2);
+    }
+
+    @Test
+    void anotherCustomerCannotOpenTheCompartment() {
+        Order o = leftBehind();
+        stored(o);
+        Actor.User other = new Actor.User(UUID.randomUUID(), "khac@test.local", Set.of(Role.CUSTOMER));
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(other, null, List.of()));
+        assertThatThrownBy(() -> customerApi.openFoundItem(o.getId())).hasMessageContaining("đơn");
+        assertThatThrownBy(() -> customerApi.confirmFoundItem(o.getId())).hasMessageContaining("đơn");
+        assertThat(lastCommand().getFields()).containsEntry("purpose", "STAFF_FOUND_STORE");
     }
 
     @Test

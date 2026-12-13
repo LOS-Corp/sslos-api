@@ -193,6 +193,54 @@ public final class LaundryControllers {
             Order o = laundry.create(Actor.userId(), body.isExpress(), body.isIroningRequested(), body.getNote());
             return views.view(o, true);
         }
+
+        /** Kết quả khách tự mở ngăn. {@code compartment} có thể khác ngăn lúc đặt: tủ cũ mất kết nối thì đổi ngăn. */
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class LockerOpenView {
+            private final LaundryService.LockerOutcome outcome;
+            private final String message;
+            private final LockerAssignment.Purpose purpose;
+            private final String compartment;
+            private final OrderViews.OrderView order;
+
+            public LockerOpenView(LaundryService.LockerOutcome outcome, String message, LockerAssignment.Purpose purpose,
+                                  String compartment, OrderViews.OrderView order) {
+                this.outcome = outcome;
+                this.message = message;
+                this.purpose = purpose;
+                this.compartment = compartment;
+                this.order = order;
+            }
+        }
+
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class LockerConfirmBody {
+            @NotNull
+            private final LockerAssignment.Purpose purpose;
+
+            public LockerConfirmBody(LockerAssignment.Purpose purpose) {
+                this.purpose = purpose;
+            }
+        }
+
+        @PostMapping("/api/laundry/orders/{id}/locker/open")
+        @Operation(summary = "Khách đứng trước tủ tự mở ngăn gửi / nhận đồ của đơn mình, không cần kiosk. Chỉ mở khi outcome = "
+                + "OPENED; gọi lại để mở lại (cách ít nhất 5 giây)")
+        public LockerOpenView openLocker(@PathVariable UUID id) {
+            LaundryService.LockerScan r = laundry.openByCustomer(Actor.userId(), id);
+            return new LockerOpenView(r.getOutcome(), r.getMessage(), r.getPurpose(), r.getCompartment(),
+                    views.view(r.getOrder(), true));
+        }
+
+        @PostMapping("/api/laundry/orders/{id}/locker/confirm")
+        @Operation(summary = "Khách bấm đã bỏ đồ (DROP_OFF) / đã lấy hết đồ (PICK_UP) và đóng cửa, trong 15 phút sau khi ngăn mở")
+        public OrderViews.OrderView confirmLocker(@PathVariable UUID id, @Valid @RequestBody LockerConfirmBody body) {
+            return views.view(laundry.confirmByCustomer(Actor.userId(), id, body.getPurpose()), true);
+        }
     }
 
     // ==================================================================================

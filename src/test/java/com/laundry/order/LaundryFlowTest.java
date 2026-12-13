@@ -418,6 +418,137 @@ class LaundryFlowTest extends OrderFlowTestBase {
         assertThat(attention(o)).isEmpty();
     }
 
+    // ---------------------------------------------------------------- khách tự mở ngăn trên app / web
+
+    private void signInAsCustomer() {
+        Actor.User me = new Actor.User(customer, "khach@test.local", Set.of(Role.CUSTOMER));
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(me, null, List.of()));
+    }
+
+    /** Lần mở gần nhất đã qua {@code seconds} giây. */
+    private void openedAgo(Order o, LockerAssignment.Purpose purpose, int seconds) {
+        LockerAssignment a = ticket(o, purpose);
+        a.setLastOpenedAt(a.getLastOpenedAt().minusSeconds(seconds));
+        assignments.saveAndFlush(a);
+    }
+
+    private static void assertCode(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, ErrorCode code) {
+        assertThatThrownBy(call).isInstanceOf(BusinessException.class)
+                .satisfies(e -> assertThat(((BusinessException) e).code()).isEqualTo(code));
+    }
+
+    private static LaundryControllers.CustomerLaundryController.LockerConfirmBody done(LockerAssignment.Purpose purpose) {
+        return new LaundryControllers.CustomerLaundryController.LockerConfirmBody(purpose);
+    }
+
+    @Test
+    void theOwnerOpensTheDropOffCompartmentAndConfirmsWithoutTheKiosk() {
+        Order o = paidOrder();
+        signInAsCustomer();
+        assertState(() -> customerApi.confirmLocker(o.getId(), done(LockerAssignment.Purpose.DROP_OFF)), "chưa được mở gần đây");
+
+        LaundryControllers.CustomerLaundryController.LockerOpenView v = customerApi.openLocker(o.getId());
+        assertThat(v.getOutcome()).isEqualTo(LaundryService.LockerOutcome.OPENED);
+        assertThat(v.getCompartment()).isEqualTo("T9-1");
+        assertThat(v.getPurpose()).isEqualTo(LockerAssignment.Purpose.DROP_OFF);
+        assertThat(jdbc.queryForObject("select actor_type || ' ' || actor_id || ' ' || (data->>'via') from order_events where order_id = ? and event_type = 'LOCKER_OPENED'",
+                String.class, o.getId())).as("lịch sử ghi ai đã mở").isEqualTo("USER " + customer + " APP");
+
+        // Bấm đúp không gửi lệnh thứ hai; chờ một chút thì mở lại được.
+        assertCode(() -> customerApi.openLocker(o.getId()), ErrorCode.TOO_MANY_REQUESTS);
+        assertThat(ticket(o, LockerAssignment.Purpose.DROP_OFF).getOpenCount()).isEqualTo(1);
+        openedAgo(o, LockerAssignment.Purpose.DROP_OFF, 10);
+        customerApi.openLocker(o.getId());
+        assertThat(ticket(o, LockerAssignment.Purpose.DROP_OFF).getOpenCount()).isEqualTo(2);
+
+        customerApi.confirmLocker(o.getId(), done(LockerAssignment.Purpose.DROP_OFF));
+        assertThat(job(o).getStage()).isEqualTo(LaundryJob.Stage.DROPPED_OFF);
+        customerApi.confirmLocker(o.getId(), done(LockerAssignment.Purpose.DROP_OFF));
+        assertThat(job(o).getStage()).isEqualTo(LaundryJob.Stage.DROPPED_OFF);
+    }
+
+    @Test
+    void onlyTheOwnerOpensTheCompartment() {
+        Order o = paidOrder();
+        UUID stranger = UUID.randomUUID();
+        assertCode(() -> laundry.openByCustomer(stranger, o.getId()), ErrorCode.NOT_FOUND);
+        assertCode(() -> laundry.confirmByCustomer(stranger, o.getId(), LockerAssignment.Purpose.DROP_OFF), ErrorCode.NOT_FOUND);
+        assertThat(ticket(o, LockerAssignment.Purpose.DROP_OFF).getOpenCount()).isZero();
+
+        Order unpaid = laundry.create(customer, false, false, null);
+        assertState(() -> laundry.openByCustomer(customer, unpaid.getId()), "chưa thanh toán");
+    }
+
+    @Test
+    void theAppFollowsTheSameLimitsAsTheKiosk() {
+        Order late = paidOrder();
+        LockerAssignment a = ticket(late, LockerAssignment.Purpose.DROP_OFF);
+        a.setValidFrom(in(-60));
+        a.setValidUntil(in(-5));
+        assignments.saveAndFlush(a);
+        assertThat(laundry.openByCustomer(customer, late.getId()).getOutcome()).isEqualTo(LaundryService.LockerOutcome.EXPIRED);
+
+        Order washing = paidOrder();
+        received(washing);
+        assertState(() -> laundry.openByCustomer(customer, washing.getId()), "đang ở cửa hàng");
+
+        when(devices.send(any(), any())).thenThrow(new DeviceNotConnectedException("Tủ đang mất kết nối"));
+        Order offline = paidOrder();
+        assertThat(laundry.openByCustomer(customer, offline.getId()).getOutcome()).isEqualTo(LaundryService.LockerOutcome.LOCKER_PROBLEM);
+        assertState(() -> laundry.confirmByCustomer(customer, offline.getId(), LockerAssignment.Purpose.DROP_OFF), "chưa được mở gần đây");
+    }
+
+    @Test
+    void theOwnerPaysBeforeTakingTheCleanClothes() {
+        Order o = ready("4", -10);
+        LaundryService.LockerScan unpaid = laundry.openByCustomer(customer, o.getId());
+        assertThat(unpaid.getOutcome()).isEqualTo(LaundryService.LockerOutcome.PAYMENT_REQUIRED);
+        assertThat(unpaid.getPayment()).as("khách trả ở trang đơn, không tự tạo phiếu thu").isNull();
+        assertThat(ticket(o, LockerAssignment.Purpose.PICK_UP).getOpenCount()).isZero();
+
+        o.setPaidAmount(o.getTotalAmount());
+        orders.saveAndFlush(o);
+        assertThat(laundry.openByCustomer(customer, o.getId()).getOutcome()).isEqualTo(LaundryService.LockerOutcome.OPENED);
+        laundry.confirmByCustomer(customer, o.getId(), LockerAssignment.Purpose.PICK_UP);
+        assertThat(o.getStatus()).isEqualTo(Order.Status.COMPLETED);
+        assertThat(ticket(o, LockerAssignment.Purpose.PICK_UP).isActive()).isFalse();
+        // Bấm lại sau khi đã ghi nhận: không báo lỗi.
+        assertThat(laundry.confirmByCustomer(customer, o.getId(), LockerAssignment.Purpose.PICK_UP).getStatus())
+                .isEqualTo(Order.Status.COMPLETED);
+    }
+
+    /** Nhân viên vừa mở ngăn để cất đồ: khách chưa tới thì chưa xác nhận đã lấy được. */
+    @Test
+    void theStaffOpeningToPutTheClothesInDoesNotCountAsTheCustomers() {
+        Order o = ready("4", -10);
+        o.setPaidAmount(o.getTotalAmount());
+        orders.saveAndFlush(o);
+        LockerAssignment a = ticket(o, LockerAssignment.Purpose.PICK_UP);
+        a.setOpenCount(1);
+        a.setLastOpenedAt(in(-2));
+        a.setLastClosedAt(in(-1));
+        assignments.saveAndFlush(a);
+        assertState(() -> laundry.confirmByCustomer(customer, o.getId(), LockerAssignment.Purpose.PICK_UP), "chưa được mở gần đây");
+        assertThat(ticket(o, LockerAssignment.Purpose.PICK_UP).isActive()).isTrue();
+    }
+
+    @Test
+    void aWorkingDoorSensorKeepsTheCompartmentUntilTheDoorWasOpened() {
+        Order o = ready("4", -10);
+        o.setPaidAmount(o.getTotalAmount());
+        orders.saveAndFlush(o);
+        LockerAssignment a = ticket(o, LockerAssignment.Purpose.PICK_UP);
+        // Nhân viên cất đồ: công tắc cửa đã báo mở rồi đóng.
+        a.setLastClosedAt(in(-30));
+        assignments.saveAndFlush(a);
+        laundry.openByCustomer(customer, o.getId());
+        assertState(() -> laundry.confirmByCustomer(customer, o.getId(), LockerAssignment.Purpose.PICK_UP), "đóng chặt cửa");
+        assertThat(ticket(o, LockerAssignment.Purpose.PICK_UP).isActive()).isTrue();
+        // Ở kiosk khách đang đứng trước tủ: vẫn tin lời khách như trước.
+        laundry.confirmAtKiosk(o.getId(), LockerAssignment.Purpose.PICK_UP);
+        assertThat(o.getStatus()).isEqualTo(Order.Status.COMPLETED);
+    }
+
     @Test
     void remindingAGuestTellsStaffToCall() {
         Order o = ready("4", 30);
