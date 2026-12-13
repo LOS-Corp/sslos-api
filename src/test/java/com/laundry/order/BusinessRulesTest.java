@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class BusinessRulesTest {
 
     /** Tham số mặc định §18. */
-    static final OrderPolicy P = new OrderPolicy(15, 10, 3, 10, 5, 10, 10, 20, 1000, 60, 60);
+    static final OrderPolicy P = new OrderPolicy(10, 3, 10, 5, 10, 10, 20, 1000, 60, 60);
     static final Instant T = Instant.parse("2026-12-01T03:00:00Z");   // 10:00 giờ VN
 
     @Nested

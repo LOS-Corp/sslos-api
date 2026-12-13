@@ -36,7 +36,6 @@ public class StoreSettings {
     private boolean laundryServiceEnabled;
 
     private int maxAdvanceBookingHours;
-    private int earlyCheckinMinutes;
     private int graceMinutes;
     private int startWindowMinutes;
     private int unloadMinutes;

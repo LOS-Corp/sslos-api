@@ -69,6 +69,15 @@ public final class ScheduleSnapshot {
         }
     }
 
+    /** Các khoảng giữ của một máy theo giờ bắt đầu (danh sách mới), bỏ qua khoảng của {@code ignoreOrderId}. */
+    public List<Busy> of(UUID machineId, UUID ignoreOrderId) {
+        List<Busy> out = new ArrayList<>();
+        for (Busy b : byMachine.getOrDefault(machineId, List.of())) {
+            if (ignoreOrderId == null || !ignoreOrderId.equals(b.getOrderId())) out.add(b);
+        }
+        return out;
+    }
+
     /** Máy trống trong [s, e), bỏ qua khoảng của {@code ignoreOrderId} (đổi giờ / chuyển máy chính đơn đó). */
     public boolean free(UUID machineId, Instant s, Instant e, UUID ignoreOrderId) {
         for (Busy b : byMachine.getOrDefault(machineId, List.of())) {

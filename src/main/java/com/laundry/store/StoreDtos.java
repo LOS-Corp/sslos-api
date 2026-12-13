@@ -41,9 +41,6 @@ public final class StoreDtos {
         @Max(720)
         private final Integer maxAdvanceBookingHours;
         @Min(0)
-        @Max(120)
-        private final Integer earlyCheckinMinutes;
-        @Min(0)
         @Max(60)
         private final Integer graceMinutes;
         @Min(1)
@@ -126,7 +123,7 @@ public final class StoreDtos {
         /** Phiên bản cấu hình đã đọc; lệch với hiện tại thì từ chối lưu. Null: không kiểm. */
         private final Long expectedVersion;
 
-        public UpdateSettings(String name, String address, String phone, Boolean washEnabled, Boolean dryEnabled, Boolean washDryEnabled, Boolean laundryServiceEnabled, Integer maxAdvanceBookingHours, Integer earlyCheckinMinutes, Integer graceMinutes, Integer startWindowMinutes, Integer unloadMinutes, Integer cleanupMinutes, Integer transferMinutes, Integer transferExtensionMinutes, Integer advanceQuotaPercent, Integer kioskMaxWaitMinutes, Integer dryerExtensionMaxMinutes, Integer depositPercent, Integer depositRoundingVnd, Integer rescheduleBeforeMinutes, Integer violationThreshold, Integer violationWindowDays, Integer violationPenaltyDays, Integer lostItemFreeHours, Long lostItemFeePerDay, Integer lostItemDisposeDays, Integer lostItemNoticeCount, Integer laundryDropOffWindowMinutes, BigDecimal laundryMinWeightKg, BigDecimal laundryWeightStepKg, Integer laundryStandardHours, Integer laundryExpressHours, Long laundryExpressFeeVnd, Integer laundryFreeStorageHours, Long laundryStorageFeePerDay, Integer laundryCompensationMultiplier, Integer laundryComplaintWindowHours, Boolean checkoutRewardEnabled, Long checkoutRewardVnd, Integer voucherValidDays, Long voucherMinOrderVnd, String reason, Long expectedVersion) {
+        public UpdateSettings(String name, String address, String phone, Boolean washEnabled, Boolean dryEnabled, Boolean washDryEnabled, Boolean laundryServiceEnabled, Integer maxAdvanceBookingHours, Integer graceMinutes, Integer startWindowMinutes, Integer unloadMinutes, Integer cleanupMinutes, Integer transferMinutes, Integer transferExtensionMinutes, Integer advanceQuotaPercent, Integer kioskMaxWaitMinutes, Integer dryerExtensionMaxMinutes, Integer depositPercent, Integer depositRoundingVnd, Integer rescheduleBeforeMinutes, Integer violationThreshold, Integer violationWindowDays, Integer violationPenaltyDays, Integer lostItemFreeHours, Long lostItemFeePerDay, Integer lostItemDisposeDays, Integer lostItemNoticeCount, Integer laundryDropOffWindowMinutes, BigDecimal laundryMinWeightKg, BigDecimal laundryWeightStepKg, Integer laundryStandardHours, Integer laundryExpressHours, Long laundryExpressFeeVnd, Integer laundryFreeStorageHours, Long laundryStorageFeePerDay, Integer laundryCompensationMultiplier, Integer laundryComplaintWindowHours, Boolean checkoutRewardEnabled, Long checkoutRewardVnd, Integer voucherValidDays, Long voucherMinOrderVnd, String reason, Long expectedVersion) {
             this.name = name;
             this.address = address;
             this.phone = phone;
@@ -135,7 +132,6 @@ public final class StoreDtos {
             this.washDryEnabled = washDryEnabled;
             this.laundryServiceEnabled = laundryServiceEnabled;
             this.maxAdvanceBookingHours = maxAdvanceBookingHours;
-            this.earlyCheckinMinutes = earlyCheckinMinutes;
             this.graceMinutes = graceMinutes;
             this.startWindowMinutes = startWindowMinutes;
             this.unloadMinutes = unloadMinutes;
@@ -179,7 +175,7 @@ public final class StoreDtos {
      * vi phạm. Tên trùng trường của {@link UpdateSettings} / {@link StoreSettings}.
      */
     public static final java.util.Set<String> POLICY_FIELDS = java.util.Set.of(
-            "maxAdvanceBookingHours", "earlyCheckinMinutes", "graceMinutes", "startWindowMinutes",
+            "maxAdvanceBookingHours", "graceMinutes", "startWindowMinutes",
             "advanceQuotaPercent", "kioskMaxWaitMinutes",
             "depositPercent", "depositRoundingVnd", "rescheduleBeforeMinutes",
             "violationThreshold", "violationWindowDays", "violationPenaltyDays",
@@ -367,7 +363,6 @@ public final class StoreDtos {
         private final int maxAdvanceBookingHours;
         private final int depositPercent;
         private final int graceMinutes;
-        private final int earlyCheckinMinutes;
         private final int startWindowMinutes;
         private final int rescheduleBeforeMinutes;
         private final int kioskMaxWaitMinutes;
@@ -379,7 +374,7 @@ public final class StoreDtos {
         private final int depositRoundingVnd;
         private final long minPaymentVnd;
 
-        public PublicStore(String name, String address, String phone, String timezone, boolean washEnabled, boolean dryEnabled, boolean washDryEnabled, boolean laundryServiceEnabled, boolean ready, boolean openNow, List<HourView> openingHours, List<ClosureView> upcomingClosures, int maxAdvanceBookingHours, int depositPercent, int graceMinutes, int earlyCheckinMinutes, int startWindowMinutes, int rescheduleBeforeMinutes, int kioskMaxWaitMinutes, /** Mã giảm giá thưởng check-out ở kiosk (0: chương trình đang tắt). */
+        public PublicStore(String name, String address, String phone, String timezone, boolean washEnabled, boolean dryEnabled, boolean washDryEnabled, boolean laundryServiceEnabled, boolean ready, boolean openNow, List<HourView> openingHours, List<ClosureView> upcomingClosures, int maxAdvanceBookingHours, int depositPercent, int graceMinutes, int startWindowMinutes, int rescheduleBeforeMinutes, int kioskMaxWaitMinutes, /** Mã giảm giá thưởng check-out ở kiosk (0: chương trình đang tắt). */
                               long checkoutRewardVnd, /** Đơn tối thiểu để dùng mã giảm giá. */
                               long voucherMinOrderVnd, int depositRoundingVnd, long minPaymentVnd) {
             this.name = name;
@@ -397,7 +392,6 @@ public final class StoreDtos {
             this.maxAdvanceBookingHours = maxAdvanceBookingHours;
             this.depositPercent = depositPercent;
             this.graceMinutes = graceMinutes;
-            this.earlyCheckinMinutes = earlyCheckinMinutes;
             this.startWindowMinutes = startWindowMinutes;
             this.rescheduleBeforeMinutes = rescheduleBeforeMinutes;
             this.kioskMaxWaitMinutes = kioskMaxWaitMinutes;

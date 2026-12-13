@@ -370,7 +370,7 @@ public class KioskController {
     }
 
     @PostMapping("/orders/{id}/switch-machine")
-    @Operation(summary = "Đến sớm mà máy bận: chuyển sang máy cùng loại, cùng giá đang rảnh rồi kích hoạt")
+    @Operation(summary = "Máy của lượt còn bận: chuyển sang máy cùng loại, cùng giá đang rảnh rồi kích hoạt")
     public ScanView switchMachine(@PathVariable UUID id, @Valid @RequestBody SwitchBody body) {
         return view(checkIn.switchMachine(Actor.kiosk().getId(), id, body.getMachineId()));
     }

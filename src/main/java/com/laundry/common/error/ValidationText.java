@@ -109,7 +109,6 @@ final class ValidationText {
         label("depositPercent", "Tỉ lệ đặt cọc");
         label("depositRoundingVnd", "Làm tròn tiền cọc");
         label("maxAdvanceBookingHours", "Đặt trước tối đa (giờ)");
-        label("earlyCheckinMinutes", "Nhận máy sớm (phút)");
         label("graceMinutes", "Thời gian chờ khách (phút)");
         label("startWindowMinutes", "Thời gian bắt đầu chạy (phút)");
         label("rescheduleBeforeMinutes", "Đổi lịch trước (phút)");

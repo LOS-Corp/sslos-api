@@ -136,13 +136,4 @@ class AdvanceOfflineMachineTest {
         assertThat(off.getReason()).isEqualTo("Máy đang mất kết nối");
         assertThatThrownBy(() -> availability.requireBookable(off)).hasMessageContaining("Máy đang mất kết nối");
     }
-
-    @Test
-    void machineWindowTellsCustomerTheMachineIsOffline() {
-        List<AvailabilityService.MachineSlot> out = availability().machineWindow(Order.Service.WASH,
-                NOW.plus(Duration.ofHours(1)), NOW.plus(Duration.ofHours(2)));
-        AvailabilityService.MachineSlot off = out.stream().filter(x -> x.getMachine().getCode().equals("W-001")).findFirst().get();
-        assertThat(off.getMachine().isAvailable()).isFalse();
-        assertThat(off.getMachine().getReason()).isEqualTo("Máy đang mất kết nối");
-    }
 }

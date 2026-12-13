@@ -31,13 +31,16 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** Lịch một ngày của một máy: mốc nào ghi "đặt được" thì tạo đơn được, mốc còn lại nói rõ vì sao. */
+/**
+ * Giờ đặt được của một máy trong ngày: "đặt ngay" theo phút hiện tại, các giờ khác xếp khít nhau từ lúc lượt trước hết giờ
+ * tối đa, không làm tròn lên mốc nào. Lượt giữ 19 phút = check-in 10 + bấm chạy 3 + chu trình 1 + lấy đồ 2 + dọn máy 3.
+ */
 class MachineTimelineTest {
 
     static final ZoneId VN = ZoneId.of("Asia/Ho_Chi_Minh");
     static final LocalDate DAY = LocalDate.of(2026, 12, 10);
-    /** 10:05 ngày 10/12 giờ cửa hàng, mở cửa 08:00 - 22:00. */
-    static final Instant NOW = Instant.parse("2026-12-10T03:05:00Z");
+    /** 12:00:40 ngày 10/12 giờ cửa hàng, mở cửa 08:00 - 22:00. */
+    Instant now = at(DAY, 12, 0).plusSeconds(40);
 
     final Machine w1 = machine("W-1", Machine.Type.WASHER);
     final Machine w2 = machine("W-2", Machine.Type.WASHER);
@@ -51,8 +54,14 @@ class MachineTimelineTest {
     MachineTimelineTest() {
         settings.setMaxAdvanceBookingHours(72);
         settings.setAdvanceQuotaPercent(100);
+        settings.setGraceMinutes(10);
+        settings.setStartWindowMinutes(3);
+        settings.setUnloadMinutes(2);
+        settings.setCleanupMinutes(3);
+        settings.setTransferMinutes(2);
         settings.setWashEnabled(true);
         settings.setDryEnabled(true);
+        settings.setWashDryEnabled(true);
     }
 
     static Machine machine(String code, Machine.Type type) {
@@ -62,7 +71,7 @@ class MachineTimelineTest {
         m.setDeploymentStatus(Machine.DeploymentStatus.ACTIVE);
         m.setPriceVnd(30_000L);
         m.setCapacityKg(new BigDecimal("8"));
-        m.setCycleMinutes(30);
+        m.setCycleMinutes(1);
         return m;
     }
 
@@ -90,87 +99,175 @@ class MachineTimelineTest {
         when(support.snapshot(anyCollection(), any(), any())).thenReturn(new ScheduleSnapshot(busy));
         DeviceCommandService devices = mock(DeviceCommandService.class);
         when(devices.offlineMachines(anyCollection(), any())).thenReturn(offline);
-        return new AvailabilityService(machines, store, support, devices, Clock.fixed(NOW, ZoneOffset.UTC));
+        return new AvailabilityService(machines, store, support, devices, Clock.fixed(now, ZoneOffset.UTC));
     }
 
     void book(Machine m, Instant from, Instant to) {
         busy.add(new ScheduleSnapshot.Busy(UUID.randomUUID(), m.getId(), from, to, UUID.randomUUID(), true));
     }
 
-    static AvailabilityService.MachineMark mark(AvailabilityService.MachineTimeline t, Instant start) {
-        return t.getMarks().stream().filter(m -> m.getStart().equals(start)).findFirst().get();
+    AvailabilityService.MachineDay day(Machine m) {
+        return service().machineDay(m.getId(), DAY);
+    }
+
+    static List<Instant> starts(AvailabilityService.MachineDay d) {
+        return d.getStarts().stream().map(AvailabilityService.Start::getStart).toList();
     }
 
     @Test
-    void startsAtTheNextQuarterAndMarksAnotherBookingAndTheClosingTime() {
-        book(w1, at(DAY, 14, 0), at(DAY, 15, 0));
+    void aFreeMachineCanBeBookedThisVeryMinuteAndSaysWhenToBeThere() {
+        now = at(DAY, 13, 3).plusSeconds(40);
+        AvailabilityService.MachineDay d = day(w1);
 
-        AvailabilityService.MachineTimeline t = service().machineTimeline(w1.getId(), DAY);
-
-        assertThat(t.getMessage()).isNull();
-        assertThat(t.getPriceVnd()).isEqualTo(30_000L);
-        assertThat(t.getMarks().get(0).getStart()).isEqualTo(at(DAY, 10, 15));
-        assertThat(mark(t, at(DAY, 10, 15)).isAvailable()).isTrue();
-        // Lượt mới chưa xong trước 14:00 cũng không đặt được, không chỉ mốc nằm trong lượt cũ.
-        assertThat(mark(t, at(DAY, 13, 45)).getReason()).isEqualTo("Máy đã có lượt");
-        assertThat(mark(t, at(DAY, 14, 30)).getReason()).isEqualTo("Máy đã có lượt");
-        assertThat(mark(t, at(DAY, 15, 0)).isAvailable()).isTrue();
-        assertThat(mark(t, at(DAY, 21, 45)).getReason()).contains("giờ đóng");
+        assertThat(d.getMessage()).isNull();
+        assertThat(d.getHoldMinutes()).isEqualTo(19);
+        assertThat(d.getNow().getStart()).isEqualTo(at(DAY, 13, 3));
+        assertThat(d.getNow().getCheckInBy()).isEqualTo(at(DAY, 13, 13));
+        assertThat(d.getNow().getFreeUntil()).isEqualTo(at(DAY, 22, 0));
+        assertThat(starts(d)).allMatch(t -> t.isAfter(at(DAY, 13, 3)));
     }
 
     @Test
-    void everyMarkAgreesWithTheCheckUsedWhenBooking() {
+    void theNextTurnStartsTheMinuteThePreviousOneRunsOut() {
+        book(w1, at(DAY, 12, 0), at(DAY, 12, 19));
+        AvailabilityService.MachineDay d = day(w1);
+
+        assertThat(d.getNow()).isNull();
+        assertThat(starts(d)).startsWith(at(DAY, 12, 19), at(DAY, 12, 38), at(DAY, 12, 57));
+        assertThat(d.getFree()).singleElement()
+                .isEqualTo(new AvailabilityService.Free(at(DAY, 12, 19), at(DAY, 22, 0)));
+    }
+
+    @Test
+    void aGapShorterThanAWholeTurnIsNotOffered() {
+        book(w1, at(DAY, 12, 0), at(DAY, 12, 19));
+        book(w1, at(DAY, 12, 30), at(DAY, 12, 49));
+
+        assertThat(starts(day(w1)).get(0)).isEqualTo(at(DAY, 12, 49));
+        assertThat(day(w1).getFree().get(0).getFrom()).isEqualTo(at(DAY, 12, 49));
+    }
+
+    /** Khe vừa khít một lượt thì nhận; khe dài hơn có thêm giờ sát ngay trước lượt sau để không bỏ phí khoảng cuối. */
+    @Test
+    void offersTheTurnThatEndsExactlyWhenTheNextCustomerStarts() {
+        book(w1, at(DAY, 12, 0), at(DAY, 12, 19));
+        book(w1, at(DAY, 12, 38), at(DAY, 12, 57));
+        book(w1, at(DAY, 13, 40), at(DAY, 13, 59));
+
+        assertThat(starts(day(w1))).startsWith(at(DAY, 12, 19), at(DAY, 12, 57), at(DAY, 13, 16), at(DAY, 13, 21),
+                at(DAY, 13, 59));
+        assertThat(day(w1).getStarts().get(1).getFreeUntil()).isEqualTo(at(DAY, 13, 40));
+    }
+
+    /** Lượt trước nhả lúc 12:19:37: phút 12:19 còn chạm lượt cũ nên giờ đầu là 12:20. */
+    @Test
+    void aTurnEndingMidMinuteFreesTheNextWholeMinute() {
+        book(w1, at(DAY, 12, 0), at(DAY, 12, 19).plusSeconds(37));
+        assertThat(starts(day(w1)).get(0)).isEqualTo(at(DAY, 12, 20));
+
+        now = at(DAY, 12, 19).plusSeconds(45);
+        assertThat(day(w1).getNow().getStart()).isEqualTo(at(DAY, 12, 20));
+    }
+
+    /** Danh sách giờ neo vào lúc lượt trước hết giờ, không trôi theo đồng hồ; máy xong sớm thì lùi về ngay. */
+    @Test
+    void offeredTimesDoNotDriftWithTheClockAndMoveBackWhenTheMachineIsReleasedEarly() {
+        book(w1, at(DAY, 12, 0), at(DAY, 12, 19));
+        now = at(DAY, 12, 25);
+        List<Instant> before = starts(day(w1));
+        now = at(DAY, 12, 31);
+        assertThat(before).startsWith(at(DAY, 12, 38));
+        assertThat(starts(day(w1))).isEqualTo(before);
+
+        now = at(DAY, 12, 7);
+        book(w1, at(DAY, 14, 0), at(DAY, 14, 19));
+        assertThat(day(w1).getNow()).isNull();
+        busy.remove(0);
+        assertThat(day(w1).getNow().getStart()).isEqualTo(at(DAY, 12, 7));
+        assertThat(day(w1).getNow().getFreeUntil()).isEqualTo(at(DAY, 14, 0));
+    }
+
+    @Test
+    void everyOfferedTimeAgreesWithTheCheckUsedWhenBooking() {
         settings.setAdvanceQuotaPercent(50);
         settings.setMaxAdvanceBookingHours(30);
-        book(w1, at(DAY, 12, 0), at(DAY, 13, 0));
+        book(w1, at(DAY, 12, 20), at(DAY, 13, 0));
         book(w2, at(DAY, 16, 0), at(DAY, 17, 0));
         closures.add(new StoreCalendar.Closure(at(DAY, 18, 0), at(DAY, 19, 0)));
         AvailabilityService service = service();
 
-        for (LocalDate day : List.of(DAY, DAY.plusDays(1))) {
-            List<AvailabilityService.MachineMark> marks = service.machineTimeline(w1.getId(), day).getMarks();
-            assertThat(marks).isNotEmpty();
-            for (AvailabilityService.MachineMark m : marks) {
-                AvailabilityService.Option o = service.advance(Order.Service.WASH, m.getStart(), null, null).getWashers()
+        for (LocalDate date : List.of(DAY, DAY.plusDays(1))) {
+            List<Instant> starts = starts(service.machineDay(w1.getId(), date));
+            assertThat(starts).isNotEmpty().doesNotHaveDuplicates().isSorted();
+            for (Instant t : starts) {
+                AvailabilityService.Option o = service.advance(Order.Service.WASH, t, null, null).getWashers()
                         .stream().filter(x -> x.getMachineId().equals(w1.getId())).findFirst().get();
-                assertThat(m.isAvailable()).as(m.getStart().toString()).isEqualTo(o.isAvailable());
-                assertThat(m.getReason()).isEqualTo(o.getReason());
+                assertThat(o.getReason()).as(t.toString()).isNull();
             }
         }
-        // Máy kia đã dùng hết hạn mức đặt trước (50% của 2 máy).
-        assertThat(mark(service.machineTimeline(w1.getId(), DAY), at(DAY, 16, 0)).getReason()).contains("hết chỗ đặt trước");
-        assertThat(mark(service.machineTimeline(w1.getId(), DAY.plusDays(1)), at(DAY.plusDays(1), 20, 0)).getReason())
-                .isEqualTo("Chỉ đặt trước tối đa 30 giờ");
+        List<Instant> today = starts(service.machineDay(w1.getId(), DAY));
+        // Máy kia đã dùng hết hạn mức đặt trước (50% của 2 máy) tới 17:00, và cửa hàng nghỉ 18:00 - 19:00.
+        assertThat(today).noneMatch(t -> t.isAfter(at(DAY, 15, 41)) && t.isBefore(at(DAY, 17, 0)));
+        assertThat(today).contains(at(DAY, 17, 0), at(DAY, 19, 0));
+        assertThat(starts(service.machineDay(w1.getId(), DAY.plusDays(1)))).noneMatch(t -> t.isAfter(at(DAY.plusDays(1), 18, 0).plusSeconds(40)));
+    }
+
+    /** Giặt + sấy: giờ của máy giặt chỉ có khi còn máy sấy từ lúc giặt xong muộn nhất (bắt đầu + 14 phút). */
+    @Test
+    void washAndDryOffersTheWasherOnlyWhenADryerFollows() {
+        now = at(DAY, 12, 0);
+        book(dryer, at(DAY, 12, 10), at(DAY, 12, 40));
+
+        AvailabilityService.MachineDay d = service().daySchedule(Order.Service.WASH_DRY, DAY).stream()
+                .filter(x -> x.getMachine().getMachineId().equals(w1.getId())).findFirst().get();
+
+        assertThat(d.getNow()).isNull();
+        assertThat(starts(d).get(0)).isEqualTo(at(DAY, 12, 26));
+        assertThat(service().daySchedule(Order.Service.WASH_DRY, DAY)).hasSize(2);
+    }
+
+    /** Đổi giờ: lượt đang giữ của chính đơn đó không chặn, và chỉ xét đúng máy của đơn. */
+    @Test
+    void reschedulingIgnoresTheOrdersOwnTurn() {
+        UUID own = UUID.randomUUID();
+        busy.add(new ScheduleSnapshot.Busy(UUID.randomUUID(), w1.getId(), at(DAY, 12, 0), at(DAY, 12, 19), own, true));
+        assertThat(day(w1).getNow()).isNull();
+        assertThat(service().rescheduleDay(Order.Service.WASH, DAY, w1.getId(), null, own).getNow().getStart())
+                .isEqualTo(at(DAY, 12, 0));
     }
 
     @Test
     void offlineMachineIsShownButNotBookable() {
         offline = Set.of(w1.getId());
-        assertThat(service().machineTimeline(w1.getId(), DAY).getMarks())
-                .allSatisfy(m -> assertThat(m.getReason()).isEqualTo("Máy đang mất kết nối"));
-        assertThat(service().machineTimeline(w2.getId(), DAY).getMarks().get(0).isAvailable()).isTrue();
+        assertThat(day(w1).getMessage()).isEqualTo("Máy đang mất kết nối");
+        assertThat(day(w1).getNow()).isNull();
+        assertThat(day(w1).getStarts()).isEmpty();
+        assertThat(day(w2).getNow()).isNotNull();
     }
 
     @Test
     void saysWhyAWholeDayHasNothingToBook() {
         settings.setWashEnabled(false);
-        AvailabilityService.MachineTimeline off = service().machineTimeline(w1.getId(), DAY);
-        assertThat(off.getMessage()).isEqualTo("Cửa hàng đang tạm ngừng nhận đặt giặt");
-        assertThat(off.getMarks()).isEmpty();
-        assertThat(service().machineTimeline(dryer.getId(), DAY).getMessage()).isNull();
+        assertThat(day(w1).getMessage()).isEqualTo("Cửa hàng đang tạm ngừng nhận đặt giặt");
+        assertThat(day(w1).getStarts()).isEmpty();
+        assertThat(day(dryer).getMessage()).isNull();
 
-        assertThat(service().machineTimeline(dryer.getId(), DAY.minusDays(1)).getMessage()).isEqualTo("Ngày này không còn giờ mở cửa");
+        assertThat(service().machineDay(dryer.getId(), DAY.minusDays(1)).getMessage()).isEqualTo("Ngày này không còn giờ mở cửa");
+        assertThat(service().machineDay(dryer.getId(), DAY.plusDays(5)).getMessage()).isEqualTo("Chỉ đặt trước tối đa 72 giờ");
+
+        book(dryer, at(DAY, 11, 0), at(DAY, 21, 50));
+        assertThat(day(dryer).getMessage()).isEqualTo("Không còn giờ trống trong ngày này");
 
         dryer.setPriceVnd(null);
-        assertThat(service().machineTimeline(dryer.getId(), DAY).getMessage()).isEqualTo("Máy này chưa nhận đặt trước");
+        assertThat(day(dryer).getMessage()).isEqualTo("Máy này chưa nhận đặt trước");
 
         ready = false;
-        assertThat(service().machineTimeline(w2.getId(), DAY).getMessage()).isEqualTo("Cửa hàng chưa nhận đặt lịch");
+        assertThat(day(w2).getMessage()).isEqualTo("Cửa hàng chưa nhận đặt lịch");
     }
 
     @Test
     void unknownMachineIsNotFound() {
-        assertThatThrownBy(() -> service().machineTimeline(UUID.randomUUID(), DAY))
+        assertThatThrownBy(() -> service().machineDay(UUID.randomUUID(), DAY))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("Không tìm thấy máy");
     }
 }

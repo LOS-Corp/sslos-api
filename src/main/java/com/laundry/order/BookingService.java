@@ -79,7 +79,7 @@ public class BookingService {
         StoreSettings s = store.settings();
         store.requireReady();
         requireServiceEnabled(s, service);
-        Instant start = startAt.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+        Instant start = startOf(service, startAt, washerId, dryerId, null);
         String timeProblem = availability.timeProblem(s, start);
         if (timeProblem != null) throw new BusinessException(ErrorCode.ADVANCE_LIMIT, timeProblem);
 
@@ -99,7 +99,7 @@ public class BookingService {
         Order o = newOrder(Order.Channel.APP, service, p, start);
         o.setCustomerId(customerId);
         o.setHoldExpiresAt(now.plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)));
-        o.setCheckinOpensAt(start.minus(Duration.ofMinutes(p.getEarlyCheckinMinutes())));
+        o.setCheckinOpensAt(start);
         o.setCheckinDeadlineAt(start.plus(Duration.ofMinutes(p.getGraceMinutes())));
         long total = totalPrice(chosen);
         o.setTotalAmount(total);
@@ -642,14 +642,14 @@ public class BookingService {
                     "Chỉ đổi giờ miễn phí 1 lần, trước giờ bắt đầu " + p.getRescheduleBeforeMinutes() + " phút");
         }
         StoreSettings s = store.settings();
-        Instant start = startAt.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
-        String timeProblem = availability.timeProblem(s, start);
-        if (timeProblem != null) throw new BusinessException(ErrorCode.ADVANCE_LIMIT, timeProblem);
         List<OrderLeg> legs = support.legs(o.getId());
         UUID currentWasher = firstMachineOf(legs, Machine.Type.WASHER);
         UUID currentDryer = firstMachineOf(legs, Machine.Type.DRYER);
         UUID w = washerId != null ? washerId : currentWasher;
         UUID d = dryerId != null ? dryerId : currentDryer;
+        Instant start = startOf(o.getService(), startAt, w, d, o.getId());
+        String timeProblem = availability.timeProblem(s, start);
+        if (timeProblem != null) throw new BusinessException(ErrorCode.ADVANCE_LIMIT, timeProblem);
         AvailabilityService.AdvanceResult avail = availability.advance(o.getService(), start, w, o.getId());
         List<Machine> chosen = pickMachines(o.getService(), w, d, avail);
         Instant before = o.getScheduledStartAt();
@@ -670,7 +670,7 @@ public class BookingService {
             if (i == 0) leg.setStartDeadlineAt(start.plus(Duration.ofMinutes(p.getGraceMinutes())));
         }
         o.setScheduledStartAt(start);
-        o.setCheckinOpensAt(start.minus(Duration.ofMinutes(p.getEarlyCheckinMinutes())));
+        o.setCheckinOpensAt(start);
         o.setCheckinDeadlineAt(start.plus(Duration.ofMinutes(p.getGraceMinutes())));
         o.setRescheduleCount(o.getRescheduleCount() + 1);
         notifications.cancelReminders(o.getId());
@@ -775,6 +775,23 @@ public class BookingService {
         l.setPlannedStartAt(planned);
         l.setStartDeadlineAt(deadline);
         return l;
+    }
+
+    /**
+     * Giờ bắt đầu theo phút. {@code startAt} null = đặt ngay: phút hiện tại, hoặc phút kế tiếp khi lượt trước vừa hết giữa
+     * phút này. Máy chủ tự lấy giờ để khách xem màn hình lâu rồi mới bấm vẫn đặt được.
+     */
+    private Instant startOf(Order.Service service, Instant startAt, UUID washerId, UUID dryerId, UUID ignoreOrderId) {
+        if (startAt != null) return AvailabilityService.floorMinute(startAt);
+        Instant now = AvailabilityService.floorMinute(clock.instant());
+        for (Instant t : List.of(now, now.plusSeconds(60))) {
+            AvailabilityService.AdvanceResult avail = availability.advance(service, t, washerId, ignoreOrderId);
+            AvailabilityService.Option w = findOption(avail.getWashers(), washerId);
+            AvailabilityService.Option d = findOption(avail.getDryers(), dryerId);
+            if ((!AvailabilityService.needs(service, Machine.Type.WASHER) || (w != null && w.isAvailable()))
+                    && (!AvailabilityService.needs(service, Machine.Type.DRYER) || (d != null && d.isAvailable()))) return t;
+        }
+        return now;
     }
 
     private List<Machine> pickMachines(Order.Service service, UUID washerId, UUID dryerId,

@@ -15,7 +15,6 @@ import lombok.ToString;
 @EqualsAndHashCode
 @ToString
 public final class OrderPolicy {
-    private final int earlyCheckinMinutes;
     private final int graceMinutes;
     private final int startWindowMinutes;
     private final int unloadMinutes;
@@ -27,8 +26,7 @@ public final class OrderPolicy {
     private final int rescheduleBeforeMinutes;
     private final int dryerExtensionMaxMinutes;
 
-    public OrderPolicy(int earlyCheckinMinutes, int graceMinutes, int startWindowMinutes, int unloadMinutes, int cleanupMinutes, int transferMinutes, int transferExtensionMinutes, int depositPercent, int depositRoundingVnd, int rescheduleBeforeMinutes, int dryerExtensionMaxMinutes) {
-        this.earlyCheckinMinutes = earlyCheckinMinutes;
+    public OrderPolicy(int graceMinutes, int startWindowMinutes, int unloadMinutes, int cleanupMinutes, int transferMinutes, int transferExtensionMinutes, int depositPercent, int depositRoundingVnd, int rescheduleBeforeMinutes, int dryerExtensionMaxMinutes) {
         this.graceMinutes = graceMinutes;
         this.startWindowMinutes = startWindowMinutes;
         this.unloadMinutes = unloadMinutes;
@@ -42,7 +40,7 @@ public final class OrderPolicy {
     }
 
     public static OrderPolicy from(StoreSettings s, int depositPercent) {
-        return new OrderPolicy(s.getEarlyCheckinMinutes(), s.getGraceMinutes(), s.getStartWindowMinutes(),
+        return new OrderPolicy(s.getGraceMinutes(), s.getStartWindowMinutes(),
                 s.getUnloadMinutes(), s.getCleanupMinutes(), s.getTransferMinutes(), s.getTransferExtensionMinutes(),
                 depositPercent, s.getDepositRoundingVnd(), s.getRescheduleBeforeMinutes(), s.getDryerExtensionMaxMinutes());
     }

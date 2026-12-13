@@ -55,11 +55,11 @@ class RequestValidationTest {
     }
 
     @Test
-    void bookingNeedsServiceAndStartTime() {
+    void bookingNeedsAServiceAndNoStartTimeMeansNow() {
         assertThat(invalidFields(new OrderControllers.CustomerOrderController.CreateBody(
                 Order.Service.WASH, Instant.now(), UUID.randomUUID(), null))).isEmpty();
         assertThat(invalidFields(new OrderControllers.CustomerOrderController.CreateBody(null, null, null, null)))
-                .containsExactly("service", "startAt");
+                .containsExactly("service");
     }
 
     @Test

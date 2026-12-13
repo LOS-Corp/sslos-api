@@ -80,7 +80,7 @@ class MachineRunTransitionTest {
         when(legs.findByOrderIdOrderByLegNo(o.getId())).thenReturn(List.of(leg));
         when(machines.findById(washer.getId())).thenReturn(Optional.of(washer));
         when(machines.lock(washer.getId())).thenReturn(Optional.of(washer));
-        when(support.policy(o)).thenReturn(new OrderPolicy(15, 10, 3, 15, 5, 5, 10, 20, 1000, 60, 30));
+        when(support.policy(o)).thenReturn(new OrderPolicy(10, 3, 15, 5, 5, 10, 20, 1000, 60, 30));
         when(support.reservation(leg)).thenReturn(r);
         when(store.settings()).thenReturn(new StoreSettings());
     }

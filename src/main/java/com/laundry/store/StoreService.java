@@ -441,7 +441,7 @@ public class StoreService {
         return new StoreDtos.PublicStore(s.getName(), s.getAddress(), s.getPhone(), s.getTimezone(),
                 s.isWashEnabled(), s.isDryEnabled(), s.isWashDryEnabled(), s.isLaundryServiceEnabled(),
                 readiness().isReady(), cal.isOpen(clock.instant()), hours(StoreHour.Kind.OPEN), upcomingClosures(),
-                s.getMaxAdvanceBookingHours(), s.getDepositPercent(), s.getGraceMinutes(), s.getEarlyCheckinMinutes(),
+                s.getMaxAdvanceBookingHours(), s.getDepositPercent(), s.getGraceMinutes(),
                 s.getStartWindowMinutes(), s.getRescheduleBeforeMinutes(),
                 s.getKioskMaxWaitMinutes(), s.isCheckoutRewardEnabled() ? s.getCheckoutRewardVnd() : 0,
                 s.getVoucherMinOrderVnd(), s.getDepositRoundingVnd(), MIN_PAYMENT_VND);

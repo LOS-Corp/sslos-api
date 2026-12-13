@@ -2,6 +2,7 @@ package com.laundry.order;
 
 import com.laundry.common.PageResponse;
 import com.laundry.common.error.BusinessException;
+import com.laundry.common.error.ErrorCode;
 import com.laundry.security.Actor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -41,38 +42,25 @@ public final class OrderControllers {
         private final AvailabilityService availability;
 
         @GetMapping("/api/public/availability")
-        @Operation(summary = "Máy còn đặt trước được cho giờ bắt đầu T (đã tính khoảng giữ máy, giờ mở cửa, hạn mức 70%)")
-        public AvailabilityService.AdvanceResult advance(@RequestParam Order.Service service, @RequestParam Instant start,
+        @Operation(summary = "Máy còn đặt được cho giờ bắt đầu T, bỏ trống = ngay bây giờ (đã tính khoảng giữ máy, giờ mở cửa, hạn mức 70%)")
+        public AvailabilityService.AdvanceResult advance(@RequestParam Order.Service service,
+                                                         @RequestParam(required = false) Instant start,
                                                          @RequestParam(required = false) UUID washerId) {
             return availability.advance(service, start, washerId, null);
         }
 
-        @GetMapping("/api/public/availability/machines")
-        @Operation(summary = "Khách chọn khoảng giờ có thể đến: mọi máy của dịch vụ kèm giờ sớm nhất nó còn trống (khách tự chọn máy)")
-        public List<AvailabilityService.MachineSlot> machineWindow(@RequestParam Order.Service service,
-                                                                  @RequestParam Instant from, @RequestParam Instant to) {
-            return availability.machineWindow(service, from, to);
-        }
-
-        @GetMapping("/api/public/availability/suggest")
-        @Operation(summary = "Khách chọn khoảng giờ có thể đến; trả giờ sớm nhất còn máy (kèm máy đề xuất) và vài giờ dự phòng")
-        public AvailabilityService.SuggestResult suggest(@RequestParam Order.Service service, @RequestParam Instant from,
-                                                         @RequestParam Instant to,
-                                                         @RequestParam(defaultValue = "4") int limit) {
-            return availability.suggest(service, from, to, limit);
-        }
-
-        @GetMapping("/api/public/availability/slots")
-        @Operation(summary = "Các khung 15 phút của một ngày (giờ cửa hàng) và số máy còn trống")
-        public List<AvailabilityService.Slot> slots(@RequestParam Order.Service service, @RequestParam LocalDate date) {
-            return availability.slots(service, date);
+        @GetMapping("/api/public/availability/day")
+        @Operation(summary = "Mọi máy của dịch vụ và giờ đặt được trong một ngày (giờ cửa hàng): đặt ngay, hoặc các giờ xếp "
+                + "khít nhau theo giờ trống thật")
+        public List<AvailabilityService.MachineDay> day(@RequestParam Order.Service service, @RequestParam LocalDate date) {
+            return availability.daySchedule(service, date);
         }
 
         @GetMapping("/api/public/machines/{id}/timeline")
-        @Operation(summary = "Lịch một ngày (giờ cửa hàng) của một máy theo mốc 15 phút: đặt được, hoặc vì sao không. Không "
-                + "có thông tin của khách khác")
-        public AvailabilityService.MachineTimeline machineTimeline(@PathVariable UUID id, @RequestParam LocalDate date) {
-            return availability.machineTimeline(id, date);
+        @Operation(summary = "Giờ đặt được của một máy trong một ngày (giờ cửa hàng), hoặc vì sao không đặt được. Không có "
+                + "thông tin của khách khác")
+        public AvailabilityService.MachineDay machineTimeline(@PathVariable UUID id, @RequestParam LocalDate date) {
+            return availability.machineDay(id, date);
         }
     }
 
@@ -97,7 +85,7 @@ public final class OrderControllers {
         public static final class CreateBody {
             @NotNull
             private final Order.Service service;
-            @NotNull
+            /** Bỏ trống = đặt ngay: máy chủ lấy phút hiện tại. */
             private final Instant startAt;
             private final UUID washerId;
             private final UUID dryerId;
@@ -128,7 +116,7 @@ public final class OrderControllers {
         @EqualsAndHashCode
         @ToString
         public static final class RescheduleBody {
-            @NotNull
+            /** Bỏ trống = đổi sang ngay bây giờ. */
             private final Instant startAt;
             private final UUID washerId;
             private final UUID dryerId;
@@ -277,14 +265,14 @@ public final class OrderControllers {
         }
 
         @GetMapping("/api/orders/{id}/reschedule-options")
-        @Operation(summary = "Đổi giờ: khách chọn khoảng giờ có thể đến; trả giờ sớm nhất mà chính máy của đơn còn trống")
-        public AvailabilityService.SuggestResult rescheduleOptions(@PathVariable UUID id, @RequestParam Instant from,
-                                                                   @RequestParam Instant to) {
+        @Operation(summary = "Đổi giờ: giờ đặt được trong một ngày của chính máy trong đơn (giặt + sấy: giờ của máy giặt)")
+        public AvailabilityService.MachineDay rescheduleOptions(@PathVariable UUID id, @RequestParam LocalDate date) {
             Order o = owned(id);
+            if (o.getService() == Order.Service.LAUNDRY) throw new BusinessException(ErrorCode.RESCHEDULE_NOT_ALLOWED);
             List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
             UUID washer = firstMachineOfType(ls, com.laundry.machine.Machine.Type.WASHER);
             UUID dryer = firstMachineOfType(ls, com.laundry.machine.Machine.Type.DRYER);
-            return availability.suggest(o.getService(), from, to, 4, washer, dryer, o.getId());
+            return availability.rescheduleDay(o.getService(), date, washer != null ? washer : dryer, dryer, o.getId());
         }
 
         @PostMapping("/api/orders/{id}/reschedule")

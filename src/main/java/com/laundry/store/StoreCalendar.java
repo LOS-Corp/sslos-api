@@ -68,6 +68,10 @@ public final class StoreCalendar {
         return zone;
     }
 
+    public List<Closure> closures() {
+        return closures;
+    }
+
     public boolean hasOpeningHours() {
         for (List<Window> windows : open.values()) {
             if (!windows.isEmpty()) {

@@ -42,8 +42,9 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class AvailabilityService {
 
-    static final int SLOT_MINUTES = 15;
     static final String OFFLINE_REASON = "Máy đang mất kết nối";
+    static final String BUSY_REASON = "Máy đã có lượt";
+    static final String HOURS_REASON = "Ngoài giờ mở cửa hoặc không kịp xong trước giờ đóng";
 
     private final MachineRepository machines;
     private final StoreService store;
@@ -67,8 +68,10 @@ public class AvailabilityService {
         private final String reason;
         private final Instant availableAt;
         private final boolean availableNow;
+        /** Kiosk: máy trống tới lúc này nếu dùng từ {@code availableAt}; null = còn lâu hoặc không tính. */
+        private final Instant freeUntil;
 
-        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow) {
+        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow, Instant freeUntil) {
             this.machineId = machineId;
             this.code = code;
             this.displayName = displayName;
@@ -80,6 +83,7 @@ public class AvailabilityService {
             this.reason = reason;
             this.availableAt = availableAt;
             this.availableNow = availableNow;
+            this.freeUntil = freeUntil;
         }
     }
 
@@ -98,147 +102,64 @@ public class AvailabilityService {
         }
     }
 
+    /** Một giờ bắt đầu đặt được: khách phải có mặt trước {@code checkInBy}; máy trống tới {@code freeUntil} (null = còn lâu). */
     @Getter
     @EqualsAndHashCode
     @ToString
-    public static final class Slot {
+    public static final class Start {
         private final Instant start;
-        private final int washers;
-        private final int dryers;
-        private final boolean bookable;
+        private final Instant checkInBy;
+        private final Instant freeUntil;
 
-        public Slot(Instant start, int washers, int dryers, boolean bookable) {
+        public Start(Instant start, Instant checkInBy, Instant freeUntil) {
             this.start = start;
-            this.washers = washers;
-            this.dryers = dryers;
-            this.bookable = bookable;
+            this.checkInBy = checkInBy;
+            this.freeUntil = freeUntil;
         }
     }
 
-    /** Một giờ bắt đầu đặt được cùng máy đề xuất (combo: máy sấy tính theo đúng máy giặt đó). */
+    /** Một khoảng máy trống trong ngày mà còn đặt được ít nhất một lượt. */
     @Getter
     @EqualsAndHashCode
     @ToString
-    public static final class Suggestion {
-        private final Instant start;
-        private final Option washer;
-        private final Option dryer;
-        private final long totalVnd;
-
-        public Suggestion(Instant start, Option washer, Option dryer, long totalVnd) {
-            this.start = start;
-            this.washer = washer;
-            this.dryer = dryer;
-            this.totalVnd = totalVnd;
-        }
-    }
-
-    @Getter
-    @EqualsAndHashCode
-    @ToString
-    public static final class SuggestResult {
+    public static final class Free {
         private final Instant from;
         private final Instant to;
-        private final List<Suggestion> suggestions;
-        private final String message;
 
-        public SuggestResult(Instant from, Instant to, List<Suggestion> suggestions, String message) {
+        public Free(Instant from, Instant to) {
             this.from = from;
             this.to = to;
-            this.suggestions = suggestions;
-            this.message = message;
         }
     }
 
-    /** Một máy và giờ sớm nhất nó còn trống trong khoảng khách chọn; {@code start} null = không còn (lý do ở {@code machine.reason}). */
+    /**
+     * Giờ đặt được của một máy trong một ngày (giờ cửa hàng). {@code now} khác null: đặt ngay được (gửi đơn không kèm giờ để
+     * máy chủ lấy phút hiện tại). {@code starts}: các giờ khác, xếp khít nhau. {@code message} khác null: cả ngày không đặt
+     * được máy này, vì sao.
+     */
     @Getter
     @EqualsAndHashCode
     @ToString
-    public static final class MachineSlot {
+    public static final class MachineDay {
         private final Option machine;
-        private final Instant start;
-
-        public MachineSlot(Option machine, Instant start) {
-            this.machine = machine;
-            this.start = start;
-        }
-    }
-
-    /** Một mốc 15 phút của một máy; {@code reason} null = đặt được. */
-    @Getter
-    @EqualsAndHashCode
-    @ToString
-    public static final class MachineMark {
-        private final Instant start;
-        private final boolean available;
-        private final String reason;
-
-        public MachineMark(Instant start, boolean available, String reason) {
-            this.start = start;
-            this.available = available;
-            this.reason = reason;
-        }
-    }
-
-    /** Lịch một ngày của một máy. {@code message} khác null: cả ngày không đặt được máy này (vì sao), {@code marks} rỗng. */
-    @Getter
-    @EqualsAndHashCode
-    @ToString
-    public static final class MachineTimeline {
-        private final UUID machineId;
         private final LocalDate date;
-        private final int cycleMinutes;
-        private final Long priceVnd;
+        /** Thời gian tối đa một lượt giữ máy: check-in + bấm chạy + chu trình + lấy đồ + dọn máy. */
+        private final int holdMinutes;
         private final String message;
-        private final List<MachineMark> marks;
+        private final Start now;
+        private final List<Start> starts;
+        private final List<Free> free;
 
-        public MachineTimeline(UUID machineId, LocalDate date, int cycleMinutes, Long priceVnd, String message, List<MachineMark> marks) {
-            this.machineId = machineId;
+        public MachineDay(Option machine, LocalDate date, int holdMinutes, String message, Start now, List<Start> starts, List<Free> free) {
+            this.machine = machine;
             this.date = date;
-            this.cycleMinutes = cycleMinutes;
-            this.priceVnd = priceVnd;
+            this.holdMinutes = holdMinutes;
             this.message = message;
-            this.marks = marks;
+            this.now = now;
+            this.starts = starts;
+            this.free = free;
         }
     }
-
-    /** Khoảng giờ khách chọn tối đa 24 giờ (quét từng mốc 15 phút như {@link #slots}). */
-    static final int MAX_SUGGEST_HOURS = 24;
-
-    /** Máy tốt nhất ở cùng giờ: rẻ nhất, rồi chạy nhanh nhất, rồi theo số hiệu. */
-    private static final Comparator<Option> BEST = new Comparator<Option>() {
-        @Override
-        public int compare(Option a, Option b) {
-            // Giá: máy chưa có giá xếp cuối
-            Long priceA = a.getPriceVnd() == null ? Long.MAX_VALUE : a.getPriceVnd();
-            Long priceB = b.getPriceVnd() == null ? Long.MAX_VALUE : b.getPriceVnd();
-            int byPrice = priceA.compareTo(priceB);
-            if (byPrice != 0) {
-                return byPrice;
-            }
-            int byCycle = Integer.compare(a.getCycleMinutes(), b.getCycleMinutes());
-            if (byCycle != 0) {
-                return byCycle;
-            }
-            return a.getCode().compareTo(b.getCode());
-        }
-    };
-
-    /** Máy trong khoảng giờ: giờ trống sớm nhất, rồi tải trọng, rồi số hiệu. */
-    private static final Comparator<MachineSlot> BY_START_CAPACITY_CODE = new Comparator<MachineSlot>() {
-        @Override
-        public int compare(MachineSlot a, MachineSlot b) {
-            int byStart = a.getStart().compareTo(b.getStart());
-            if (byStart != 0) {
-                return byStart;
-            }
-            int byCapacity = a.getMachine().getCapacityKg().compareTo(b.getMachine().getCapacityKg());
-            if (byCapacity != 0) {
-                return byCapacity;
-            }
-            return a.getMachine().getCode().compareTo(b.getMachine().getCode());
-        }
-    };
 
     /** Máy cần cho dịch vụ. */
     public static boolean needs(Order.Service service, Machine.Type type) {
@@ -256,14 +177,10 @@ public class AvailabilityService {
         }
     }
 
+    /** Máy còn đặt được cho giờ bắt đầu {@code start}; null = ngay bây giờ. */
     @Transactional(readOnly = true)
     public AdvanceResult advance(Order.Service service, Instant start, UUID washerHint, UUID ignoreOrderId) {
-        return advance(service, start, washerHint, ignoreOrderId, null);
-    }
-
-    /** {@code offline} null = đọc trạng thái kết nối ngay; {@link #slots} đọc một lần cho cả ngày. */
-    private AdvanceResult advance(Order.Service service, Instant start, UUID washerHint, UUID ignoreOrderId,
-                                  Set<UUID> offline) {
+        if (start == null) start = floorMinute(clock.instant());
         StoreSettings s = store.settings();
         OrderPolicy p = OrderPolicy.from(s, s.getDepositPercent());
         List<Machine> sellable = new ArrayList<>();
@@ -274,7 +191,7 @@ public class AvailabilityService {
         }
         ScheduleSnapshot snap = support.snapshot(idsOf(sellable),
                 start.minus(Duration.ofHours(1)), start.plus(Duration.ofHours(8)));
-        if (offline == null) offline = devices.offlineMachines(idsOf(sellable), OrderJobs.OFFLINE_GRACE);
+        Set<UUID> offline = devices.offlineMachines(idsOf(sellable), OrderJobs.OFFLINE_GRACE);
         StoreCalendar cal = store.calendar();
         String timeProblem = timeProblem(s, start);
 
@@ -330,254 +247,233 @@ public class AvailabilityService {
         return new AdvanceResult(start, w, d);
     }
 
-    /** Các khung 15 phút của một ngày (giờ cửa hàng) còn đặt được. */
+    /** Giờ đặt được trong ngày của mọi máy khách chọn được cho dịch vụ (giặt + sấy: máy giặt; máy sấy chọn sau). */
     @Transactional(readOnly = true)
-    public List<Slot> slots(Order.Service service, LocalDate day) {
-        StoreCalendar cal = store.calendar();
-        Instant now = clock.instant();
-        List<UUID> inService = new ArrayList<>();
+    public List<MachineDay> daySchedule(Order.Service service, LocalDate day) {
+        if (service == Order.Service.LAUNDRY) throw new BusinessException(ErrorCode.SERVICE_DISABLED);
+        return days(service, day, null, null, null);
+    }
+
+    /** Giờ đặt được trong ngày của một máy (một chặng, không tính giặt + sấy). */
+    @Transactional(readOnly = true)
+    public MachineDay machineDay(UUID machineId, LocalDate day) {
         for (Machine m : machines.listInService()) {
-            inService.add(m.getId());
+            if (!m.getId().equals(machineId)) continue;
+            Order.Service service = m.getMachineType() == Machine.Type.WASHER ? Order.Service.WASH : Order.Service.DRY;
+            return days(service, day, machineId, null, null).get(0);
         }
-        Set<UUID> offline = devices.offlineMachines(inService, OrderJobs.OFFLINE_GRACE);
-        List<Slot> out = new ArrayList<>();
-        for (Instant[] window : cal.openWindows(day)) {
-            Instant t = roundUp(window[0].isBefore(now) ? now : window[0]);
-            while (t.isBefore(window[1])) {
-                AdvanceResult r = advance(service, t, null, null, offline);
-                int wc = countAvailable(r.getWashers());
-                int dc = countAvailable(r.getDryers());
-                boolean ok;
-                switch (service) {
-                    case WASH:
-                        ok = wc > 0;
-                        break;
-                    case DRY:
-                        ok = dc > 0;
-                        break;
-                    case WASH_DRY:
-                        ok = wc > 0 && dc > 0;
-                        break;
-                    case LAUNDRY:
-                        ok = false;
-                        break;
-                    default:
-                        throw new IllegalStateException("Unexpected value: " + service);
-                }
-                out.add(new Slot(t, wc, dc, ok));
-                t = t.plus(Duration.ofMinutes(SLOT_MINUTES));
-            }
-        }
-        return out;
+        throw new BusinessException(ErrorCode.NOT_FOUND, "Không tìm thấy máy");
     }
 
     /**
-     * Lịch một ngày (giờ cửa hàng) của một máy theo mốc 15 phút, để khách xem rồi đặt đúng máy đó (một chặng, không tính giặt
-     * + sấy). Cùng điều kiện với {@link #advance} nên mốc "đặt được" ở đây là mốc tạo đơn được; đọc lượt giữ máy một lần cho
-     * cả ngày.
+     * Đổi giờ, giữ nguyên máy của đơn: giờ đặt được của {@code machineId} (giặt + sấy: máy giặt, cùng máy sấy
+     * {@code dryerId}); bỏ qua lượt đang giữ của chính đơn vì đổi xong thì nhả.
      */
     @Transactional(readOnly = true)
-    public MachineTimeline machineTimeline(UUID machineId, LocalDate day) {
-        Machine machine = null;
-        List<Machine> inService = machines.listInService();
-        for (Machine m : inService) {
-            if (m.getId().equals(machineId)) machine = m;
-        }
-        if (machine == null) throw new BusinessException(ErrorCode.NOT_FOUND, "Không tìm thấy máy");
+    public MachineDay rescheduleDay(Order.Service service, LocalDate day, UUID machineId, UUID dryerId, UUID orderId) {
+        List<MachineDay> found = days(service, day, machineId, dryerId, orderId);
+        if (found.isEmpty()) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy của đơn đang không dùng được");
+        return found.get(0);
+    }
+
+    /** Dữ liệu chung để tính giờ của mọi máy trong một ngày, đọc một lần. */
+    @RequiredArgsConstructor
+    private static final class DayContext {
+        final Order.Service service;
+        final StoreSettings settings;
+        final OrderPolicy policy;
+        final StoreCalendar calendar;
+        final ScheduleSnapshot snapshot;
+        final List<Machine> sameType;
+        final List<Machine> dryers;
+        final UUID dryerId;
+        final UUID ignoreOrderId;
+        final Set<UUID> offline;
+    }
+
+    private List<MachineDay> days(Order.Service service, LocalDate day, UUID machineId, UUID dryerId, UUID ignoreOrderId) {
         StoreSettings s = store.settings();
-        boolean washer = machine.getMachineType() == Machine.Type.WASHER;
-        String message = null;
-        if (!store.readiness().isReady()) message = "Cửa hàng chưa nhận đặt lịch";
-        else if (!machine.sellable()) message = "Máy này chưa nhận đặt trước";
-        else if (!(washer ? s.isWashEnabled() : s.isDryEnabled())) {
-            message = washer ? "Cửa hàng đang tạm ngừng nhận đặt giặt" : "Cửa hàng đang tạm ngừng nhận đặt sấy";
-        }
-        List<MachineMark> marks = new ArrayList<>();
-        if (message != null) return timeline(machine, day, message, marks);
-
-        List<Machine> sameType = new ArrayList<>();
-        for (Machine m : inService) {
-            if (m.sellable() && m.getMachineType() == machine.getMachineType()) sameType.add(m);
-        }
         StoreCalendar cal = store.calendar();
-        OrderPolicy p = OrderPolicy.from(s, s.getDepositPercent());
-        Instant now = clock.instant();
-        Set<UUID> offline = devices.offlineMachines(idsOf(sameType), OrderJobs.OFFLINE_GRACE);
-        for (Instant[] window : cal.openWindows(day)) {
-            Instant from = roundUp(window[0].isBefore(now) ? now : window[0]);
-            if (!from.isBefore(window[1])) continue;
-            ScheduleSnapshot snap = support.snapshot(idsOf(sameType), from.minus(Duration.ofHours(1)),
-                    window[1].plus(Duration.ofHours(8)));
-            for (Instant t = from; t.isBefore(window[1]); t = t.plus(Duration.ofMinutes(SLOT_MINUTES))) {
-                Option o = option(machine, Timeline.firstLeg(t, machine.getCycleMinutes(), p), timeProblem(s, t), cal, snap,
-                        sameType, s.getAdvanceQuotaPercent(), null, offline);
-                marks.add(new MachineMark(t, o.isAvailable(), o.getReason()));
-            }
-        }
-        return timeline(machine, day, marks.isEmpty() ? "Ngày này không còn giờ mở cửa" : null, marks);
-    }
-
-    private static MachineTimeline timeline(Machine m, LocalDate day, String message, List<MachineMark> marks) {
-        return new MachineTimeline(m.getId(), day, m.getCycleMinutes(), m.getPriceVnd(), message, marks);
-    }
-
-    /**
-     * Khách chọn khoảng giờ có thể đến [{@code from}, {@code to}]; trả các giờ bắt đầu sớm nhất (mốc 15 phút) còn đủ máy,
-     * mỗi giờ kèm máy tốt nhất, không trùng lượt khác (cùng kiểm tra với {@link #advance}). Tối đa {@code limit} giờ.
-     */
-    @Transactional(readOnly = true)
-    public SuggestResult suggest(Order.Service service, Instant from, Instant to, int limit) {
-        return suggest(service, from, to, limit, null, null, null);
-    }
-
-    /**
-     * Như trên nhưng chỉ xét đúng máy {@code washerId}/{@code dryerId} khi có (đổi giờ giữ nguyên máy), và bỏ qua lượt
-     * của đơn {@code ignoreOrderId} (lượt cũ sẽ được nhả khi đổi).
-     */
-    @Transactional(readOnly = true)
-    public SuggestResult suggest(Order.Service service, Instant from, Instant to, int limit, UUID washerId, UUID dryerId,
-                                 UUID ignoreOrderId) {
-        if (service == Order.Service.LAUNDRY) throw new BusinessException(ErrorCode.SERVICE_DISABLED);
-        if (from == null || to == null || to.isBefore(from)) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
-        }
-        if (Duration.between(from, to).toHours() > MAX_SUGGEST_HOURS) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn khoảng giờ tối đa " + MAX_SUGGEST_HOURS + " giờ");
-        }
-        Instant now = clock.instant();
-        List<Suggestion> out = new ArrayList<>();
-        int max = Math.max(1, Math.min(limit, 10));
-        for (Instant t = roundUp(from.isBefore(now) ? now : from); !t.isAfter(to) && out.size() < max;
-             t = t.plus(Duration.ofMinutes(SLOT_MINUTES))) {
-            Suggestion s = bestAt(service, t, washerId, dryerId, ignoreOrderId);
-            if (s != null) out.add(s);
-        }
-        String message = out.isEmpty() ? "Không còn máy trống trong khoảng giờ này; thử khoảng khác hoặc ngày khác" : null;
-        return new SuggestResult(from, to, out, message);
-    }
-
-    /**
-     * Khách chọn khoảng giờ có thể đến rồi tự chọn máy: mỗi máy cần cho dịch vụ kèm giờ sớm nhất (mốc 15 phút) nó còn trống
-     * trong khoảng, không trùng lượt khác. Combo giặt + sấy: máy giặt chỉ tính là trống khi lúc đó còn máy sấy cho nó
-     * (máy sấy chọn sau, theo giờ của máy giặt). Máy trống xếp trước theo giờ, rồi tải trọng.
-     */
-    @Transactional(readOnly = true)
-    public List<MachineSlot> machineWindow(Order.Service service, Instant from, Instant to) {
-        if (service == Order.Service.LAUNDRY) throw new BusinessException(ErrorCode.SERVICE_DISABLED);
-        if (from == null || to == null || to.isBefore(from)) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
-        }
-        if (Duration.between(from, to).toHours() > MAX_SUGGEST_HOURS) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn khoảng giờ tối đa " + MAX_SUGGEST_HOURS + " giờ");
-        }
         Machine.Type type = service == Order.Service.DRY ? Machine.Type.DRYER : Machine.Type.WASHER;
-        java.util.Map<UUID, MachineSlot> found = new java.util.LinkedHashMap<>();
-        java.util.Map<UUID, Option> lastSeen = new java.util.LinkedHashMap<>();
-        Instant now = clock.instant();
-        for (Instant t = roundUp(from.isBefore(now) ? now : from); !t.isAfter(to); t = t.plus(Duration.ofMinutes(SLOT_MINUTES))) {
-            AdvanceResult r = advance(service, t, null, null);
-            List<Option> list = type == Machine.Type.DRYER ? r.getDryers() : r.getWashers();
-            for (Option o : list) {
-                if (found.containsKey(o.getMachineId())) continue;
-                lastSeen.put(o.getMachineId(), o);
-                if (!o.isAvailable()) continue;
-                if (service == Order.Service.WASH_DRY
-                        && !anyAvailable(advance(service, t, o.getMachineId(), null).getDryers())) {
-                    continue;
-                }
-                found.put(o.getMachineId(), new MachineSlot(o, t));
-            }
-            if (!lastSeen.isEmpty() && found.size() == lastSeen.size()) break;
+        List<Machine> shown = new ArrayList<>();
+        List<Machine> sameType = new ArrayList<>();
+        List<Machine> dryers = new ArrayList<>();
+        for (Machine m : machines.listInService()) {
+            if (m.getMachineType() == type && (machineId == null ? m.sellable() : m.getId().equals(machineId))) shown.add(m);
+            if (!m.sellable()) continue;
+            if (m.getMachineType() == type) sameType.add(m);
+            if (service == Order.Service.WASH_DRY && m.getMachineType() == Machine.Type.DRYER) dryers.add(m);
         }
-        List<MachineSlot> out = new ArrayList<>(found.values());
-        Collections.sort(out, BY_START_CAPACITY_CODE);
-        for (Option o : lastSeen.values()) {
-            if (found.containsKey(o.getMachineId())) continue;
-            String reason = o.getReason() != null && !o.isAvailable() && (o.getReason().startsWith("Chỉ đặt") || OFFLINE_REASON.equals(o.getReason())) ? o.getReason()
-                    : service == Order.Service.WASH_DRY ? "Không còn máy giặt + máy sấy trống trong khoảng giờ này"
-                    : "Không còn trống trong khoảng giờ này";
-            out.add(new MachineSlot(new Option(o.getMachineId(), o.getCode(), o.getDisplayName(), o.getType(), o.getCapacityKg(), o.getCycleMinutes(),
-                    o.getPriceVnd(), false, reason, null, false), null));
+        List<UUID> ids = idsOf(sameType);
+        ids.addAll(idsOf(dryers));
+        Instant dayStart = day.atStartOfDay(cal.zone()).toInstant();
+        Instant dayEnd = day.plusDays(1).atStartOfDay(cal.zone()).toInstant();
+        DayContext c = new DayContext(service, s, OrderPolicy.from(s, s.getDepositPercent()), cal,
+                support.snapshot(ids, dayStart, dayEnd.plus(Duration.ofHours(24))), sameType, dryers, dryerId, ignoreOrderId,
+                devices.offlineMachines(ids, OrderJobs.OFFLINE_GRACE));
+        boolean enabled = service == Order.Service.WASH ? s.isWashEnabled()
+                : service == Order.Service.DRY ? s.isDryEnabled() : s.isWashDryEnabled();
+        String closed = !store.readiness().isReady() ? "Cửa hàng chưa nhận đặt lịch"
+                : enabled ? null
+                : service == Order.Service.WASH ? "Cửa hàng đang tạm ngừng nhận đặt giặt"
+                : service == Order.Service.DRY ? "Cửa hàng đang tạm ngừng nhận đặt sấy"
+                : "Cửa hàng đang tạm ngừng nhận đặt giặt + sấy";
+        List<MachineDay> out = new ArrayList<>();
+        for (Machine m : shown) {
+            String message = closed != null ? closed
+                    : !m.sellable() ? "Máy này chưa nhận đặt trước"
+                    : c.offline.contains(m.getId()) ? OFFLINE_REASON : null;
+            out.add(message != null ? machineDay(m, day, c, message, null, List.of(), List.of()) : openDay(m, day, c));
         }
         return out;
     }
 
-    private Suggestion bestAt(Order.Service service, Instant t, UUID washerId, UUID dryerId, UUID ignoreOrderId) {
-        AdvanceResult r = advance(service, t, washerId, ignoreOrderId);
-        switch (service) {
-            case WASH: {
-                Option w = bestOf(r.getWashers(), washerId);
-                if (w == null) {
-                    return null;
-                }
-                return new Suggestion(t, w, null, price(w));
-            }
-            case DRY: {
-                Option d = bestOf(r.getDryers(), dryerId);
-                if (d == null) {
-                    return null;
-                }
-                return new Suggestion(t, null, d, price(d));
-            }
-            case WASH_DRY: {
-                // Thử từng máy giặt theo thứ tự tốt nhất; máy sấy tính theo đúng máy giặt đó
-                List<Option> washerCandidates = usable(r.getWashers(), washerId);
-                Collections.sort(washerCandidates, BEST);
-                for (Option w : washerCandidates) {
-                    List<Option> dryersForWasher = advance(service, t, w.getMachineId(), ignoreOrderId).getDryers();
-                    Option d = bestOf(dryersForWasher, dryerId);
-                    if (d != null) {
-                        return new Suggestion(t, w, d, price(w) + price(d));
+    /**
+     * Giờ khít nhau của một máy: mỗi khoảng trống bắt đầu đúng lúc lượt trước hết giờ tối đa (hoặc giờ mở cửa), các giờ sau
+     * cách nhau một lượt, thêm giờ vừa khít trước lượt kế tiếp. Danh sách không trôi theo đồng hồ; muốn dùng liền thì có
+     * {@code now}. Giờ nào cũng qua đúng phép kiểm của lúc tạo đơn ({@link #blockedReason}).
+     */
+    private MachineDay openDay(Machine m, LocalDate day, DayContext c) {
+        Instant now = floorMinute(clock.instant());
+        Duration hold = hold(m, c.policy);
+        List<ScheduleSnapshot.Busy> blocks = blocksOf(m, c);
+        List<Instant> resume = resumeTimes(m, c);
+        Start nowStart = null;
+        List<Start> starts = new ArrayList<>();
+        List<Free> free = new ArrayList<>();
+        String reason = null;
+        boolean openLater = false;
+        for (Instant[] window : c.calendar.openWindows(day)) {
+            if (!window[1].isAfter(now)) continue;
+            openLater = true;
+            Instant cursor = window[0];
+            for (int i = 0; i <= blocks.size() && cursor.isBefore(window[1]); i++) {
+                ScheduleSnapshot.Busy next = i < blocks.size() ? blocks.get(i) : null;
+                Instant end = next == null ? null : next.getStart();
+                if (end == null || end.isAfter(cursor)) {
+                    Instant anchor = ceilMinute(cursor);
+                    // Đặt ngay: phút hiện tại, hoặc phút kế tiếp khi lượt trước vừa hết giữa phút này.
+                    Instant first = anchor.isAfter(now) ? anchor : now;
+                    boolean current = !first.isAfter(now.plusSeconds(60)) && first.isBefore(window[1])
+                            && (end == null || end.isAfter(first));
+                    Start immediate = null;
+                    if (nowStart == null && current) {
+                        String why = blockedReason(m, first, c);
+                        if (why == null) immediate = start(first, end, c);
+                        else if (reason == null) reason = why;
+                    }
+                    if (immediate != null) nowStart = immediate;
+                    Instant after = nowStart == null ? now : nowStart.getStart();
+                    int before = starts.size();
+                    Instant last = end == null ? null : floorMinute(end.minus(hold));
+                    for (Instant t = anchor; t != null && t.isBefore(window[1]) && (last == null || !t.isAfter(last)); ) {
+                        if (!t.isAfter(after)) {
+                            t = t.plus(hold);
+                            continue;
+                        }
+                        String why = blockedReason(m, t, c);
+                        if (why == null) {
+                            starts.add(start(t, end, c));
+                            t = t.plus(hold);
+                        } else {
+                            if (reason == null) reason = why;
+                            t = firstAfter(resume, t);
+                        }
+                    }
+                    // Giờ vừa khít trước lượt sau: không để lại khoảng cuối ngắn hơn một lượt.
+                    Instant latest = starts.size() > before ? starts.get(starts.size() - 1).getStart() : after;
+                    if (last != null && !last.isBefore(anchor) && last.isAfter(latest) && last.isBefore(window[1])
+                            && blockedReason(m, last, c) == null) {
+                        starts.add(start(last, end, c));
+                    }
+                    if (immediate != null || starts.size() > before) {
+                        free.add(new Free(first, end == null || end.isAfter(window[1]) ? window[1] : end));
                     }
                 }
-                return null;
+                if (next != null && next.getEnd().isAfter(cursor)) cursor = next.getEnd();
             }
-            case LAUNDRY:
-                return null;
-            default:
-                throw new IllegalStateException("Unexpected value: " + service);
         }
+        String message = null;
+        if (nowStart == null && starts.isEmpty()) {
+            message = !openLater ? "Ngày này không còn giờ mở cửa"
+                    : reason == null || reason.equals(BUSY_REASON) || reason.equals(HOURS_REASON)
+                            ? "Không còn giờ trống trong ngày này" : reason;
+        }
+        return machineDay(m, day, c, message, nowStart, starts, free);
     }
 
-    /** Máy còn trống và đúng máy yêu cầu (nếu có), giữ nguyên thứ tự. */
-    private static List<Option> usable(List<Option> options, UUID wantedId) {
-        List<Option> out = new ArrayList<>();
-        for (Option o : options) {
-            if (o.isAvailable() && (wantedId == null || o.getMachineId().equals(wantedId))) {
-                out.add(o);
-            }
+    private MachineDay machineDay(Machine m, LocalDate day, DayContext c, String message, Start now, List<Start> starts,
+                                  List<Free> free) {
+        Option o = new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
+                m.getCycleMinutes(), m.getPriceVnd(), message == null, message,
+                now != null ? now.getStart() : starts.isEmpty() ? null : starts.get(0).getStart(), now != null, null);
+        return new MachineDay(o, day, (int) hold(m, c.policy).toMinutes(), message, now, starts, free);
+    }
+
+    private static Duration hold(Machine m, OrderPolicy p) {
+        Timeline.Window w = Timeline.firstLeg(Instant.EPOCH, m.getCycleMinutes(), p);
+        return Duration.between(w.getStart(), w.getEnd());
+    }
+
+    private static Start start(Instant t, Instant end, DayContext c) {
+        return new Start(t, t.plus(Timeline.minutes(c.policy.getGraceMinutes())), freeUntil(t, end, c.calendar));
+    }
+
+    /** Máy trống từ {@code t} tới lượt sau hoặc giờ đóng cửa, cái nào đến trước; null = hơn 24 giờ nữa mới hết trống. */
+    private static Instant freeUntil(Instant t, Instant nextTurn, StoreCalendar cal) {
+        Instant closing = cal.closingAfter(t);
+        Instant until = nextTurn == null || (closing != null && closing.isBefore(nextTurn)) ? closing : nextTurn;
+        return until == null || until.isAfter(t.plus(Duration.ofHours(24))) ? null : until;
+    }
+
+    /** Vì sao giờ {@code t} không đặt được máy này; null = được. Giặt + sấy: còn phải có máy sấy từ lúc giặt xong. */
+    private String blockedReason(Machine m, Instant t, DayContext c) {
+        String timeProblem = timeProblem(c.settings, t);
+        int quota = c.settings.getAdvanceQuotaPercent();
+        Option o = option(m, Timeline.firstLeg(t, m.getCycleMinutes(), c.policy), timeProblem, c.calendar, c.snapshot,
+                c.sameType, quota, c.ignoreOrderId, c.offline);
+        if (!o.isAvailable() || c.service != Order.Service.WASH_DRY) return o.getReason();
+        for (Machine d : c.dryers) {
+            if (c.dryerId != null && !c.dryerId.equals(d.getId())) continue;
+            if (option(d, Timeline.dryerAfterWash(t, m.getCycleMinutes(), d.getCycleMinutes(), c.policy), timeProblem, c.calendar,
+                    c.snapshot, c.dryers, quota, c.ignoreOrderId, c.offline).isAvailable()) return null;
         }
+        return "Không còn máy sấy trống lúc giặt xong";
+    }
+
+    /** Những lúc máy không nhận lượt: lượt đang giữ và lịch nghỉ, theo giờ bắt đầu. */
+    private static List<ScheduleSnapshot.Busy> blocksOf(Machine m, DayContext c) {
+        List<ScheduleSnapshot.Busy> out = c.snapshot.of(m.getId(), c.ignoreOrderId);
+        for (StoreCalendar.Closure x : c.calendar.closures()) {
+            out.add(new ScheduleSnapshot.Busy(null, m.getId(), x.getStartsAt(), x.getEndsAt(), null, false));
+        }
+        out.sort(Comparator.comparing(ScheduleSnapshot.Busy::getStart));
         return out;
     }
 
-    /** Máy tốt nhất (theo {@link #BEST}) trong các máy dùng được; hòa thì giữ máy đứng trước; null = không có. */
-    private static Option bestOf(List<Option> options, UUID wantedId) {
-        Option best = null;
-        for (Option o : usable(options, wantedId)) {
-            if (best == null || BEST.compare(best, o) > 0) {
-                best = o;
-            }
+    /**
+     * Giờ bị chặn vì máy khác (hết hạn mức đặt trước, không còn máy sấy) chỉ mở lại khi một lượt nào đó kết thúc: các phút
+     * cần thử tiếp, đã sắp thứ tự.
+     */
+    private static List<Instant> resumeTimes(Machine m, DayContext c) {
+        Duration washed = Duration.between(Instant.EPOCH,
+                Timeline.dryerAfterWash(Instant.EPOCH, m.getCycleMinutes(), 0, c.policy).getStart());
+        List<Instant> out = new ArrayList<>();
+        for (Machine x : c.sameType) {
+            for (ScheduleSnapshot.Busy b : c.snapshot.of(x.getId(), c.ignoreOrderId)) out.add(ceilMinute(b.getEnd()));
         }
-        return best;
+        for (Machine x : c.dryers) {
+            for (ScheduleSnapshot.Busy b : c.snapshot.of(x.getId(), c.ignoreOrderId)) out.add(ceilMinute(b.getEnd().minus(washed)));
+        }
+        Collections.sort(out);
+        return out;
     }
 
-    private static int countAvailable(List<Option> options) {
-        int count = 0;
-        for (Option o : options) {
-            if (o.isAvailable()) {
-                count++;
-            }
+    private static Instant firstAfter(List<Instant> sorted, Instant t) {
+        for (Instant x : sorted) {
+            if (x.isAfter(t)) return x;
         }
-        return count;
-    }
-
-    private static boolean anyAvailable(List<Option> options) {
-        for (Option o : options) {
-            if (o.isAvailable()) {
-                return true;
-            }
-        }
-        return false;
+        return null;
     }
 
     private static List<UUID> idsOf(List<Machine> list) {
@@ -586,10 +482,6 @@ public class AvailabilityService {
             ids.add(m.getId());
         }
         return ids;
-    }
-
-    private static long price(Option o) {
-        return o.getPriceVnd() == null ? 0 : o.getPriceVnd();
     }
 
     /**
@@ -628,7 +520,7 @@ public class AvailabilityService {
         for (Machine m : sellable) {
             if (!devices.isOnline(m.getId())) {
                 out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                        m.getPriceVnd(), false, "Máy đang mất kết nối", null, false));
+                        m.getPriceVnd(), false, OFFLINE_REASON, null, false, null));
                 continue;
             }
             if (service == Order.Service.WASH_DRY && m.getMachineType() == Machine.Type.DRYER) {
@@ -637,11 +529,15 @@ public class AvailabilityService {
                 if (!snap.free(m.getId(), w.getStart(), w.getEnd(), null)) busy = "Máy đã có lượt khác lúc giặt xong";
                 else if (!cal.fitsOpen(w.getStart(), w.getUnloadEnd())) busy = "Không kịp xong trước giờ đóng cửa";
                 out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                        m.getPriceVnd(), busy == null, busy, busy == null ? w.getStart() : null, busy == null));
+                        m.getPriceVnd(), busy == null, busy, busy == null ? w.getStart() : null, busy == null, null));
                 continue;
             }
             Duration length = walkInLength(m.getCycleMinutes(), p);
             Instant at = snap.earliestFree(m.getId(), now, latest, length);
+            // Phải chờ: hẹn phút tròn kế tiếp, để giờ in trên vé đúng là lúc check-in được.
+            if (at != null && at.isAfter(now.plusSeconds(30)) && snap.free(m.getId(), ceilMinute(at), ceilMinute(at).plus(length), null)) {
+                at = ceilMinute(at);
+            }
             String reason = null;
             if (at == null) reason = "Máy đã có lượt khác, phải chờ hơn " + s.getKioskMaxWaitMinutes() + " phút";
             else if (!cal.fitsOpen(at, at.plus(length).minus(Timeline.minutes(p.getCleanupMinutes())))) {
@@ -655,7 +551,8 @@ public class AvailabilityService {
                 startsNow = !at.isAfter(now.plusSeconds(30));
             }
             out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                    m.getPriceVnd(), ok, reason, startAt, startsNow));
+                    m.getPriceVnd(), ok, reason, startAt, startsNow,
+                    startAt == null ? null : freeUntil(startAt, snap.nextStartAfter(m.getId(), startAt, null), cal)));
         }
         return out;
     }
@@ -684,20 +581,24 @@ public class AvailabilityService {
                           List<Machine> sameType, int quotaPercent, UUID ignoreOrderId, Set<UUID> offline) {
         String reason = timeProblem;
         if (reason == null && offline.contains(m.getId())) reason = OFFLINE_REASON;
-        if (reason == null && !cal.fitsOpen(win.getStart(), win.getUnloadEnd())) reason = "Ngoài giờ mở cửa hoặc không kịp xong trước giờ đóng";
-        if (reason == null && !snap.free(m.getId(), win.getStart(), win.getEnd(), ignoreOrderId)) reason = "Máy đã có lượt";
+        if (reason == null && !cal.fitsOpen(win.getStart(), win.getUnloadEnd())) reason = HOURS_REASON;
+        if (reason == null && !snap.free(m.getId(), win.getStart(), win.getEnd(), ignoreOrderId)) reason = BUSY_REASON;
         if (reason == null) {
             int cap = Math.max(1, sameType.size() * quotaPercent / 100);
             int busy = snap.advanceBusyMachines(idsOf(sameType), win.getStart(), win.getEnd(), ignoreOrderId);
             if (busy >= cap) reason = "Đã hết chỗ đặt trước khung giờ này (dành cho khách tại cửa hàng)";
         }
         return new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                m.getPriceVnd(), reason == null, reason, reason == null ? win.getStart() : null, false);
+                m.getPriceVnd(), reason == null, reason, reason == null ? win.getStart() : null, false, null);
     }
 
-    private static Instant roundUp(Instant t) {
-        Instant floor = t.truncatedTo(ChronoUnit.HOURS);
-        while (floor.isBefore(t)) floor = floor.plus(Duration.ofMinutes(SLOT_MINUTES));
-        return floor;
+    static Instant floorMinute(Instant t) {
+        return t.truncatedTo(ChronoUnit.MINUTES);
+    }
+
+    /** Phút tròn đầu tiên không sớm hơn {@code t}. */
+    static Instant ceilMinute(Instant t) {
+        Instant floor = floorMinute(t);
+        return floor.equals(t) ? floor : floor.plusSeconds(60);
     }
 }

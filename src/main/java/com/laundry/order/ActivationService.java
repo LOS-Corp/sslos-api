@@ -73,7 +73,7 @@ public class ActivationService {
             return new Result(false, m.getCode(), null, "Máy " + m.getCode() + " chưa được đưa vào hoạt động lại ("
                     + m.getDeploymentStatus() + ")");
         }
-        // Check-in sớm: máy chạy sớm nhưng lượt không được kéo dài (§6.2): kéo đầu khoảng giữ về hiện tại.
+        // Máy rảnh trước giờ giữ (máy sấy của giặt + sấy, máy được đổi): kéo đầu khoảng giữ về hiện tại, không kéo dài lượt.
         if (now.isBefore(support.reservation(leg).getStartsAt())
                 && !support.tryResize(leg, now, support.reservation(leg).getEndsAt())) {
             return new Result(false, m.getCode(), null, "Máy " + m.getCode() + " đang bận");

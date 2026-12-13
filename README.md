@@ -57,7 +57,7 @@ com.laundry
 
 ## Luồng chính
 
-**Đặt trước (app):** `GET /api/public/availability/slots` → `POST /api/orders` (giữ chỗ 5') → `POST /api/orders/{id}/payments` (`DEPOSIT` 20% hoặc `FULL`, `useWallet`) → đơn `CONFIRMED`, app hiện QR (`qrToken`).
+**Đặt trước (app):** `GET /api/public/availability/day` (giờ trống thật của từng máy; bỏ `startAt` = dùng ngay) → `POST /api/orders` (giữ chỗ 5') → `POST /api/orders/{id}/payments` (`DEPOSIT` 20% hoặc `FULL`, `useWallet`) → đơn `CONFIRMED`, app hiện QR (`qrToken`).
 
 **Kiosk:** `POST /api/kiosk/scan {qrToken}` → `PAYMENT_REQUIRED` (QR trả nốt) hoặc `ACTIVATED` ("Mời ra máy số X bấm START trong 3 phút"). Đặt ngay: `GET /api/kiosk/machines` → `POST /api/kiosk/walk-in` → trả 100% → máy rảnh ngay thì tự kích hoạt.
 

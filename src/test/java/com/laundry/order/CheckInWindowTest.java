@@ -58,10 +58,10 @@ class CheckInWindowTest {
         leg.setStatus(OrderLeg.Status.SCHEDULED);
         when(orders.lock(o.getId())).thenReturn(Optional.of(o));
         when(support.legs(o.getId())).thenReturn(List.of(leg));
-        when(support.policy(o)).thenReturn(new OrderPolicy(15, 10, 3, 15, 5, 5, 10, 20, 1000, 60, 30));
+        when(support.policy(o)).thenReturn(new OrderPolicy(10, 3, 15, 5, 5, 10, 20, 1000, 60, 30));
     }
 
-    /** Biên dưới: trước giờ mở check-in (T−15) một giây thì TOO_EARLY, máy không được kích hoạt. */
+    /** Biên dưới: trước giờ bắt đầu một giây thì TOO_EARLY, máy không được kích hoạt. */
     @Test
     void oneSecondBeforeTheWindowOpensIsTooEarly() {
         o.setCheckinOpensAt(NOW.plusSeconds(1));

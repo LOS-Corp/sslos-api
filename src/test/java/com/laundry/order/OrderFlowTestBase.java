@@ -31,8 +31,8 @@ import static org.mockito.Mockito.when;
 @Transactional
 abstract class OrderFlowTestBase {
 
-    /** check-in sớm 15, ân hạn 10, bấm START 3, lấy đồ 15, dọn 5, chuyển đồ 5, giữ thêm 10. */
-    static final OrderPolicy POLICY = new OrderPolicy(15, 10, 3, 15, 5, 5, 10, 20, 1000, 60, 30);
+    /** ân hạn 10, bấm START 3, lấy đồ 15, dọn 5, chuyển đồ 5, giữ thêm 10. */
+    static final OrderPolicy POLICY = new OrderPolicy(10, 3, 15, 5, 5, 10, 20, 1000, 60, 30);
 
     @MockitoBean
     DeviceCommandService devices;

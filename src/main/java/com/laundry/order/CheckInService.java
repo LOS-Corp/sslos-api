@@ -48,7 +48,7 @@ public class CheckInService {
         /** Còn phải trả: kiosk hiện QR của {@code payment}. */
         PAYMENT_REQUIRED,
         TOO_EARLY,
-        /** Đến sớm, máy đang bận: {@code alternatives} là máy cùng loại, cùng giá đang rảnh. */
+        /** Máy của lượt còn bận (máy sấy chưa rảnh, máy được đổi): {@code alternatives} là máy cùng loại, cùng giá đang rảnh. */
         MACHINE_BUSY,
         CHECKIN_CLOSED,
         /** Máy đang chạy / đang chờ lấy đồ. */
@@ -184,7 +184,7 @@ public class CheckInService {
         return checkIn(o, DeviceCommand.Source.STAFF, null, reason);
     }
 
-    /** Đến sớm mà máy bận: chuyển sang máy cùng loại, cùng giá đang rảnh (*), rồi kích hoạt. */
+    /** Máy của lượt còn bận: chuyển sang máy cùng loại, cùng giá đang rảnh (*), rồi kích hoạt. */
     @Transactional
     public Result switchMachine(UUID kioskId, UUID orderId, UUID machineId) {
         support.lockSchedule();
@@ -304,7 +304,7 @@ public class CheckInService {
                         "Máy gặp sự cố và không có máy thay thế nên đơn đã hủy. " + CancellationRules.MONEY_HELP);
             }
         }
-        // Đến sớm: chỉ kích hoạt khi máy đang rảnh tới giờ của khách.
+        // Lượt giữ bắt đầu muộn hơn bây giờ (máy sấy chưa rảnh, máy được đổi): chỉ kích hoạt khi máy đang rảnh.
         if (now.isBefore(support.reservation(leg).getStartsAt())) {
             ScheduleSnapshot snap = support.snapshot(List.of(leg.getMachineId()), now, support.reservation(leg).getStartsAt());
             if (!snap.free(leg.getMachineId(), now, support.reservation(leg).getStartsAt(), o.getId())) {
