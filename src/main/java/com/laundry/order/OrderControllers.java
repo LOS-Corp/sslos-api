@@ -67,6 +67,13 @@ public final class OrderControllers {
         public List<AvailabilityService.Slot> slots(@RequestParam Order.Service service, @RequestParam LocalDate date) {
             return availability.slots(service, date);
         }
+
+        @GetMapping("/api/public/machines/{id}/timeline")
+        @Operation(summary = "Lịch một ngày (giờ cửa hàng) của một máy theo mốc 15 phút: đặt được, hoặc vì sao không. Không "
+                + "có thông tin của khách khác")
+        public AvailabilityService.MachineTimeline machineTimeline(@PathVariable UUID id, @RequestParam LocalDate date) {
+            return availability.machineTimeline(id, date);
+        }
     }
 
     @RestController

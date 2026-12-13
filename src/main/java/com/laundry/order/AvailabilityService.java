@@ -164,6 +164,44 @@ public class AvailabilityService {
         }
     }
 
+    /** Một mốc 15 phút của một máy; {@code reason} null = đặt được. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class MachineMark {
+        private final Instant start;
+        private final boolean available;
+        private final String reason;
+
+        public MachineMark(Instant start, boolean available, String reason) {
+            this.start = start;
+            this.available = available;
+            this.reason = reason;
+        }
+    }
+
+    /** Lịch một ngày của một máy. {@code message} khác null: cả ngày không đặt được máy này (vì sao), {@code marks} rỗng. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class MachineTimeline {
+        private final UUID machineId;
+        private final LocalDate date;
+        private final int cycleMinutes;
+        private final Long priceVnd;
+        private final String message;
+        private final List<MachineMark> marks;
+
+        public MachineTimeline(UUID machineId, LocalDate date, int cycleMinutes, Long priceVnd, String message, List<MachineMark> marks) {
+            this.machineId = machineId;
+            this.date = date;
+            this.cycleMinutes = cycleMinutes;
+            this.priceVnd = priceVnd;
+            this.message = message;
+            this.marks = marks;
+        }
+    }
+
     /** Khoảng giờ khách chọn tối đa 24 giờ (quét từng mốc 15 phút như {@link #slots}). */
     static final int MAX_SUGGEST_HOURS = 24;
 
@@ -331,6 +369,56 @@ public class AvailabilityService {
             }
         }
         return out;
+    }
+
+    /**
+     * Lịch một ngày (giờ cửa hàng) của một máy theo mốc 15 phút, để khách xem rồi đặt đúng máy đó (một chặng, không tính giặt
+     * + sấy). Cùng điều kiện với {@link #advance} nên mốc "đặt được" ở đây là mốc tạo đơn được; đọc lượt giữ máy một lần cho
+     * cả ngày.
+     */
+    @Transactional(readOnly = true)
+    public MachineTimeline machineTimeline(UUID machineId, LocalDate day) {
+        Machine machine = null;
+        List<Machine> inService = machines.listInService();
+        for (Machine m : inService) {
+            if (m.getId().equals(machineId)) machine = m;
+        }
+        if (machine == null) throw new BusinessException(ErrorCode.NOT_FOUND, "Không tìm thấy máy");
+        StoreSettings s = store.settings();
+        boolean washer = machine.getMachineType() == Machine.Type.WASHER;
+        String message = null;
+        if (!store.readiness().isReady()) message = "Cửa hàng chưa nhận đặt lịch";
+        else if (!machine.sellable()) message = "Máy này chưa nhận đặt trước";
+        else if (!(washer ? s.isWashEnabled() : s.isDryEnabled())) {
+            message = washer ? "Cửa hàng đang tạm ngừng nhận đặt giặt" : "Cửa hàng đang tạm ngừng nhận đặt sấy";
+        }
+        List<MachineMark> marks = new ArrayList<>();
+        if (message != null) return timeline(machine, day, message, marks);
+
+        List<Machine> sameType = new ArrayList<>();
+        for (Machine m : inService) {
+            if (m.sellable() && m.getMachineType() == machine.getMachineType()) sameType.add(m);
+        }
+        StoreCalendar cal = store.calendar();
+        OrderPolicy p = OrderPolicy.from(s, s.getDepositPercent());
+        Instant now = clock.instant();
+        Set<UUID> offline = devices.offlineMachines(idsOf(sameType), OrderJobs.OFFLINE_GRACE);
+        for (Instant[] window : cal.openWindows(day)) {
+            Instant from = roundUp(window[0].isBefore(now) ? now : window[0]);
+            if (!from.isBefore(window[1])) continue;
+            ScheduleSnapshot snap = support.snapshot(idsOf(sameType), from.minus(Duration.ofHours(1)),
+                    window[1].plus(Duration.ofHours(8)));
+            for (Instant t = from; t.isBefore(window[1]); t = t.plus(Duration.ofMinutes(SLOT_MINUTES))) {
+                Option o = option(machine, Timeline.firstLeg(t, machine.getCycleMinutes(), p), timeProblem(s, t), cal, snap,
+                        sameType, s.getAdvanceQuotaPercent(), null, offline);
+                marks.add(new MachineMark(t, o.isAvailable(), o.getReason()));
+            }
+        }
+        return timeline(machine, day, marks.isEmpty() ? "Ngày này không còn giờ mở cửa" : null, marks);
+    }
+
+    private static MachineTimeline timeline(Machine m, LocalDate day, String message, List<MachineMark> marks) {
+        return new MachineTimeline(m.getId(), day, m.getCycleMinutes(), m.getPriceVnd(), message, marks);
     }
 
     /**
