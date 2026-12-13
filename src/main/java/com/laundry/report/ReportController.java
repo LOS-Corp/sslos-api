@@ -233,7 +233,7 @@ public class ReportController {
                 }
             }
         }, tz, a, b);
-        jdbc.query("select (started_at at time zone ?)::date, count(*) from order_legs\n"
+        jdbc.query("select (started_at at time zone ?)::date, count(*) from " + RUNS + "\n"
                 + "where started_at >= ? and started_at < ? group by 1\n", new RowCallbackHandler() {
             @Override
             public void processRow(ResultSet rs) throws SQLException {
@@ -280,14 +280,14 @@ public class ReportController {
 
         final long openMinutes = openMinutes(start, end);
         List<MachineRow> byMachine = jdbc.query("select m.id, m.code, m.display_name, m.machine_type,\n"
-                + "       count(l.id) filter (where l.started_at is not null),\n"
-                + "       coalesce(sum(extract(epoch from (coalesce(l.finished_at, least(l.expected_end_at, now())) - l.started_at)) / 60)\n"
-                + "                filter (where l.started_at is not null), 0)::bigint,\n"
-                + "       coalesce(sum(l.price_amount) filter (where l.status in ('RUNNING', 'AWAITING_UNLOAD', 'DONE')), 0),\n"
-                + "       count(l.id) filter (where l.status = 'INTERRUPTED')\n"
+                + "       count(runs.id) filter (where runs.started_at is not null),\n"
+                + "       coalesce(sum(extract(epoch from (coalesce(runs.finished_at, least(runs.expected_end_at, now())) - runs.started_at)) / 60)\n"
+                + "                filter (where runs.started_at is not null), 0)::bigint,\n"
+                + "       coalesce(sum(runs.price_amount) filter (where runs.status in ('RUNNING', 'AWAITING_UNLOAD', 'DONE')), 0),\n"
+                + "       count(runs.id) filter (where runs.status = 'INTERRUPTED')\n"
                 + "from machines m\n"
-                + "left join order_legs l on l.machine_id = m.id and l.started_at >= ? and l.started_at < ?\n"
-                + "where m.admin_status <> 'RETIRED' or l.id is not null\n"
+                + "left join " + RUNS + " on runs.machine_id = m.id and runs.started_at >= ? and runs.started_at < ?\n"
+                + "where m.admin_status <> 'RETIRED' or runs.id is not null\n"
                 + "group by m.id, m.code, m.display_name, m.machine_type, m.display_order\n"
                 + "order by m.machine_type desc, m.display_order, m.code\n", new RowMapper<MachineRow>() {
             @Override
@@ -300,7 +300,7 @@ public class ReportController {
 
         long machines = Math.max(1, byMachine.size());
         final long[] hourRuns = new long[24];
-        jdbc.query("select extract(hour from started_at at time zone ?)::int, count(*) from order_legs\n"
+        jdbc.query("select extract(hour from started_at at time zone ?)::int, count(*) from " + RUNS + "\n"
                 + "where started_at >= ? and started_at < ? group by 1\n", new RowCallbackHandler() {
             @Override
             public void processRow(ResultSet rs) throws SQLException {
@@ -316,10 +316,20 @@ public class ReportController {
         return new RevenueReport(start, end, tz, openMinutes, totals, previous, daily, byService, byMachine, byHour);
     }
 
+    /**
+     * Mọi lượt máy đã chạy: lượt khách tự giặt (order_legs) và mẻ giặt hộ (laundry_machine_runs). Mẻ giặt hộ tính tiền theo
+     * kg nên giá trị lượt là 0; mẻ hỏng giữa chừng đếm như lượt bị ngắt.
+     */
+    private static final String RUNS = "(select id, machine_id, machine_type, status, started_at, finished_at, expected_end_at,\n"
+            + "    cycle_minutes + extra_minutes as cycle_minutes, price_amount from order_legs where started_at is not null\n"
+            + " union all select id, machine_id, case step when 'WASHING' then 'WASHER' else 'DRYER' end,\n"
+            + "    case status when 'FAILED' then 'INTERRUPTED' else status end, started_at, finished_at, expected_end_at,\n"
+            + "    cycle_minutes, 0 from laundry_machine_runs where started_at is not null) runs";
+
     private Totals totals(Timestamp a, Timestamp b) {
         return jdbc.queryForObject("select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ? and received_at < ?),\n"
-                + "       (select count(*) filter (where machine_type = 'WASHER') from order_legs where started_at >= ? and started_at < ?),\n"
-                + "       (select count(*) filter (where machine_type = 'DRYER') from order_legs where started_at >= ? and started_at < ?),\n"
+                + "       (select count(*) filter (where machine_type = 'WASHER') from " + RUNS + " where started_at >= ? and started_at < ?),\n"
+                + "       (select count(*) filter (where machine_type = 'DRYER') from " + RUNS + " where started_at >= ? and started_at < ?),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status not in ('HOLD', 'EXPIRED')),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'COMPLETED'),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'CANCELLED'),\n"
@@ -379,7 +389,7 @@ public class ReportController {
 
     private double averageCycle(Timestamp a, Timestamp b) {
         Double avg = jdbc.queryForObject(
-                "select avg(cycle_minutes + extra_minutes) from order_legs where started_at >= ? and started_at < ?",
+                "select avg(cycle_minutes) from " + RUNS + " where started_at >= ? and started_at < ?",
                 Double.class, a, b);
         if (avg != null) {
             return avg;
