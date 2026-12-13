@@ -513,6 +513,9 @@ public final class IssueControllers {
         private final AuditService audit;
         private final Clock clock;
 
+        /** Lý do ghi nhật ký (bắt buộc có) khi nhận xử lý mà không trả lời người gửi; không hiện như một câu trả lời. */
+        static final String NO_REPLY = "Nhận xử lý, chưa trả lời";
+
         IssueReport update(IssueReport r, IssueReport.Status status, String rawResponse) {
             if (r.getStatus().closed()) throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu này đã đóng");
             if (status == IssueReport.Status.OPEN) {
@@ -528,7 +531,7 @@ public final class IssueControllers {
             r.setHandledBy(Actor.userId());
             if (status.closed()) r.setResolvedAt(clock.instant());
             issues.saveAndFlush(r);
-            audit.user("ISSUE_UPDATED", "issue_report", r.getId().toString(), response, Map.of("status", before),
+            audit.user("ISSUE_UPDATED", "issue_report", r.getId().toString(), response == null ? NO_REPLY : response, Map.of("status", before),
                     Map.of("status", status));
             // Khóa chống trùng kèm version: trả lời lần hai cùng trạng thái vẫn báo khách (UAT CU1-09).
             // Thông báo chỉ tới khách (app, hoặc số điện thoại để lại ở kiosk); nhân viên / chủ cửa hàng xem trả lời ở mục
@@ -574,7 +577,7 @@ public final class IssueControllers {
             if (reports.isEmpty()) return byIssue;
             List<String> ids = reports.stream().map(r -> r.getId().toString()).toList();
             for (AuditLog log : auditLogs.findByEntityTypeAndActionAndEntityIdInOrderById("issue_report", "ISSUE_UPDATED", ids)) {
-                if (log.getReason() == null) continue;
+                if (log.getReason() == null || IssueWorkflow.NO_REPLY.equals(log.getReason())) continue;
                 IssueReport.Status status = IssueReport.Status.valueOf(mapper.readTree(log.getAfterData()).path("status").asString());
                 byIssue.computeIfAbsent(UUID.fromString(log.getEntityId()), k -> new ArrayList<>())
                         .add(new Reply(log.getOccurredAt(), status, log.getReason()));

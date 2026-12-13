@@ -159,8 +159,8 @@ public class MachineDeploymentService {
         Machine m = locked(code);
         if (!SELF_TESTABLE.contains(m.getDeploymentStatus())) {
             throw new BusinessException(ErrorCode.DEVICE_STATE, m.getDeploymentStatus() == DeploymentStatus.TESTING
-                    ? "Máy " + m.getCode() + " đang chạy thử; chờ kết quả"
-                    : "Máy " + m.getCode() + " chưa ở bước chạy thử. Tải lại trang để xem bước hiện tại.");
+                    ? "Máy " + m.getCode() + " đang self-test; chờ kết quả"
+                    : "Máy " + m.getCode() + " không ở bước chạy self-test. Tải lại trang để xem bước hiện tại.");
         }
         DeviceCommand c = sendSelfTest(m, DeviceCommand.Source.STAFF, "Self-test lắp đặt máy " + m.getCode());
         audit.user("MACHINE_SELF_TEST_REQUESTED", "machine", m.getId().toString(), "Self-test lắp đặt",
@@ -173,7 +173,7 @@ public class MachineDeploymentService {
     public ProvisioningView commission(String code) {
         Machine m = locked(code);
         if (m.getDeploymentStatus() != DeploymentStatus.TEST_PASSED || !Boolean.TRUE.equals(m.getLastSelfTestPassed())) {
-            throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " cần chạy thử đạt trước khi đưa vào hoạt động");
+            throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + m.getCode() + " cần self-test đạt trước khi đưa vào hoạt động");
         }
         Device d = boundDevice(m.getId());
         if (d == null) {

@@ -91,6 +91,22 @@ class IssueRepliesTest {
         assertThat(mine.get(1).getReplies()).isEmpty();
     }
 
+    /** G77: nhật ký bắt buộc có lý do, nhận xử lý mà chưa trả lời vẫn phải lưu được và khách không thấy câu trả lời giả. */
+    @Test
+    void takingAnIssueWithoutAReplyIsAllowedAndShowsNoReply() {
+        login(UUID.randomUUID(), Role.ADMIN);
+        AuditService audit = mock(AuditService.class);
+        IssueReport r = report();
+        new IssueControllers.IssueWorkflow(issues, mock(NotificationService.class), audit, Clock.systemUTC())
+                .update(r, IssueReport.Status.IN_PROGRESS, " ");
+        ArgumentCaptor<String> reason = ArgumentCaptor.forClass(String.class);
+        verify(audit).user(eq("ISSUE_UPDATED"), eq("issue_report"), anyString(), reason.capture(), any(), any());
+        assertThat(reason.getValue()).isNotBlank();
+        when(logs.findByEntityTypeAndActionAndEntityIdInOrderById(anyString(), anyString(), any())).thenReturn(List.of(
+                log(r.getId(), "2026-12-09T17:26:36Z", "IN_PROGRESS", reason.getValue())));
+        assertThat(views.replies(List.of(r))).isEmpty();
+    }
+
     @Test
     void twoRepliesWithTheSameStatusNotifyTwice() {
         login(UUID.randomUUID(), Role.ADMIN);
