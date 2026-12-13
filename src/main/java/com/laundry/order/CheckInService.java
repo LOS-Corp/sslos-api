@@ -205,10 +205,11 @@ public class CheckInService {
         }
         Instant now = clock.instant();
         Machine target = machines.findById(alt.getMachineId()).get();
+        Instant end = reassignment.endOn(o, leg, target, support.reservation(leg).getEndsAt(), now);
         reassignment.releaseStart(leg, "Đổi sang máy " + target.getCode());
-        support.move(leg, alt.getMachineId(), now, support.reservation(leg).getEndsAt());
+        support.move(leg, alt.getMachineId(), now, end);
         // Máy cùng giá nhưng có thể khác chu kỳ / sức chứa: chặng chạy theo máy mới.
-        reassignment.applyMachine(leg, target);
+        reassignment.applyMachine(o, leg, target, now);
         return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
     }
 
@@ -360,10 +361,11 @@ public class CheckInService {
         return first;
     }
 
-    /** Máy cùng loại, cùng giá, đang online, rảnh từ bây giờ tới hết khoảng giữ máy của khách. */
+    /** Máy cùng loại, cùng giá, đang online, rảnh từ bây giờ tới hết lượt của khách theo chu kỳ của chính máy đó (UAT G29). */
     private List<Alternative> alternatives(Order o, OrderLeg leg) {
         Instant now = clock.instant();
-        Instant end = support.reservation(leg).getEndsAt();
+        Instant currentEnd = support.reservation(leg).getEndsAt();
+        Instant end = currentEnd;
         List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
         List<Machine> candidates = new ArrayList<>();
         for (Machine m : sameType) {
@@ -387,11 +389,15 @@ public class CheckInService {
         List<UUID> candidateIds = new ArrayList<>();
         for (Machine m : candidates) {
             candidateIds.add(m.getId());
+            Instant needed = reassignment.endOn(o, leg, m, currentEnd, now);
+            if (needed.isAfter(end)) {
+                end = needed;
+            }
         }
         ScheduleSnapshot snap = support.snapshot(candidateIds, now, end);
         List<Alternative> result = new ArrayList<>();
         for (Machine m : candidates) {
-            if (snap.free(m.getId(), now, end, o.getId())) {
+            if (snap.free(m.getId(), now, reassignment.endOn(o, leg, m, currentEnd, now), o.getId())) {
                 result.add(new Alternative(m.getId(), m.getCode(), m.getPriceVnd()));
             }
         }
