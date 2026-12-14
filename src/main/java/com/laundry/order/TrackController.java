@@ -72,8 +72,11 @@ public class TrackController {
         private final Instant unloadDeadlineAt;
         /** Đồ có thể còn trong máy: nhân viên chưa xem lồng (UAT A4). */
         private final boolean drumCheckPending;
+        /** Lồng máy còn đồ của khách trước, đơn đang chờ nhân viên dọn. */
+        private final boolean drumBlocked;
 
-        public TrackLeg(int legNo, Machine.Type machineType, String machineCode, String machineName, OrderLeg.Status status, int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, Instant unloadDeadlineAt, boolean drumCheckPending) {
+        public TrackLeg(int legNo, Machine.Type machineType, String machineCode, String machineName, OrderLeg.Status status, int cycleMinutes, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, Instant unloadDeadlineAt, boolean drumCheckPending, boolean drumBlocked) {
+            this.drumBlocked = drumBlocked;
             this.drumCheckPending = drumCheckPending;
             this.legNo = legNo;
             this.machineType = machineType;
@@ -221,7 +224,9 @@ public class TrackController {
         }
         Map<UUID, String> codes = new HashMap<>();
         Map<UUID, String> names = new HashMap<>();
+        java.util.Set<UUID> blocked = new java.util.HashSet<>();
         for (Machine m : machines.findAllById(machineIds)) {
+            if (m.drumBlocked()) blocked.add(m.getId());
             codes.put(m.getId(), m.getCode());
             names.put(m.getId(), m.getDisplayName());
         }
@@ -230,7 +235,8 @@ public class TrackController {
         for (OrderLeg l : ls) {
             trackLegs.add(new TrackLeg(l.getLegNo(), l.getMachineType(), codes.get(l.getMachineId()), names.get(l.getMachineId()), l.getStatus(),
                     l.getCycleMinutes() + l.getExtraMinutes(), l.getActivationExpiresAt(), l.getStartedAt(),
-                    l.getExpectedEndAt(), l.getFinishedAt(), OrderViews.unloadDeadline(l, unloadMinutes), OrderViews.drumCheckPending(l)));
+                    l.getExpectedEndAt(), l.getFinishedAt(), OrderViews.unloadDeadline(l, unloadMinutes), OrderViews.drumCheckPending(l),
+                    l.notStarted() && blocked.contains(l.getMachineId())));
         }
         TrackLaundry laundry = null;
         Long quoted = null;

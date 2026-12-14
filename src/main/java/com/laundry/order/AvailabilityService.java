@@ -43,6 +43,7 @@ import java.util.UUID;
 public class AvailabilityService {
 
     static final String OFFLINE_REASON = "Máy đang mất kết nối";
+    static final String DRUM_ITEMS_REASON = "Lồng còn đồ, chờ nhân viên";
     static final String BUSY_REASON = "Máy đã có lượt";
     static final String HOURS_REASON = "Ngoài giờ mở cửa hoặc không kịp xong trước giờ đóng";
 
@@ -70,8 +71,10 @@ public class AvailabilityService {
         private final boolean availableNow;
         /** Kiosk: máy trống tới lúc này nếu dùng từ {@code availableAt}; null = còn lâu hoặc không tính. */
         private final Instant freeUntil;
+        /** Khách trước hết giờ lấy đồ mà chưa ai xem lồng: vẫn dùng được, khách mở cửa xem lồng trước khi trả tiền. */
+        private final boolean needsDrumCheck;
 
-        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow, Instant freeUntil) {
+        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow, Instant freeUntil, boolean needsDrumCheck) {
             this.machineId = machineId;
             this.code = code;
             this.displayName = displayName;
@@ -84,6 +87,7 @@ public class AvailabilityService {
             this.availableAt = availableAt;
             this.availableNow = availableNow;
             this.freeUntil = freeUntil;
+            this.needsDrumCheck = needsDrumCheck;
         }
     }
 
@@ -192,6 +196,7 @@ public class AvailabilityService {
         ScheduleSnapshot snap = support.snapshot(idsOf(sellable),
                 start.minus(Duration.ofHours(1)), start.plus(Duration.ofHours(8)));
         Set<UUID> offline = devices.offlineMachines(idsOf(sellable), OrderJobs.OFFLINE_GRACE);
+        Set<UUID> unchecked = support.drumUnchecked(idsOf(sellable));
         StoreCalendar cal = store.calendar();
         String timeProblem = timeProblem(s, start);
 
@@ -233,7 +238,7 @@ public class AvailabilityService {
         if (needs(service, Machine.Type.WASHER)) {
             for (Machine m : washers) {
                 Timeline.Window win = Timeline.firstLeg(start, m.getCycleMinutes(), p);
-                w.add(option(m, win, timeProblem, cal, snap, washers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline));
+                w.add(option(m, win, timeProblem, cal, snap, washers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline, unchecked));
             }
         }
         if (needs(service, Machine.Type.DRYER)) {
@@ -241,7 +246,7 @@ public class AvailabilityService {
                 Timeline.Window win = service == Order.Service.WASH_DRY
                         ? Timeline.dryerAfterWash(start, washCycle, m.getCycleMinutes(), p)
                         : Timeline.firstLeg(start, m.getCycleMinutes(), p);
-                d.add(option(m, win, timeProblem, cal, snap, dryers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline));
+                d.add(option(m, win, timeProblem, cal, snap, dryers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline, unchecked));
             }
         }
         return new AdvanceResult(start, w, d);
@@ -289,6 +294,7 @@ public class AvailabilityService {
         final UUID dryerId;
         final UUID ignoreOrderId;
         final Set<UUID> offline;
+        final Set<UUID> unchecked;
     }
 
     private List<MachineDay> days(Order.Service service, LocalDate day, UUID machineId, UUID dryerId, UUID ignoreOrderId) {
@@ -310,7 +316,7 @@ public class AvailabilityService {
         Instant dayEnd = day.plusDays(1).atStartOfDay(cal.zone()).toInstant();
         DayContext c = new DayContext(service, s, OrderPolicy.from(s, s.getDepositPercent()), cal,
                 support.snapshot(ids, dayStart, dayEnd.plus(Duration.ofHours(24))), sameType, dryers, dryerId, ignoreOrderId,
-                devices.offlineMachines(ids, OrderJobs.OFFLINE_GRACE));
+                devices.offlineMachines(ids, OrderJobs.OFFLINE_GRACE), support.drumUnchecked(ids));
         boolean enabled = service == Order.Service.WASH ? s.isWashEnabled()
                 : service == Order.Service.DRY ? s.isDryEnabled() : s.isWashDryEnabled();
         String closed = !store.readiness().isReady() ? "Cửa hàng chưa nhận đặt lịch"
@@ -406,7 +412,8 @@ public class AvailabilityService {
                                   List<Free> free) {
         Option o = new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
                 m.getCycleMinutes(), m.getPriceVnd(), message == null, message,
-                now != null ? now.getStart() : starts.isEmpty() ? null : starts.get(0).getStart(), now != null, null);
+                now != null ? now.getStart() : starts.isEmpty() ? null : starts.get(0).getStart(), now != null, null,
+                c.unchecked.contains(m.getId()));
         return new MachineDay(o, day, (int) hold(m, c.policy).toMinutes(), message, now, starts, free);
     }
 
@@ -431,12 +438,12 @@ public class AvailabilityService {
         String timeProblem = timeProblem(c.settings, t);
         int quota = c.settings.getAdvanceQuotaPercent();
         Option o = option(m, Timeline.firstLeg(t, m.getCycleMinutes(), c.policy), timeProblem, c.calendar, c.snapshot,
-                c.sameType, quota, c.ignoreOrderId, c.offline);
+                c.sameType, quota, c.ignoreOrderId, c.offline, c.unchecked);
         if (!o.isAvailable() || c.service != Order.Service.WASH_DRY) return o.getReason();
         for (Machine d : c.dryers) {
             if (c.dryerId != null && !c.dryerId.equals(d.getId())) continue;
             if (option(d, Timeline.dryerAfterWash(t, m.getCycleMinutes(), d.getCycleMinutes(), c.policy), timeProblem, c.calendar,
-                    c.snapshot, c.dryers, quota, c.ignoreOrderId, c.offline).isAvailable()) return null;
+                    c.snapshot, c.dryers, quota, c.ignoreOrderId, c.offline, c.unchecked).isAvailable()) return null;
         }
         return "Không còn máy sấy trống lúc giặt xong";
     }
@@ -516,11 +523,13 @@ public class AvailabilityService {
             }
             washMinutes = Math.max(washMinutes, m.getCycleMinutes());
         }
+        Set<UUID> unchecked = support.drumUnchecked(idsOf(sellable));
         List<Option> out = new ArrayList<>();
         for (Machine m : sellable) {
-            if (!devices.isOnline(m.getId())) {
+            boolean online = devices.isOnline(m.getId());
+            if (!online || m.drumBlocked()) {
                 out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                        m.getPriceVnd(), false, OFFLINE_REASON, null, false, null));
+                        m.getPriceVnd(), false, online ? DRUM_ITEMS_REASON : OFFLINE_REASON, null, false, null, false));
                 continue;
             }
             if (service == Order.Service.WASH_DRY && m.getMachineType() == Machine.Type.DRYER) {
@@ -529,7 +538,8 @@ public class AvailabilityService {
                 if (!snap.free(m.getId(), w.getStart(), w.getEnd(), null)) busy = "Máy đã có lượt khác lúc giặt xong";
                 else if (!cal.fitsOpen(w.getStart(), w.getUnloadEnd())) busy = "Không kịp xong trước giờ đóng cửa";
                 out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                        m.getPriceVnd(), busy == null, busy, busy == null ? w.getStart() : null, busy == null, null));
+                        m.getPriceVnd(), busy == null, busy, busy == null ? w.getStart() : null, busy == null, null,
+                        unchecked.contains(m.getId())));
                 continue;
             }
             Duration length = walkInLength(m.getCycleMinutes(), p);
@@ -552,7 +562,8 @@ public class AvailabilityService {
             }
             out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
                     m.getPriceVnd(), ok, reason, startAt, startsNow,
-                    startAt == null ? null : freeUntil(startAt, snap.nextStartAfter(m.getId(), startAt, null), cal)));
+                    startAt == null ? null : freeUntil(startAt, snap.nextStartAfter(m.getId(), startAt, null), cal),
+                    unchecked.contains(m.getId())));
         }
         return out;
     }
@@ -578,9 +589,13 @@ public class AvailabilityService {
     }
 
     private Option option(Machine m, Timeline.Window win, String timeProblem, StoreCalendar cal, ScheduleSnapshot snap,
-                          List<Machine> sameType, int quotaPercent, UUID ignoreOrderId, Set<UUID> offline) {
+                          List<Machine> sameType, int quotaPercent, UUID ignoreOrderId, Set<UUID> offline,
+                          Set<UUID> unchecked) {
         String reason = timeProblem;
         if (reason == null && offline.contains(m.getId())) reason = OFFLINE_REASON;
+        // Nhân viên cất đồ trong ngày: chỉ đóng hôm nay, lịch các ngày sau vẫn nhận.
+        if (reason == null && m.drumBlocked() && !win.getStart().atZone(cal.zone()).toLocalDate()
+                .isAfter(clock.instant().atZone(cal.zone()).toLocalDate())) reason = DRUM_ITEMS_REASON;
         if (reason == null && !cal.fitsOpen(win.getStart(), win.getUnloadEnd())) reason = HOURS_REASON;
         if (reason == null && !snap.free(m.getId(), win.getStart(), win.getEnd(), ignoreOrderId)) reason = BUSY_REASON;
         if (reason == null) {
@@ -589,7 +604,8 @@ public class AvailabilityService {
             if (busy >= cap) reason = "Đã hết chỗ đặt trước khung giờ này (dành cho khách tại cửa hàng)";
         }
         return new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                m.getPriceVnd(), reason == null, reason, reason == null ? win.getStart() : null, false, null);
+                m.getPriceVnd(), reason == null, reason, reason == null ? win.getStart() : null, false, null,
+                unchecked.contains(m.getId()));
     }
 
     static Instant floorMinute(Instant t) {

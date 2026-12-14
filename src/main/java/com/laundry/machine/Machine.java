@@ -62,6 +62,11 @@ public class Machine extends AssignedIdEntity<UUID> {
     private String lastSelfTestDetail;
     private Instant maintenanceSince;
     private Instant commissionedAt;
+    /**
+     * Khách báo ở kiosk lồng còn đồ của khách trước: máy không nhận ai tới khi nhân viên cất đồ hoặc xác nhận lồng trống
+     * ({@code DrumCheckService}). Null: không khóa.
+     */
+    private Instant drumItemsReportedAt;
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp
@@ -77,6 +82,16 @@ public class Machine extends AssignedIdEntity<UUID> {
     /** Bán được: dùng được và có giá. */
     public boolean sellable() {
         return inService() && priceVnd != null;
+    }
+
+    /** Lồng còn đồ của khách trước, đang chờ nhân viên. */
+    public boolean drumBlocked() {
+        return drumItemsReportedAt != null;
+    }
+
+    /** Nhận được khách ngay lúc này: bán được và lồng không bị báo còn đồ. Lịch các ngày sau chỉ xét {@link #sellable}. */
+    public boolean usableNow() {
+        return sellable() && !drumBlocked();
     }
 
     /**

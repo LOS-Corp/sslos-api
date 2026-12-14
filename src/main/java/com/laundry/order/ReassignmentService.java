@@ -118,6 +118,69 @@ public class ReassignmentService {
         return false;
     }
 
+    /** Khách đã tới mà lồng còn đồ, không có máy khác: đơn được giữ chờ nhân viên dọn tối đa bấy nhiêu phút. */
+    static final int DRUM_WAIT_MINUTES = 15;
+    /** Đơn đã phải giữ chờ dọn lồng sau khi khách tới: hết hạn là lỗi cửa hàng, không phải "không đến". */
+    static final String DRUM_ITEMS_HOLD = "DRUM_ITEMS_HOLD";
+    /** Như trên cho máy sấy của giặt + sấy: mỗi chặng được giữ thêm một lần. */
+    static final String DRYER_DRUM_ITEMS_HOLD = "DRYER_DRUM_ITEMS_HOLD";
+
+    /**
+     * Lồng máy của lượt còn đồ của khách trước ({@link Machine#drumBlocked}): chuyển sang máy trống, khách không trả thêm.
+     * Hết máy thì giữ đơn chờ nhân viên dọn; khách đã tới được thêm tối đa {@link #DRUM_WAIT_MINUTES} phút, một lần, không
+     * lấn lượt sau. {@code present}: khách đang đứng ở kiosk; không thì máy mới chờ đủ thời gian để khách quay lại.
+     * false = chưa chuyển được.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean moveOrHoldForDrum(Order o, OrderLeg leg, boolean present) {
+        String code = machineCode(leg.getMachineId());
+        String reason = "Lồng máy " + code + " còn đồ của khách trước";
+        Instant now = clock.instant();
+        OrderPolicy p = support.policy(o);
+        boolean dryer = BookingSupport.comboDryer(o, leg);
+        Instant deadline = leg.getStartDeadlineAt();
+        boolean waiting = o.getCheckedInAt() != null && deadline != null;
+        Instant comeBack = now.plus(Timeline.minutes(dryer ? p.getTransferMinutes() : p.getGraceMinutes()));
+        boolean moved = false;
+        if (waiting && !present && deadline.isBefore(comeBack)) {
+            leg.setStartDeadlineAt(comeBack);
+            moved = moveToFree(o, leg, reason);
+            if (!moved) leg.setStartDeadlineAt(deadline);
+        }
+        if (moved || moveToFree(o, leg, reason)) {
+            if (leg.getStartDeadlineAt() != null) BookingSupport.startBefore(o, leg, leg.getStartDeadlineAt());
+            return true;
+        }
+        // Máy sấy của giặt + sấy chưa tới lượt: chưa cần giữ gì.
+        if (deadline == null) {
+            return false;
+        }
+        if (leg.getStatus() == OrderLeg.Status.ACTIVATED) {
+            releaseStart(leg, reason);
+            leg.setStatus(OrderLeg.Status.SCHEDULED);
+            leg.setActivationExpiresAt(null);
+        }
+        String hold = dryer ? DRYER_DRUM_ITEMS_HOLD : DRUM_ITEMS_HOLD;
+        if (waiting && !events.has(o.getId(), hold)) {
+            for (int minutes = DRUM_WAIT_MINUTES; minutes > 0; minutes--) {
+                if (support.extendStart(o, leg, now.plus(Timeline.minutes(minutes)))) break;
+            }
+            events.record(o.getId(), hold, o.getStatus(), o.getStatus(),
+                    Map.of("legNo", leg.getLegNo(), "machine", code, "until", leg.getStartDeadlineAt().toString()));
+            notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " đang chờ dọn lồng",
+                    "Lồng máy " + code + " còn đồ của khách trước và chưa có máy khác trống. Đơn " + o.getCode()
+                            + " được giữ tới " + HHMM.format(leg.getStartDeadlineAt()) + "; có máy là bạn nhận được tin. Nếu tới"
+                            + " hết giờ vẫn chưa có máy, đơn không tính vi phạm và bạn có thể gửi yêu cầu hoàn tiền.", null,
+                    "DRUM_HOLD:" + leg.getLegNo());
+        } else if (!waiting) {
+            notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " đang chờ dọn lồng",
+                    "Lồng máy " + code + " còn đồ của khách trước, nhân viên sẽ cất đi. Đơn " + o.getCode() + " vẫn được giữ, bạn"
+                            + " cứ đến đúng giờ. Có máy khác trống thì đơn tự chuyển sang máy đó.", null,
+                    "DRUM_BLOCKED:" + leg.getLegNo() + ":" + leg.getMachineId());
+        }
+        return false;
+    }
+
     /** Chuyển sang máy tốt nhất còn trống; false = không có máy nào, đơn giữ nguyên. */
     private boolean moveToFree(Order o, OrderLeg leg, String reason) {
         Instant now = clock.instant();
@@ -128,7 +191,7 @@ public class ReassignmentService {
         List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
         List<Machine> candidates = new ArrayList<>();
         for (Machine m : sameType) {
-            if (!m.sellable()) {
+            if (!m.usableNow()) {
                 continue;
             }
             if (m.getId().equals(leg.getMachineId())) {
@@ -153,13 +216,17 @@ public class ReassignmentService {
         ScheduleSnapshot snap = support.snapshot(candidateIds, start, end);
         // Ưu tiên máy cùng giá, rồi máy đắt hơn (khách không trả thêm), cuối cùng máy rẻ hơn (không hoàn chênh).
         // Hai máy ngang nhau thì giữ máy đứng trước trong danh sách.
+        // Máy mà lồng chưa ai xem xếp sau mọi máy đã sẵn sàng.
         long legPrice = leg.getPriceAmount();
+        java.util.Set<UUID> unchecked = support.drumUnchecked(candidateIds);
         Machine target = null;
         for (Machine m : candidates) {
             if (!snap.free(m.getId(), start, endOn(o, leg, m, currentEnd, now), o.getId())) {
                 continue;
             }
-            if (target == null || comparePreference(m, target, legPrice) < 0) {
+            int byDrum = target == null ? 0
+                    : Boolean.compare(unchecked.contains(m.getId()), unchecked.contains(target.getId()));
+            if (target == null || byDrum < 0 || (byDrum == 0 && comparePreference(m, target, legPrice) < 0)) {
                 target = m;
             }
         }

@@ -282,11 +282,20 @@ public class BookingService {
     /** Kích hoạt sau khi tiền về: lỗi chỉ ghi lại (khách quét lại QR được), không làm hỏng việc ghi nhận tiền. */
     private void safeActivate(Order o, DeviceCommand.Source source, UUID kioskId) {
         try {
+            // Lồng chưa ai xem: không mở máy ngay, kiosk quét lại vé và hỏi khách (CheckInService.Outcome.DRUM_CHECK).
+            if (firstDrumUnchecked(o)) return;
             ActivationService.Result r = activateCurrentLeg(o, source, kioskId, null);
             if (!r.isOk()) events.record(o.getId(), "ACTIVATION_FAILED", o.getStatus(), o.getStatus(), Map.of("problem", r.getProblem()));
         } catch (BusinessException ex) {
             events.record(o.getId(), "ACTIVATION_FAILED", o.getStatus(), o.getStatus(), Map.of("problem", ex.getMessage()));
         }
+    }
+
+    private boolean firstDrumUnchecked(Order o) {
+        for (OrderLeg l : support.legs(o.getId())) {
+            if (l.notStarted()) return support.drumUnchecked(List.of(l.getMachineId())).contains(l.getMachineId());
+        }
+        return false;
     }
 
     private void confirm(Order o, Instant now) {
@@ -606,6 +615,16 @@ public class BookingService {
             }
             cancelForStoreFault(o, "Máy giặt gặp sự cố, lượt sấy chưa dùng");
             return;
+        }
+        // Lồng máy còn đồ của khách trước tới hết hạn, hoặc khách đã tới và phải chờ dọn lồng: lỗi cửa hàng.
+        for (OrderLeg l : legs) {
+            if (!l.notStarted()) continue;
+            boolean blocked = machines.findById(l.getMachineId()).map(Machine::drumBlocked).orElse(false);
+            if (blocked || events.has(o.getId(), ReassignmentService.DRUM_ITEMS_HOLD)) {
+                cancelForStoreFault(o, "Lồng máy còn đồ của khách trước, hết giờ chờ");
+                return;
+            }
+            break;
         }
         // Máy mất kết nối tới hết hạn, hoặc khách đã quét vé mà máy mất kết nối: lỗi cửa hàng, không phải "không đến" (UAT G3).
         com.laundry.device.DeviceCommandService.Link link = null;

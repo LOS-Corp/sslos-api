@@ -33,7 +33,7 @@ class DrumCheckNoticeTest {
     private final NotificationService notifications = mock(NotificationService.class);
     private final OrderEventLog events = mock(OrderEventLog.class);
     private final DrumCheckService service = new DrumCheckService(legs, orders, machines, mock(BookingSupport.class), events,
-            mock(AuditService.class), notifications, mock(JdbcTemplate.class), Clock.fixed(Instant.parse("2026-12-10T01:44:25Z"), ZoneOffset.UTC));
+            mock(AuditService.class), notifications, mock(JdbcTemplate.class), mock(com.laundry.realtime.RealtimePublisher.class), Clock.fixed(Instant.parse("2026-12-10T01:44:25Z"), ZoneOffset.UTC));
     private final UUID machineId = UUID.randomUUID();
     private final Order order = new Order();
 

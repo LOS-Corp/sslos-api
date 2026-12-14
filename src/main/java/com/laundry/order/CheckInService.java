@@ -57,6 +57,13 @@ public class CheckInService {
         WAITING_WASHER,
         /** Máy được gán hỏng, không có máy thay thế: đơn kết thúc do lỗi cửa hàng (không hoàn tự động). */
         NO_REPLACEMENT,
+        /**
+         * Khách trước chưa xác nhận lấy hết đồ: kiosk mời khách mở cửa máy xem lồng rồi trả lời ({@link #drumChecked}). Máy
+         * chưa mở, thời gian bấm START chưa tính.
+         */
+        DRUM_CHECK,
+        /** Lồng còn đồ của khách trước, chưa có máy khác trống: đơn giữ tới {@code until} chờ nhân viên dọn. */
+        DRUM_WAIT,
         /** Không gửi được lệnh xuống máy: gặp nhân viên. */
         MACHINE_PROBLEM,
         /**
@@ -116,6 +123,7 @@ public class CheckInService {
     private final FoundItemRepository foundItems;
     private final FoundItemLocker foundItemLocker;
     private final OrderEventLog events;
+    private final DrumCheckService drums;
     private final Clock clock;
 
     /** Đơn đã đóng: vé không còn mở được máy. */
@@ -213,6 +221,50 @@ public class CheckInService {
         return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
     }
 
+    /**
+     * Khách trả lời sau khi xem lồng máy của lượt. Trống: mở máy. Còn đồ: khóa máy, chuyển sang máy trống rồi mở máy đó;
+     * hết máy thì giữ đơn. Chỉ nhận "còn đồ" khi máy đang chờ xem lồng hoặc đã mở cho chính đơn này. {@code machineId}: máy
+     * khách đã xem; đơn vừa sang máy khác (đổi máy, hoặc máy giặt đã chạy và lượt này là máy sấy) thì không ghi cho máy mới.
+     */
+    @Transactional
+    public Result drumChecked(UUID kioskId, UUID orderId, UUID machineId, boolean empty) {
+        support.lockSchedule();
+        Order o = lockOrder(orderId);
+        OrderLeg leg = currentLeg(o);
+        if (leg == null || o.getStatus() == Order.Status.HOLD) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt này đã chạy hoặc đơn đã kết thúc");
+        }
+        if (!leg.getMachineId().equals(machineId)) {
+            return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
+        }
+        Machine m = machines.findById(machineId).get();
+        if (empty) {
+            if (!m.drumBlocked()) drums.emptyByCustomer(m.getId());
+            return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
+        }
+        boolean opened = leg.getStatus() == OrderLeg.Status.ACTIVATED || leg.getActivatedAt() != null;
+        if (!opened && !m.drumBlocked() && !support.drumUnchecked(List.of(m.getId())).contains(m.getId())) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Quét vé để mở máy trước khi báo lồng còn đồ");
+        }
+        drums.itemsReported(o, leg);
+        Result waiting = leaveBlockedMachine(o, leg);
+        return waiting != null ? waiting : checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
+    }
+
+    /** Lồng máy của lượt còn đồ: chuyển sang máy khác (trả null, làm tiếp với máy mới) hoặc giữ đơn chờ nhân viên dọn. */
+    private Result leaveBlockedMachine(Order o, OrderLeg leg) {
+        if (o.getCheckedInAt() == null) {
+            o.setCheckedInAt(clock.instant());
+        }
+        String from = code(leg);
+        if (reassignment.moveOrHoldForDrum(o, leg, true)) {
+            return null;
+        }
+        return new Result(Outcome.DRUM_WAIT, o, from, leg.getStartDeadlineAt(), null, List.of(), "Lồng máy " + from
+                + " còn đồ của khách trước và chưa có máy khác trống. Đơn được giữ tới " + hhmm(leg.getStartDeadlineAt())
+                + ". Nhân viên đã được báo.");
+    }
+
     private Result checkIn(Order o, DeviceCommand.Source source, UUID kioskId, String reason) {
         Instant now = clock.instant();
         OrderPolicy p = support.policy(o);
@@ -281,8 +333,16 @@ public class CheckInService {
             return new Result(Outcome.ALREADY_ACTIVATED, o, code(leg), leg.getActivationExpiresAt(), null, List.of(),
                     "Mời ra máy số " + code(leg) + " bấm START");
         }
-        // Máy được gán hỏng / bảo trì: chuyển máy, không có máy thay thế thì đơn kết thúc (§12).
         Machine m = machines.findById(leg.getMachineId()).get();
+        if (m.inService() && m.drumBlocked()) {
+            Result waiting = leaveBlockedMachine(o, leg);
+            if (waiting != null) {
+                return waiting;
+            }
+            deadline = leg.getStartDeadlineAt();
+            m = machines.findById(leg.getMachineId()).get();
+        }
+        // Máy được gán hỏng / bảo trì: chuyển máy, không có máy thay thế thì đơn kết thúc (§12).
         DeviceCommandService.Link link = devices.link(m.getId());
         if (m.inService() && DeviceCommandService.Link.down(link)) {
             // Khách đã tới mà máy mất mạng (UAT G3): không hủy đơn; ghi lại để hết hạn không thành "không đến".
@@ -312,6 +372,14 @@ public class CheckInService {
                         alternatives(o, leg), "Máy số " + code(leg) + " đang bận, rảnh lúc "
                         + when(support.reservation(leg).getStartsAt(), now));
             }
+        }
+        // Nhân viên kích hoạt tay thì đang đứng ở cửa hàng, tự xem được lồng.
+        if (source == DeviceCommand.Source.KIOSK
+                && support.drumUnchecked(List.of(leg.getMachineId())).contains(leg.getMachineId())) {
+            // Khách ra máy xem rồi quay lại kiosk: không để hết hạn check-in trong lúc đó.
+            support.extendStart(o, leg, now.plus(Duration.ofMinutes(p.getStartWindowMinutes())));
+            return new Result(Outcome.DRUM_CHECK, o, code(leg), leg.getStartDeadlineAt(), null, List.of(),
+                    "Khách trước chưa xác nhận đã lấy hết đồ. Mở cửa máy số " + code(leg) + " xem lồng trước khi dùng");
         }
         if (!o.fullyPaid()) {
             Instant expires = min(now.plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)), deadline);
@@ -369,7 +437,7 @@ public class CheckInService {
         List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
         List<Machine> candidates = new ArrayList<>();
         for (Machine m : sameType) {
-            if (!m.sellable()) {
+            if (!m.usableNow()) {
                 continue;
             }
             if (m.getId().equals(leg.getMachineId())) {

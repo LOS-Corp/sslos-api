@@ -16,7 +16,7 @@ import java.util.UUID;
 
 /**
  * Đồ bỏ quên (§10.2, bảng found_items): khách lượt trước để quên đồ trong lồng, nhân viên trực lấy ra, bỏ túi dán mã đơn,
- * cất kệ và ghi nhận ở đây. Chỉ nhân viên được đụng vào đồ; máy không bao giờ khóa vì lồng còn đồ.
+ * cất kệ và ghi nhận ở đây. Chỉ nhân viên được đụng vào đồ. Ghi nhận ở đây cũng mở khóa máy mà khách báo còn đồ ({@link DrumCheckService}).
  */
 @Entity
 @Table(name = "found_items")

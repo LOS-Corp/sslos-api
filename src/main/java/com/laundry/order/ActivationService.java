@@ -73,6 +73,9 @@ public class ActivationService {
             return new Result(false, m.getCode(), null, "Máy " + m.getCode() + " chưa được đưa vào hoạt động lại ("
                     + m.getDeploymentStatus() + ")");
         }
+        if (m.drumBlocked()) {
+            return new Result(false, m.getCode(), null, "Lồng máy " + m.getCode() + " còn đồ của khách trước, chờ nhân viên cất");
+        }
         // Máy rảnh trước giờ giữ (máy sấy của giặt + sấy, máy được đổi): kéo đầu khoảng giữ về hiện tại, không kéo dài lượt.
         if (now.isBefore(support.reservation(leg).getStartsAt())
                 && !support.tryResize(leg, now, support.reservation(leg).getEndsAt())) {

@@ -146,7 +146,7 @@ public class MachineStatusResolver {
                 if ("RUNNING".equals(leg)) status = DisplayStatus.RUNNING;
                 else if ("AWAITING_UNLOAD".equals(leg)) status = DisplayStatus.AWAITING_UNLOAD;
                 else if ("ACTIVATED".equals(leg)) status = DisplayStatus.AWAITING_START;
-                else if (drumChecks.contains(m.getId())) status = DisplayStatus.NEEDS_CHECK;
+                else if (m.drumBlocked() || drumChecks.contains(m.getId())) status = DisplayStatus.NEEDS_CHECK;
                 else if (r != null) status = DisplayStatus.RESERVED;
                 else status = DisplayStatus.READY;
             }

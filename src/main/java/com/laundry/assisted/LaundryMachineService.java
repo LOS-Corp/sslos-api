@@ -148,6 +148,7 @@ public class LaundryMachineService {
             String why = null;
             if (!m.inService()) why = "Máy đang lỗi / bảo trì";
             else if (!commands.isOnline(m.getId())) why = "Máy mất kết nối";
+            else if (m.drumBlocked()) why = "Khách báo lồng còn đồ: cất đồ và ghi nhận trước";
             else if (drumUnchecked.contains(m.getId())) why = DRUM_UNCHECKED;
             else if (runningLaundry.containsKey(m.getId())) {
                 why = orderId.equals(runningLaundry.get(m.getId())) ? "Đang chạy mẻ khác của đơn này" : "Đang chạy đơn giặt hộ khác";
@@ -215,7 +216,7 @@ public class LaundryMachineService {
         if (!commands.isOnline(m.getId())) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy " + m.getCode() + " đang mất kết nối");
         }
-        if (!legs.machinesAwaitingDrumCheck(List.of(m.getId())).isEmpty()) {
+        if (m.drumBlocked() || !legs.machinesAwaitingDrumCheck(List.of(m.getId())).isEmpty()) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, "Máy " + m.getCode() + " còn lồng chưa kiểm tra: xem lồng ở Tổng quan"
                     + " (báo trống hoặc ghi nhận đồ bỏ quên) trước khi bỏ đồ của đơn này vào");
         }

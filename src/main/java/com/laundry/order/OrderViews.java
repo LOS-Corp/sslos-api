@@ -64,9 +64,12 @@ public class OrderViews {
                           Instant unloadDeadlineAt;
         /** Hết giờ lấy đồ, nhân viên chưa xem lồng: đồ có thể còn trong máy dù đơn đã hoàn tất (UAT A4). */
         private final boolean drumCheckPending;
+        /** Lượt chưa chạy mà lồng máy còn đồ của khách trước: đơn đang chờ nhân viên dọn (hoặc chờ máy khác trống). */
+        private final boolean drumBlocked;
 
         public LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, String machineName, long priceAmount, int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt, Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, int extraMinutes, String interruptionReason, /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
-                          Instant unloadDeadlineAt, boolean drumCheckPending) {
+                          Instant unloadDeadlineAt, boolean drumCheckPending, boolean drumBlocked) {
+            this.drumBlocked = drumBlocked;
             this.drumCheckPending = drumCheckPending;
             this.legNo = legNo;
             this.machineType = machineType;
@@ -309,7 +312,9 @@ public class OrderViews {
         }
         Map<UUID, String> codes = new HashMap<>();
         Map<UUID, String> names = new HashMap<>();
+        java.util.Set<UUID> blocked = new java.util.HashSet<>();
         for (Machine m : machines.findAllById(machineIds)) {
+            if (m.drumBlocked()) blocked.add(m.getId());
             codes.put(m.getId(), m.getCode());
             names.put(m.getId(), m.getDisplayName());
         }
@@ -330,7 +335,8 @@ public class OrderViews {
                     codes.get(l.getMachineId()), names.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
                     l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
                     l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
-                    l.getInterruptionReason(), unloadDeadline(l, unloadMinutes), drumCheckPending(l)));
+                    l.getInterruptionReason(), unloadDeadline(l, unloadMinutes), drumCheckPending(l),
+                    l.notStarted() && blocked.contains(l.getMachineId())));
         }
         IntentView pendingView = IntentView.of(pending);
         List<ReceiptView> receipts = new ArrayList<>();

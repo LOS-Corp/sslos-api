@@ -188,6 +188,42 @@ public class BookingSupport {
         return true;
     }
 
+    /** Máy (trong {@code machineIds}) mà lồng chưa ai xem sau khi khách trước hết giờ lấy đồ. */
+    public java.util.Set<UUID> drumUnchecked(Collection<UUID> machineIds) {
+        return new java.util.HashSet<>(legs.machinesAwaitingDrumCheck(machineIds));
+    }
+
+    /** Máy sấy của đơn giặt + sấy: hạn của lượt là hạn bấm START, không liên quan hạn check-in. */
+    static boolean comboDryer(Order o, OrderLeg leg) {
+        return o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2;
+    }
+
+    /**
+     * Cho khách thêm giờ, tới {@code deadline}, để quét vé / bấm START, miễn là máy còn trống đủ một lượt sau đó. Hạn đang
+     * muộn hơn thì giữ nguyên. false = sát lượt sau, không dời được.
+     */
+    public boolean extendStart(Order o, OrderLeg leg, Instant deadline) {
+        if (leg.getStartDeadlineAt() != null && !leg.getStartDeadlineAt().isBefore(deadline)) {
+            return true;
+        }
+        MachineReservation r = reservation(leg);
+        Instant needed = Timeline.endAfterSwitch(r.getEndsAt(), deadline, comboDryer(o, leg),
+                leg.getCycleMinutes() + leg.getExtraMinutes(), policy(o));
+        if (needed.isAfter(r.getEndsAt()) && !tryResize(leg, r.getStartsAt(), needed)) {
+            return false;
+        }
+        startBefore(o, leg, deadline);
+        return true;
+    }
+
+    /** Ghi hạn mới của lượt; lượt đầu thì hạn check-in của đơn đi theo. */
+    static void startBefore(Order o, OrderLeg leg, Instant deadline) {
+        leg.setStartDeadlineAt(deadline);
+        if (!comboDryer(o, leg) && o.getCheckinDeadlineAt().isBefore(deadline)) {
+            o.setCheckinDeadlineAt(deadline);
+        }
+    }
+
     public void release(OrderLeg leg) {
         Optional<MachineReservation> found = reservations.findById(leg.getReservationId());
         if (found.isPresent()) {

@@ -150,7 +150,7 @@ public class OrderJobs {
         }
     }
 
-    /** Chuyển lượt sắp tới khỏi máy mất kết nối. */
+    /** Chuyển lượt sắp tới khỏi máy mất kết nối, hoặc máy đang khóa vì lồng còn đồ của khách trước. */
     @Component
     @RequiredArgsConstructor
     public static class OfflineReassigner {
@@ -159,6 +159,7 @@ public class OrderJobs {
         private final OrderLegRepository legs;
         private final ReassignmentService reassignment;
         private final BookingSupport support;
+        private final com.laundry.machine.MachineRepository machines;
         private final com.laundry.device.DeviceCommandService devices;
 
         List<UUID> candidates(Instant now) {
@@ -168,7 +169,8 @@ public class OrderJobs {
                     + "left join devices d on d.machine_id = l.machine_id and d.link_state = 'BOUND'\n"
                     + "where l.status = 'SCHEDULED' and o.status in ('CONFIRMED', 'IN_PROGRESS')\n"
                     + "  and r.starts_at < ? and r.ends_at > ?\n"
-                    + "  and (d.id is null or (not d.online and coalesce(d.last_seen_at, 'epoch') < ?))\n";
+                    + "  and (d.id is null or (not d.online and coalesce(d.last_seen_at, 'epoch') < ?)\n"
+                    + "       or exists (select 1 from machines m where m.id = l.machine_id and m.drum_items_reported_at is not null))\n";
             return jdbc.queryForList(sql, UUID.class, Timestamp.from(now.plus(REASSIGN_AHEAD)), Timestamp.from(now),
                     Timestamp.from(now.minus(OFFLINE_GRACE)));
         }
@@ -182,6 +184,11 @@ public class OrderJobs {
             }
             OrderLeg leg = found.get();
             if (leg.getStatus() != OrderLeg.Status.SCHEDULED) {
+                return;
+            }
+            if (machines.findById(leg.getMachineId()).get().drumBlocked()) {
+                Order blocked = orders.lock(leg.getOrderId()).get();
+                if (blocked.isOpen()) reassignment.moveOrHoldForDrum(blocked, leg, false);
                 return;
             }
             // Vừa nối lại, hoặc backend mới nối broker nên bo chưa kịp vào (UAT G3): chờ lượt sau.

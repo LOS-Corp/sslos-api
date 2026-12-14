@@ -57,6 +57,36 @@ public class KioskController {
     private final VoucherService vouchers;
     private final KioskReceiptService receipts;
     private final FoundItemService foundItems;
+    private final DrumCheckService drums;
+
+    /** Khách xem lồng rồi trả lời: {@code empty} true = trống, false = còn đồ của khách trước. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class DrumAnswerBody {
+        @NotNull
+        private final Boolean empty;
+
+        public DrumAnswerBody(Boolean empty) {
+            this.empty = empty;
+        }
+    }
+
+    /** Như {@link DrumAnswerBody} cho khách đã có đơn; {@code machineId}: máy khách vừa xem. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class OrderDrumAnswerBody {
+        @NotNull
+        private final UUID machineId;
+        @NotNull
+        private final Boolean empty;
+
+        public OrderDrumAnswerBody(UUID machineId, Boolean empty) {
+            this.machineId = machineId;
+            this.empty = empty;
+        }
+    }
 
     @Getter
     @EqualsAndHashCode
@@ -289,6 +319,21 @@ public class KioskController {
     @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách bỏ lượt đó ở kiosk (không hoàn tiền)")
     public OrderViews.OrderView cancelInterruptedLeg(@PathVariable UUID id, @PathVariable int legNo) {
         return views.kiosk(switcher.cancelInterrupted(id, legNo, new MachineSwitchService.Requester(null, Actor.kiosk().getId())));
+    }
+
+    @PostMapping("/machines/{id}/drum-check")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(summary = "Khách xem lồng máy vừa chọn, trước khi trả tiền (máy có needsDrumCheck): trống thì bỏ nhắc, còn đồ"
+            + " thì khóa máy chờ nhân viên")
+    public void drumCheck(@PathVariable UUID id, @Valid @RequestBody DrumAnswerBody body) {
+        drums.checkedAtKiosk(id, body.getEmpty());
+    }
+
+    @PostMapping("/orders/{id}/drum-check")
+    @Operation(summary = "Khách có đơn xem lồng (kết quả quét DRUM_CHECK, hoặc máy vừa mở): trống thì mở máy, còn đồ thì khóa"
+            + " máy và đổi máy miễn phí, hết máy thì giữ đơn (DRUM_WAIT)")
+    public ScanView orderDrumCheck(@PathVariable UUID id, @Valid @RequestBody OrderDrumAnswerBody body) {
+        return view(checkIn.drumChecked(Actor.kiosk().getId(), id, body.getMachineId(), body.getEmpty()));
     }
 
     @GetMapping("/machines")

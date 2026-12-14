@@ -327,6 +327,8 @@ public class MachineRunService {
             if (!reassignment.reassign(o, dryer, "Máy sấy " + m.getCode() + " không dùng được")) return;
         } else if (commands.link(m.getId()) == DeviceCommandService.Link.LOST) {
             reassignment.moveOrHold(o, dryer);
+        } else if (m.drumBlocked()) {
+            reassignment.moveIfFree(o, dryer, "Lồng máy " + m.getCode() + " còn đồ của khách trước");
         }
         MachineReservation r = support.reservation(dryer);
         Instant from = r.getStartsAt().isAfter(now) ? r.getStartsAt() : now;
@@ -342,6 +344,11 @@ public class MachineRunService {
             if (!fitDryer(o, dryer, p, now)) return;
         } else {
             dryer.setStartDeadlineAt(from.plus(Duration.ofMinutes(p.getTransferMinutes())));
+        }
+        // Không có máy sấy khác: giữ lượt chờ nhân viên dọn lồng, activateDryerIfDue mở khi dọn xong.
+        if (machines.findById(dryer.getMachineId()).get().drumBlocked()) {
+            reassignment.moveOrHoldForDrum(o, dryer, false);
+            return;
         }
         // Máy sấy mất kết nối: giữ lượt, activateDryerIfDue mở khi máy nối lại (UAT G3).
         if (!from.isAfter(now.plusSeconds(30)) && !DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) {
@@ -632,6 +639,18 @@ public class MachineRunService {
         if (r.getStartsAt().isAfter(now)) return;
         Order o = orders.lock(dryer.getOrderId()).get();
         if (!o.isOpen()) return;
+        Machine m = machines.findById(dryer.getMachineId()).get();
+        if (m.inService() && m.drumBlocked()) {
+            if (dryer.getStartDeadlineAt().isAfter(now)) {
+                reassignment.moveOrHoldForDrum(o, dryer, false);
+                return;
+            }
+            String why = "Lồng máy sấy " + m.getCode() + " còn đồ của khách trước, hết giờ chờ";
+            booking.cancelLeg(o, dryer, why);
+            notifications.order(o, Notification.Type.ORDER_CANCELLED, "Lượt sấy của đơn " + o.getCode() + " đã kết thúc",
+                    why + ". " + CancellationRules.MONEY_HELP + ".", null, "DRYER_DRUM_BLOCKED");
+            return;
+        }
         if (dryer.getActivationCount() > 0) {
             reopenDryer(o, dryer, now);
             return;

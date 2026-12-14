@@ -301,7 +301,7 @@ public class StaffOrderService {
             throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH);
         }
         Machine m = found.get();
-        if (m.getMachineType() != leg.getMachineType() || !m.sellable()) {
+        if (m.getMachineType() != leg.getMachineType() || !m.usableNow()) {
             throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH);
         }
         return m;
@@ -312,7 +312,7 @@ public class StaffOrderService {
         java.util.List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
         java.util.List<Machine> result = new ArrayList<>();
         for (Machine m : sameType) {
-            if (!m.sellable()) {
+            if (!m.usableNow()) {
                 continue;
             }
             // Máy chỉ mất điện, hoặc lượt chạy lại lỡ bấm START ở đó, thì chọn lại được đúng máy này.

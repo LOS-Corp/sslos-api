@@ -293,7 +293,7 @@ public class MachineSwitchService {
         List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
         List<Option> result = new ArrayList<>();
         for (Machine m : sameType) {
-            if (!m.sellable()) {
+            if (!m.usableNow()) {
                 continue;
             }
             if (m.getId().equals(leg.getMachineId())) {
@@ -353,7 +353,7 @@ public class MachineSwitchService {
         List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
         List<Option> result = new ArrayList<>();
         for (Machine m : sameType) {
-            if (!m.sellable()) {
+            if (!m.usableNow()) {
                 continue;
             }
             // Máy vừa hỏng thì loại; máy chỉ mất điện, hoặc khách lỡ bấm START ở đó thì chọn lại được.
@@ -458,7 +458,7 @@ public class MachineSwitchService {
 
     private boolean available(Order o, OrderLeg leg, Machine m) {
         UUID machineId = m.getId();
-        if (!devices.isOnline(machineId)) {
+        if (m.drumBlocked() || !devices.isOnline(machineId)) {
             return false;
         }
         MachineReservation r = support.reservation(leg);
