@@ -175,6 +175,10 @@ public class SecurityConfig {
                 // Máy, tủ đồ (thêm, thông số, bảo trì, gắn / gỡ / thay thiết bị) là của chủ cửa hàng; gửi lệnh,
                 // đổi trạng thái máy, mở ô tủ: nhân viên và chủ cửa hàng (/api/staff). Quản trị viên chỉ xem
                 // (GET /api/admin/machines, /api/admin/lockers) và chạy self-test.
+                // Tiền về nhưng không ghi nhận (UAT OWN-20): nhân viên xem để trả lời khách; chỉ chủ cửa hàng đánh dấu đã
+                // trả lại (POST rơi xuống rule /api/owner/** bên dưới).
+                .requestMatchers(HttpMethod.GET, "/api/owner/payments/rejected", "/api/owner/payments/rejected/summary")
+                .hasAnyRole(Role.STAFF.name(), Role.OWNER.name())
                 .requestMatchers("/api/owner/**").hasRole(Role.OWNER.name())
                 .requestMatchers("/api/staff/**").hasAnyRole(Role.STAFF.name(), Role.OWNER.name())
                 .requestMatchers("/api/**").hasAnyRole(Role.CUSTOMER.name(), Role.STAFF.name(),

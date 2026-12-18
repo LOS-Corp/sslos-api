@@ -1,5 +1,6 @@
 package com.laundry.order;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.laundry.common.PageResponse;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
@@ -89,12 +90,24 @@ public final class OrderControllers {
             private final Instant startAt;
             private final UUID washerId;
             private final UUID dryerId;
+            /**
+             * Tổng tiền khách đang thấy khi bấm giữ máy (UAT CUP-02). Khác tổng tính lúc giữ → PRICE_CHANGED (409),
+             * không tạo đơn. Null (mobile, kiosk, bản web cũ) = không kiểm.
+             */
+            private final Long expectedTotalVnd;
 
-            public CreateBody(Order.Service service, Instant startAt, UUID washerId, UUID dryerId) {
+            /** Jackson đọc JSON qua constructor này. */
+            @JsonCreator
+            public CreateBody(Order.Service service, Instant startAt, UUID washerId, UUID dryerId, Long expectedTotalVnd) {
                 this.service = service;
                 this.startAt = startAt;
                 this.washerId = washerId;
                 this.dryerId = dryerId;
+                this.expectedTotalVnd = expectedTotalVnd;
+            }
+
+            public CreateBody(Order.Service service, Instant startAt, UUID washerId, UUID dryerId) {
+                this(service, startAt, washerId, dryerId, null);
             }
         }
 
@@ -212,7 +225,8 @@ public final class OrderControllers {
         @ResponseStatus(HttpStatus.CREATED)
         @Operation(summary = "Đặt trước: giữ chỗ 5 phút để thanh toán (tối thiểu tiền giữ chỗ 20%, hoặc 100%)")
         public OrderViews.OrderView create(@Valid @RequestBody CreateBody body) {
-            Order o = booking.createAdvance(Actor.userId(), body.getService(), body.getStartAt(), body.getWasherId(), body.getDryerId());
+            Order o = booking.createAdvance(Actor.userId(), body.getService(), body.getStartAt(), body.getWasherId(),
+                    body.getDryerId(), body.getExpectedTotalVnd());
             return views.view(o, true);
         }
 

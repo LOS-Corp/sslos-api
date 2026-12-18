@@ -75,6 +75,16 @@ public class BookingService {
 
     @Transactional
     public Order createAdvance(UUID customerId, Order.Service service, Instant startAt, UUID washerId, UUID dryerId) {
+        return createAdvance(customerId, service, startAt, washerId, dryerId, null);
+    }
+
+    /**
+     * {@code expectedTotalVnd}: tổng khách đang thấy trên web (UAT CUP-02). Giá máy vừa đổi → tổng tính lúc giữ khác →
+     * PRICE_CHANGED kèm tổng mới, không tạo đơn. Null = không kiểm (mobile, kiosk, bản web cũ).
+     */
+    @Transactional
+    public Order createAdvance(UUID customerId, Order.Service service, Instant startAt, UUID washerId, UUID dryerId,
+                               Long expectedTotalVnd) {
         support.lockSchedule();
         StoreSettings s = store.settings();
         store.requireReady();
@@ -102,6 +112,7 @@ public class BookingService {
         o.setCheckinOpensAt(start);
         o.setCheckinDeadlineAt(start.plus(Duration.ofMinutes(p.getGraceMinutes())));
         long total = totalPrice(chosen);
+        requireExpectedTotal(expectedTotalVnd, total);
         o.setTotalAmount(total);
         o.setDepositAmount(BookingSupport.deposit(total, p));
         orders.saveAndFlush(o);
@@ -109,6 +120,14 @@ public class BookingService {
         events.record(o.getId(), "CREATED", null, Order.Status.HOLD, Map.of("channel", "APP", "service", service,
                 "start", start.toString(), "penalty", penalty));
         return o;
+    }
+
+    /** Tổng khách thấy khác tổng tính lúc giữ máy → PRICE_CHANGED kèm {expected, actual}; {@code expected} null bỏ qua. */
+    static void requireExpectedTotal(Long expected, long actual) {
+        if (expected != null && expected != actual) {
+            throw new BusinessException(ErrorCode.PRICE_CHANGED, "Giá vừa thay đổi: tổng hiện là " + Money.format(actual)
+                    + ". Kiểm tra lại rồi bấm giữ máy.", Map.of("expected", expected, "actual", actual));
+        }
     }
 
     /** Khách trả tiền giữ chỗ / trả đủ / trả nốt phần còn lại trên app (§7.3, §7.5). */

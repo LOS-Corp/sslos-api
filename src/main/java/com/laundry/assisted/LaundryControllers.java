@@ -2,6 +2,7 @@ package com.laundry.assisted;
 
 import com.laundry.attachment.Attachment;
 import com.laundry.audit.AuditService;
+import com.laundry.common.Money;
 import com.laundry.common.PageResponse;
 import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
@@ -286,7 +287,8 @@ public final class LaundryControllers {
 
         @PostMapping("/api/kiosk/locker/confirm")
         @Operation(summary = "Khách bấm trên kiosk: đã bỏ đồ và đóng cửa (DROP_OFF) / đã lấy đồ và đóng cửa (PICK_UP), "
-                + "trong 15 phút sau khi ngăn mở; không phụ thuộc cảm biến cửa của tủ")
+                + "trong 15 phút sau khi ngăn mở. Tủ đang kết nối và công tắc cửa ngăn đã từng báo đóng thì đối chiếu trạng "
+                + "thái ngăn: còn mở khóa chưa kéo cửa, cửa còn mở, hoặc đã khóa lại mà không thấy cửa được kéo ra → ORDER_STATE")
         public OrderViews.OrderView confirm(@Valid @RequestBody ConfirmBody body) {
             laundry.confirmAtKiosk(body.getOrderId(), body.getPurpose());
             // Kèm mã trang theo dõi: kiosk hiện QR để khách theo dõi đơn trên điện thoại.
@@ -855,6 +857,7 @@ public final class LaundryControllers {
             @NotNull
             private final LaundryPriceItem.Category category;
             @Min(1000)
+            @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
             private final long unitPrice;
             @Min(0)
             @Max(999)
@@ -882,6 +885,7 @@ public final class LaundryControllers {
             @Size(max = 120)
             private final String name;
             @Min(1000)
+            @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
             private final Long unitPrice;
             private final Boolean active;
             @Min(0)

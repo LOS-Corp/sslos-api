@@ -39,6 +39,7 @@ class AuditNames {
             Map.entry("user", "select id::text as id, full_name as label from users where id in (:ids)"),
             Map.entry("order", "select id::text as id, code as label from orders where id in (:ids)"),
             Map.entry("payment", "select p.id::text as id, 'Đơn ' || o.code as label from payment_intents p join orders o on o.id = p.order_id where p.id in (:ids)"),
+            Map.entry("payment_receipt", "select id::text as id, 'Biên nhận ' || receipt_no as label from payments where id in (:ids)"),
             Map.entry("machine_brand", "select id::text as id, name as label from machine_brands where id in (:ids)"),
             Map.entry("machine_model", "select id::text as id, name as label from machine_models where id in (:ids)"),
             Map.entry("incident", "select id::text as id, code as label from incidents where id in (:ids)"),

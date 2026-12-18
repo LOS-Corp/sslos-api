@@ -15,7 +15,8 @@ import java.util.UUID;
 
 /**
  * Tiền thực nhận; mỗi dòng là một biên nhận (§14). CAPTURED: ghi nhận cho đơn.
- * REJECTED: tiền về nhưng không ghi nhận (muộn / sai số / phiếu đã đóng) -> tự hoàn (§15).
+ * REJECTED: tiền về nhưng không ghi nhận (muộn / sai số / phiếu đã đóng). Không tự hoàn (V34): khách được báo, gửi báo lỗi
+ * loại Hoàn tiền; chủ cửa hàng tự chuyển trả rồi đánh dấu đã trả lại ({@code settledAt}, V42).
  */
 @Entity
 @Table(name = "payments")
@@ -47,6 +48,10 @@ public class Payment extends AssignedIdEntity<UUID> {
     private String payerAccountName;
     private Long webhookEventId;
     private Instant receivedAt;
+    /** Khoản REJECTED đã được chủ cửa hàng chuyển trả: lúc nào, ai, ghi chú. */
+    private Instant settledAt;
+    private UUID settledBy;
+    private String settledNote;
     @CreationTimestamp
     private Instant createdAt;
 }

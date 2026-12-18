@@ -31,11 +31,13 @@ class IssueRoutingTest {
         assertThat(IssueReport.STAFF_CATEGORIES).containsExactlyInAnyOrder(MACHINE_ERROR, LOCKER, DEVICE);
     }
 
+    /** V9 (UAT ADM-14): nhân viên / chủ cửa hàng báo máy lỗi thì chủ cửa hàng nhận; việc khác lên Quản trị viên. */
     @Test
-    void staffAndOwnerTicketsAlwaysGoToTheAdmin() {
+    void staffAndOwnerMachineFaultsGoToTheStoreEverythingElseToTheAdmin() {
         for (IssueReport.Category c : IssueReport.Category.values()) {
-            assertThat(IssueReport.routeFor(c, STAFF)).isEqualTo(ADMIN);
-            assertThat(IssueReport.routeFor(c, OWNER)).isEqualTo(ADMIN);
+            IssueReport.Target expected = c == MACHINE_ERROR ? STORE : ADMIN;
+            assertThat(IssueReport.routeFor(c, STAFF)).as("STAFF " + c).isEqualTo(expected);
+            assertThat(IssueReport.routeFor(c, OWNER)).as("OWNER " + c).isEqualTo(expected);
         }
     }
 }

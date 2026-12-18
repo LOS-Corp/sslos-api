@@ -25,7 +25,11 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -43,9 +47,10 @@ class MachineRunTransitionTest {
     final BookingSupport support = mock(BookingSupport.class);
     final DeviceCommandService commands = mock(DeviceCommandService.class);
     final StoreService store = mock(StoreService.class);
+    final ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
     final MachineRunService runs = new MachineRunService(orders, legs, machines, support, mock(BookingService.class),
             mock(ActivationService.class), mock(ReassignmentService.class), commands, mock(NotificationService.class),
-            mock(OrderEventLog.class), mock(AuditService.class), store, mock(ApplicationEventPublisher.class),
+            mock(OrderEventLog.class), mock(AuditService.class), store, publisher,
             mock(RealtimePublisher.class), Clock.fixed(NOW, ZoneOffset.UTC));
 
     final Machine washer = new Machine();
@@ -77,6 +82,7 @@ class MachineRunTransitionTest {
         when(legs.findById(leg.getId())).thenReturn(Optional.of(leg));
         when(legs.lock(leg.getId())).thenReturn(Optional.of(leg));
         when(legs.onMachine(any(), any())).thenReturn(List.of(leg));
+        when(legs.lockOnMachine(any(), any())).thenReturn(List.of(leg));
         when(legs.findByOrderIdOrderByLegNo(o.getId())).thenReturn(List.of(leg));
         when(machines.findById(washer.getId())).thenReturn(Optional.of(washer));
         when(machines.lock(washer.getId())).thenReturn(Optional.of(washer));
@@ -129,5 +135,55 @@ class MachineRunTransitionTest {
         assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.INTERRUPTED);
         assertThat(leg.getInterruptionReason()).contains("Cửa mở khi đang quay");
         assertThat(washer.getAdminStatus()).isEqualTo(Machine.AdminStatus.ERROR);
+    }
+
+    /** KIO-16: máy sấy xong thì báo "lượt kết thúc" để đóng phiếu mua thêm phút đang chờ trả. */
+    @Test
+    void finishedDryerClosesPendingExtensions() {
+        leg.setMachineType(Machine.Type.DRYER);
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(1800));
+        runs.onEvent(new DeviceEvents.Event("board-w01", washer.getId(), null, "STATE_CHANGED",
+                json("{\"phase\":\"COMPLETED\",\"runId\":\"" + leg.getId() + "\"}")));
+        assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
+        verify(publisher).publishEvent(isA(MachineRunService.RunEnded.class));
+    }
+
+    /** KIO-16: máy sấy lỗi giữa chừng cũng đóng phiếu mua thêm phút. */
+    @Test
+    void interruptedDryerClosesPendingExtensions() {
+        leg.setMachineType(Machine.Type.DRYER);
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(600));
+        runs.onSnapshot(new DeviceEvents.Snapshot("board-w01", washer.getId(), null, "status",
+                json("{\"status\":\"ERROR\",\"error\":\"Quá nhiệt\"}")));
+        assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.INTERRUPTED);
+        verify(publisher).publishEvent(isA(MachineRunService.RunEnded.class));
+    }
+
+    /** Máy giặt xong: không có phiếu mua thêm phút, không phát sự kiện. */
+    @Test
+    void finishedWasherPublishesNoRunEnded() {
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(1800));
+        runs.onEvent(new DeviceEvents.Event("board-w01", washer.getId(), null, "STATE_CHANGED",
+                json("{\"phase\":\"COMPLETED\",\"runId\":\"" + leg.getId() + "\"}")));
+        verify(publisher, never()).publishEvent(isA(MachineRunService.RunEnded.class));
+    }
+
+    /**
+     * KIO-18: bản trạng thái của bo khóa thẳng các lượt đang chạy (không đọc thường rồi mới khóa), vẫn cập nhật giờ xong
+     * theo số giây còn lại.
+     */
+    @Test
+    void snapshotLocksRunningLegsDirectly() {
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(600));
+        runs.onSnapshot(new DeviceEvents.Snapshot("board-w01", washer.getId(), null, "status",
+                json("{\"status\":\"RUNNING\",\"running\":true,\"remainingSeconds\":900}")));
+        assertThat(leg.getExpectedEndAt()).isEqualTo(NOW.plusSeconds(900));
+        verify(legs).lockOnMachine(eq(washer.getId()), eq(List.of(OrderLeg.Status.RUNNING)));
+        verify(legs, never()).onMachine(any(), any());
+        verify(legs, never()).lock(any());
     }
 }

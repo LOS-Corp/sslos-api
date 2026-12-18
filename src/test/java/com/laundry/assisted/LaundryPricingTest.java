@@ -48,7 +48,7 @@ class LaundryPricingTest {
         items.add(pieces("Ga giường, vỏ gối (theo bộ)", 2, 35_000));
         items.add(new LaundryPricing.ItemInput(LaundryPricing.LineType.REJECTED_ITEM, "Áo da", BigDecimal.ONE, 0));
 
-        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 20_000, 0, 74_000, items);
+        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 20_000, 0, 74_000, 54_000, MIN, items);
 
         // 3,5 kg x 18.000 = 63.000; 1,5 kg x 20.000 = 30.000; chăn 80.000; 2 bộ x 35.000 = 70.000; phụ phí 20.000
         assertThat(q.getBillableWeightKg()).isEqualByComparingTo("5.0");
@@ -69,18 +69,101 @@ class LaundryPricingTest {
     void ordersBookedBeforeTheChangeKeepTheirPercentSurcharge() {
         List<LaundryPricing.ItemInput> items = new ArrayList<>();
         items.add(kg("Giặt sấy", "4.2", 12_000));
-        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 0, 50, 54_000, items);
+        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 0, 50, 54_000, 54_000, MIN, items);
         // 4,5 kg x 12.000 = 54.000; phụ phí 50% = 27.000
         assertThat(q.getAmount()).isEqualTo(81_000);
         assertThat(q.getLines().get(1).getDescription()).isEqualTo("Phụ phí giặt nhanh 50%");
     }
 
+    private static LaundryPricing.ItemInput ironing(int count) {
+        return new LaundryPricing.ItemInput(LaundryPricing.LineType.IRONING, "Ủi", BigDecimal.valueOf(count), 15_000);
+    }
+
+    private static List<LaundryPricing.LineType> types(LaundryPricing.Quote q) {
+        List<LaundryPricing.LineType> types = new ArrayList<>();
+        for (LaundryPricing.Line line : q.getLines()) {
+            types.add(line.getType());
+        }
+        return types;
+    }
+
     @Test
-    void quoteNeverBelowPrepaidMinimum() {
+    void minimumAppliesToWashingOnlyIroningIsExtra() {
+        // UAT CUW-30: 2,5 kg x 18.000 = 45.000 -> bù 9.000 lên 54.000, cộng 2 ủi x 15.000 = 84.000.
         List<LaundryPricing.ItemInput> items = new ArrayList<>();
-        items.add(kg("Quần áo thường", "1.0", 18_000));
-        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 0, 0, 54_000, items);
+        items.add(kg("Quần áo thường", "2.5", 18_000));
+        items.add(ironing(2));
+        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 0, 0, 54_000, 54_000, MIN, items);
+        assertThat(q.getAmount()).isEqualTo(84_000);
+        assertThat(types(q)).containsExactly(LaundryPricing.LineType.WEIGHT, LaundryPricing.LineType.MINIMUM_TOPUP,
+                LaundryPricing.LineType.IRONING);
+        LaundryPricing.Line topup = q.getLines().get(1);
+        assertThat(topup.getDescription()).isEqualTo("Bù mức tối thiểu 3 kg");
+        assertThat(topup.getQuantity()).isEqualByComparingTo("1");
+        assertThat(topup.getUnitPrice()).isEqualTo(9_000);
+        assertThat(topup.getAmount()).isEqualTo(9_000);
+        assertThat(q.getBillableWeightKg()).isEqualByComparingTo("2.5");
+    }
+
+    @Test
+    void piecesCountTowardTheMinimum() {
+        List<LaundryPricing.ItemInput> items = new ArrayList<>();
+        items.add(pieces("Chăn bông, chăn lông vũ", 1, 80_000));
+        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 0, 0, 54_000, 54_000, MIN, items);
+        assertThat(q.getAmount()).isEqualTo(80_000);
+        assertThat(types(q)).containsExactly(LaundryPricing.LineType.SPECIAL_ITEM);
+    }
+
+    @Test
+    void smallWashIsToppedUpBeforeIroning() {
+        // 1 kg khăn 20.000 -> bù 34.000; ủi 15.000 -> 69.000.
+        List<LaundryPricing.ItemInput> items = new ArrayList<>();
+        items.add(kg("Khăn", "1.0", 20_000));
+        items.add(ironing(1));
+        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 0, 0, 54_000, 54_000, MIN, items);
+        assertThat(q.getLines().get(1).getAmount()).isEqualTo(34_000);
+        assertThat(q.getAmount()).isEqualTo(69_000);
+    }
+
+    @Test
+    void washOnlyBelowMinimumEqualsPrepaid() {
+        List<LaundryPricing.ItemInput> items = new ArrayList<>();
+        items.add(kg("Quần áo thường", "2.0", 18_000));
+        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 0, 0, 54_000, 54_000, MIN, items);
+        assertThat(q.getLines().get(1).getType()).isEqualTo(LaundryPricing.LineType.MINIMUM_TOPUP);
+        assertThat(q.getLines().get(1).getAmount()).isEqualTo(18_000);
         assertThat(q.getAmount()).isEqualTo(54_000);
+    }
+
+    @Test
+    void fixedExpressFeeIsAddedAfterTheTopup() {
+        List<LaundryPricing.ItemInput> items = new ArrayList<>();
+        items.add(kg("Quần áo thường", "2.5", 18_000));
+        items.add(ironing(1));
+        long minimumWash = LaundryPricing.minimumWash(74_000, 20_000, 0, MIN, 18_000);
+        assertThat(minimumWash).isEqualTo(54_000);
+        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 20_000, 0, 74_000, minimumWash, MIN, items);
+        // 45.000 + bù 9.000 + ủi 15.000 + phụ phí 20.000
+        assertThat(q.getAmount()).isEqualTo(89_000);
+        assertThat(types(q)).containsExactly(LaundryPricing.LineType.WEIGHT, LaundryPricing.LineType.MINIMUM_TOPUP,
+                LaundryPricing.LineType.IRONING, LaundryPricing.LineType.EXPRESS_SURCHARGE);
+    }
+
+    @Test
+    void legacyPercentOrdersDeriveTheirWashMinimum() {
+        // Khoản trả trước gồm 50% giặt nhanh: 54.000 + 27.000 = 81.000 -> tối thiểu giặt 54.000.
+        assertThat(LaundryPricing.minimumWash(81_000, 0, 50, MIN, 18_000)).isEqualTo(54_000);
+        // Khoản trả trước không gồm phần %: dùng nguyên khoản trả trước.
+        assertThat(LaundryPricing.minimumWash(54_000, 0, 50, MIN, 18_000)).isEqualTo(54_000);
+        assertThat(LaundryPricing.minimumWash(54_000, 0, 0, MIN, 18_000)).isEqualTo(54_000);
+
+        List<LaundryPricing.ItemInput> items = new ArrayList<>();
+        items.add(kg("Giặt sấy", "2.0", 18_000));
+        LaundryPricing.Quote q = LaundryPricing.quote(STEP, 0, 50, 81_000, 54_000, MIN, items);
+        // 36.000 + bù 18.000 = 54.000; phụ phí 50% = 27.000
+        assertThat(q.getAmount()).isEqualTo(81_000);
+        assertThat(types(q)).containsExactly(LaundryPricing.LineType.WEIGHT, LaundryPricing.LineType.MINIMUM_TOPUP,
+                LaundryPricing.LineType.EXPRESS_SURCHARGE);
     }
 
     @Test
@@ -90,7 +173,7 @@ class LaundryPricingTest {
         assertThatThrownBy(new ThrowingCallable() {
             @Override
             public void call() throws Throwable {
-                LaundryPricing.quote(STEP, 0, 0, 54_000, onlyIroning);
+                LaundryPricing.quote(STEP, 0, 0, 54_000, 54_000, MIN, onlyIroning);
             }
         }).isInstanceOf(IllegalArgumentException.class);
 
@@ -99,7 +182,7 @@ class LaundryPricingTest {
         assertThatThrownBy(new ThrowingCallable() {
             @Override
             public void call() throws Throwable {
-                LaundryPricing.quote(STEP, 0, 0, 54_000, halfBlanket);
+                LaundryPricing.quote(STEP, 0, 0, 54_000, 54_000, MIN, halfBlanket);
             }
         }).isInstanceOf(IllegalArgumentException.class);
 
@@ -108,7 +191,7 @@ class LaundryPricingTest {
         assertThatThrownBy(new ThrowingCallable() {
             @Override
             public void call() throws Throwable {
-                LaundryPricing.quote(STEP, 0, 0, 54_000, zero);
+                LaundryPricing.quote(STEP, 0, 0, 54_000, 54_000, MIN, zero);
             }
         }).isInstanceOf(IllegalArgumentException.class);
     }

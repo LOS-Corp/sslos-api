@@ -1,10 +1,13 @@
 package com.laundry.issue;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.laundry.audit.AuditLog;
 import com.laundry.audit.AuditLogRepository;
 import com.laundry.audit.AuditService;
 import com.laundry.common.PageResponse;
 import com.laundry.common.Phones;
+import com.laundry.common.Reasons;
 import com.laundry.common.Search;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
@@ -187,6 +190,19 @@ public final class IssueControllers {
         public UpdateBody(IssueReport.Status status, String response) {
             this.status = status;
             this.response = response;
+        }
+    }
+
+    /** Chuyển ticket sang nơi nhận khác: ghi chú bắt buộc (lý do chuyển), lưu ở nhật ký, khách không thấy. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ForwardBody {
+        private final String note;
+
+        @JsonCreator
+        public ForwardBody(@JsonProperty("note") String note) {
+            this.note = note;
         }
     }
 
@@ -462,6 +478,17 @@ public final class IssueControllers {
             IssueReport r = found.get();
             return storeView(workflow.update(r, body.getStatus(), body.getResponse()));
         }
+
+        @PostMapping("/api/staff/issues/{id}/forward")
+        @Operation(summary = "Chủ cửa hàng chuyển ticket đang mở lên Quản trị viên (ghi chú bắt buộc); ticket về trạng thái mở, bỏ người nhận"
+                + " việc, người gửi được báo")
+        @Transactional
+        public IssueView forward(@PathVariable UUID id, @RequestBody ForwardBody body) {
+            requireOwner();
+            IssueReport r = issues.lock(id).filter(found -> found.getTarget() == IssueReport.Target.STORE)
+                    .orElseThrow(() -> BusinessException.notFound("báo lỗi"));
+            return views.view(workflow.forward(r, IssueReport.Target.ADMIN, body.getNote()));
+        }
     }
 
     /** Hàm đổi {@link IssueReport} thành {@link IssueView} cho {@link PageResponse#of}. */
@@ -607,6 +634,15 @@ public final class IssueControllers {
             IssueReport r = found.get();
             return views.view(workflow.update(r, body.getStatus(), body.getResponse()));
         }
+
+        @PostMapping("/api/admin/tickets/{id}/forward")
+        @Operation(summary = "Quản trị viên chuyển ticket đang mở về cửa hàng (ghi chú bắt buộc); ticket về trạng thái mở, bỏ người nhận việc,"
+                + " người gửi được báo")
+        @Transactional
+        public IssueView forward(@PathVariable UUID id, @RequestBody ForwardBody body) {
+            IssueReport r = issues.lock(id).orElseThrow(() -> BusinessException.notFound("ticket"));
+            return views.view(workflow.forward(r, IssueReport.Target.STORE, body.getNote()));
+        }
     }
 
     /** Đổi trạng thái ticket (dùng chung cho cửa hàng và Quản trị viên): ghi nhật ký, báo khách qua thông báo. */
@@ -626,6 +662,39 @@ public final class IssueControllers {
          * trả lời ({@link IssueViews#replies}).
          */
         static final String NOTED = "ISSUE_NOTED";
+
+        /**
+         * Chuyển ticket giữa cửa hàng và Quản trị viên. Action riêng, không phải ISSUE_UPDATED: ghi chú là lời giữa hai nơi
+         * xử lý, không phải câu trả lời cho khách ({@link IssueViews#replies}).
+         */
+        static final String FORWARDED = "ISSUE_FORWARDED";
+
+        /**
+         * Đổi nơi nhận (UAT ADM-14). Nơi mới nhận lại từ đầu: trạng thái OPEN, bỏ người nhận việc. Người gửi là khách thì được
+         * báo nơi xử lý mới; ghi chú chỉ ở nhật ký và lịch sử của cửa hàng.
+         */
+        IssueReport forward(IssueReport r, IssueReport.Target target, String rawNote) {
+            if (r.getStatus().closed()) throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu này đã đóng");
+            if (r.getTarget() == target) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, target == IssueReport.Target.STORE
+                        ? "Yêu cầu này đã ở cửa hàng" : "Yêu cầu này đã ở quản trị hệ thống");
+            }
+            String note = Reasons.require(rawNote);
+            IssueReport.Target before = r.getTarget();
+            r.setTarget(target);
+            r.setStatus(IssueReport.Status.OPEN);
+            r.setHandledBy(null);
+            issues.saveAndFlush(r);
+            audit.user(FORWARDED, "issue_report", r.getId().toString(), note, Map.of("target", before), Map.of("target", target));
+            if (r.getReporterRole() == IssueReport.ReporterRole.CUSTOMER) {
+                String where = target == IssueReport.Target.STORE ? "cửa hàng" : "quản trị hệ thống";
+                notifications.enqueue(Notification.Type.ISSUE_UPDATED, r.getOrderId(), r.getReporterId(),
+                        (r.getCategory() == IssueReport.Category.REFUND ? "Yêu cầu hoàn tiền " : "Báo lỗi ") + "được chuyển nơi xử lý",
+                        "Yêu cầu của bạn được chuyển tới " + where + " để xử lý.", null,
+                        "issue:" + r.getId() + ":FORWARDED:" + target + ":" + r.getVersion());
+            }
+            return r;
+        }
 
         void note(IssueReport r, String text) {
             if (r.getStatus().closed()) throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu này đã đóng");
@@ -707,7 +776,7 @@ public final class IssueControllers {
             if (reports.isEmpty()) return List.of();
             List<String> ids = reports.stream().map(r -> r.getId().toString()).toList();
             List<AuditLog> logs = auditLogs.findByEntityTypeAndActionInAndEntityIdInOrderById("issue_report",
-                    List.of("ISSUE_UPDATED", IssueWorkflow.NOTED), ids);
+                    List.of("ISSUE_UPDATED", IssueWorkflow.NOTED, IssueWorkflow.FORWARDED), ids);
             List<UUID> people = new ArrayList<>();
             for (AuditLog log : logs) people.add(log.getActorUserId());
             for (IssueReport r : reports) people.add(r.getHandledBy());
@@ -715,10 +784,16 @@ public final class IssueControllers {
             for (User u : users.findAllById(people.stream().filter(Objects::nonNull).distinct().toList())) names.put(u.getId(), u.getFullName());
             Map<UUID, List<HistoryEntry>> byIssue = new HashMap<>();
             for (AuditLog log : logs) {
-                boolean note = IssueWorkflow.NOTED.equals(log.getAction());
+                boolean forwarded = IssueWorkflow.FORWARDED.equals(log.getAction());
+                // Chuyển nơi nhận hiện như ghi chú nội bộ, kèm nơi chuyển tới.
+                boolean note = forwarded || IssueWorkflow.NOTED.equals(log.getAction());
                 IssueReport.Status status = note ? null
                         : IssueReport.Status.valueOf(mapper.readTree(log.getAfterData()).path("status").asString());
                 String text = IssueWorkflow.NO_REPLY.equals(log.getReason()) ? null : log.getReason();
+                if (forwarded) {
+                    boolean toStore = "STORE".equals(mapper.readTree(log.getAfterData()).path("target").asString());
+                    text = (toStore ? "Chuyển về cửa hàng: " : "Chuyển lên quản trị hệ thống: ") + text;
+                }
                 byIssue.computeIfAbsent(UUID.fromString(log.getEntityId()), k -> new ArrayList<>())
                         .add(new HistoryEntry(log.getOccurredAt(), names.get(log.getActorUserId()), note, status, text));
             }

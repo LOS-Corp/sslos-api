@@ -1,5 +1,6 @@
 package com.laundry.machine;
 
+import com.laundry.common.Money;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -47,6 +48,7 @@ public class PriceProfileController {
         @Max(120)
         private final int minutes;
         @Min(1000)
+        @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
         private final long priceVnd;
         private final Boolean active;
 
@@ -74,6 +76,7 @@ public class PriceProfileController {
         @NotNull
         private final Machine.Type machineType;
         @Min(1000)
+        @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
         private final long priceVnd;
         @Min(1)
         @Max(240)
@@ -106,6 +109,7 @@ public class PriceProfileController {
         private final String description;
         private final Machine.Type machineType;
         @Min(1000)
+        @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
         private final long priceVnd;
         @Min(1)
         @Max(240)

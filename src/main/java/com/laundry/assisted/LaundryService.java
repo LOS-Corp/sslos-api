@@ -980,6 +980,7 @@ public class LaundryService {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Tủ chưa thấy cửa ngăn mở rồi đóng lại. Lấy đồ, đóng chặt cửa rồi"
                     + " bấm lại; cửa chưa bật thì mở lại ngăn.");
         }
+        if (!remote) ensureDoorAllowsKioskConfirm(a, purpose);
         Map<String, String> via = remote ? Map.of("via", "APP") : Map.of();
         if (purpose == LockerAssignment.Purpose.DROP_OFF) {
             if (j.getStage() == LaundryJob.Stage.AWAITING_DROP_OFF) {
@@ -992,6 +993,38 @@ public class LaundryService {
             markPickedUp(o, j);
         }
         return j;
+    }
+
+    /**
+     * UAT V2 (KIO-20): khách bấm xác nhận ở kiosk phải khớp công tắc cửa. Chỉ đối chiếu khi tủ đang kết nối và công tắc cửa
+     * của ngăn đã từng báo "đóng" ({@code doorSeenClosedAt}); tủ mất kết nối hoặc công tắc chưa từng báo thì tin lời khách.
+     */
+    private void ensureDoorAllowsKioskConfirm(LockerAssignment a, LockerAssignment.Purpose purpose) {
+        Optional<com.laundry.locker.LockerCompartment> found = compartments.findById(a.getCompartmentId());
+        if (!found.isPresent() || found.get().getDoorSeenClosedAt() == null) return;
+        LockerAllocator.Place place = allocator.place(a.getCompartmentId());
+        if (!devices.isLockerOnline(place.getLockerId())) return;
+        String refusal = doorRefusal(found.get(), a, purpose, place.label());
+        if (refusal != null) throw new BusinessException(ErrorCode.ORDER_STATE, refusal);
+    }
+
+    /** Câu từ chối theo trạng thái ngăn hiện tại, null khi cửa cho thấy khách đã mở rồi đóng lại. */
+    static String doorRefusal(com.laundry.locker.LockerCompartment c, LockerAssignment a, LockerAssignment.Purpose purpose,
+                              String label) {
+        boolean unlocked = Boolean.TRUE.equals(c.getUnlocked());
+        String action = purpose == LockerAssignment.Purpose.PICK_UP ? "lấy đồ" : "bỏ đồ";
+        if (unlocked && Boolean.TRUE.equals(c.getDoorClosed())) {
+            return "Ngăn " + label + " đang mở khóa, kéo cửa ra " + action + " rồi đóng lại. Kiosk tự ghi nhận khi cửa đóng.";
+        }
+        if (Boolean.FALSE.equals(c.getDoorClosed())) {
+            return "Cửa ngăn " + label + " còn mở. Đóng chặt cửa, kiosk tự ghi nhận.";
+        }
+        if (!unlocked && Boolean.TRUE.equals(c.getDoorClosed()) && (a.getLastClosedAt() == null
+                || (a.getLastOpenedAt() != null && a.getLastClosedAt().isBefore(a.getLastOpenedAt())))) {
+            return "Tủ không thấy cửa ngăn " + label + " được kéo ra. Chưa " + action + " thì bấm Mở lại ngăn; đã "
+                    + action + " rồi thì gọi nhân viên.";
+        }
+        return null;
     }
 
     /** Nhắc lại khách tới nhận đồ (đồ đã cất vào tủ). */
@@ -1144,8 +1177,10 @@ public class LaundryService {
         ensureGroupsWithinWeight(measuredWeightKg, weighedKg);
         LaundryPricing.Quote q;
         try {
+            long minimumWash = LaundryPricing.minimumWash(j.getMinimumAmount(), j.getExpressFeeAmount(),
+                    j.getExpressSurchargePercent(), s.getLaundryMinWeightKg(), j.getPricePerKg());
             q = LaundryPricing.quote(s.getLaundryWeightStepKg(), j.getExpressFeeAmount(), j.getExpressSurchargePercent(),
-                    j.getMinimumAmount(), inputs);
+                    j.getMinimumAmount(), minimumWash, s.getLaundryMinWeightKg(), inputs);
         } catch (IllegalArgumentException ex) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, ex.getMessage());
         }
@@ -1155,9 +1190,10 @@ public class LaundryService {
         jdbc.update("delete from laundry_job_items where order_id = ?", orderId);
         int itemIndex = 0;
         for (LaundryPricing.Line line : q.getLines()) {
-            // Dòng phụ phí giặt nhanh (cuối danh sách) không gắn mục giá; các dòng khác theo đúng thứ tự đã nhập.
+            // Dòng phụ phí giặt nhanh và dòng bù mức tối thiểu không gắn mục giá; các dòng khác theo đúng thứ tự đã nhập.
             UUID priceItemId = null;
-            if (line.getType() != LaundryPricing.LineType.EXPRESS_SURCHARGE) {
+            if (line.getType() != LaundryPricing.LineType.EXPRESS_SURCHARGE
+                    && line.getType() != LaundryPricing.LineType.MINIMUM_TOPUP) {
                 priceItemId = itemIds.get(itemIndex++);
             }
             String insertSql = "insert into laundry_job_items (order_id, line_type, price_item_id, description, quantity, unit_price,\n"

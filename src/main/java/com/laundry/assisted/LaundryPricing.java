@@ -17,6 +17,8 @@ import lombok.ToString;
  *   <li>Mỗi nhóm theo kg cân riêng, làm tròn LÊN theo bước cân (0,5 kg).</li>
  *   <li>Lúc đặt khách trả trước giá của mức tối thiểu theo giá cơ bản, cộng phụ phí giặt nhanh nếu chọn.</li>
  *   <li>Giặt nhanh: phụ phí cố định mỗi đơn. Đơn đặt trước khi đổi cách tính giữ % đã chụp lúc đặt.</li>
+ *   <li>Mức tối thiểu áp cho phần giặt (nhóm theo kg, theo chiếc, theo bộ): thiếu thì thêm dòng bù; ủi và giặt nhanh
+ *   tính thêm (UAT CUW-30).</li>
  *   <li>Giá cuối không thấp hơn số đã trả lúc đặt.</li>
  * </ul>
  */
@@ -27,7 +29,7 @@ public final class LaundryPricing {
     private LaundryPricing() {
     }
 
-    public enum LineType { WEIGHT, SPECIAL_ITEM, IRONING, EXPRESS_SURCHARGE, REJECTED_ITEM }
+    public enum LineType { WEIGHT, SPECIAL_ITEM, IRONING, EXPRESS_SURCHARGE, REJECTED_ITEM, MINIMUM_TOPUP }
 
     /** Một dòng tính tiền theo món (từ bảng giá). */
     @Getter
@@ -105,28 +107,51 @@ public final class LaundryPricing {
     }
 
     /**
+     * Tiền giặt tối thiểu của đơn: khoản trả trước bỏ phụ phí giặt nhanh cố định. Đơn cũ còn phụ phí % mà khoản trả
+     * trước gồm cả phần % đó thì suy ngược về {@code minimumKg × pricePerKg}; không khớp thì dùng nguyên khoản trả trước.
+     */
+    public static long minimumWash(long minimumAmount, long expressFee, int legacyExpressPercent,
+                                   BigDecimal minimumKg, long pricePerKg) {
+        if (expressFee > 0) return Math.max(0, minimumAmount - expressFee);
+        if (legacyExpressPercent > 0 && minimumKg != null && pricePerKg > 0) {
+            long base = weightAmount(minimumKg, pricePerKg);
+            if (minimumAmount == base + expressSurcharge(base, legacyExpressPercent)) return base;
+        }
+        return minimumAmount;
+    }
+
+    /**
      * Báo giá cuối sau khi phân loại. Dòng WEIGHT: {@code quantity} là số kg cân được của nhóm. Dòng theo chiếc / bộ /
-     * ủi: số món nguyên. Phụ phí giặt nhanh: {@code expressFee} nếu lớn hơn 0, không thì {@code legacyExpressPercent}
-     * trên tiền giặt. Tổng không thấp hơn {@code minimumAmount} (khách đã trả trước khoản đó).
+     * ủi: số món nguyên. Tiền giặt (WEIGHT + SPECIAL_ITEM) thấp hơn {@code minimumWash} thì thêm dòng
+     * {@link LineType#MINIMUM_TOPUP} ngay sau dòng giặt cuối cùng. Phụ phí giặt nhanh: {@code expressFee} nếu lớn hơn
+     * 0, không thì {@code legacyExpressPercent} trên tiền giặt (đã gồm bù) và ủi. Tổng không thấp hơn
+     * {@code minimumAmount} (khách đã trả trước khoản đó).
      */
     public static Quote quote(BigDecimal stepKg, long expressFee, int legacyExpressPercent, long minimumAmount,
-                              List<ItemInput> items) {
+                              long minimumWash, BigDecimal minimumKg, List<ItemInput> items) {
         List<Line> lines = new ArrayList<>();
         BigDecimal billableKg = BigDecimal.ZERO.setScale(1);
         long subtotal = 0;
-        boolean washed = false;
+        long wash = 0;
+        int afterLastWash = -1;
         for (ItemInput i : items) {
             Line line = line(i, stepKg);
             if (i.getType() == LineType.WEIGHT) {
                 billableKg = billableKg.add(line.getQuantity());
             }
-            if (i.getType() == LineType.WEIGHT || i.getType() == LineType.SPECIAL_ITEM) {
-                washed = true;
-            }
             lines.add(line);
+            if (i.getType() == LineType.WEIGHT || i.getType() == LineType.SPECIAL_ITEM) {
+                wash += line.getAmount();
+                afterLastWash = lines.size();
+            }
             subtotal += line.getAmount();
         }
-        if (!washed) throw new IllegalArgumentException("Chưa có nhóm đồ nào để giặt");
+        if (afterLastWash < 0) throw new IllegalArgumentException("Chưa có nhóm đồ nào để giặt");
+        if (wash < minimumWash) {
+            long topup = minimumWash - wash;
+            lines.add(afterLastWash, new Line(LineType.MINIMUM_TOPUP, topupText(minimumKg), BigDecimal.ONE, topup, topup));
+            subtotal += topup;
+        }
         long surcharge;
         String surchargeText;
         if (expressFee > 0) {
@@ -140,6 +165,11 @@ public final class LaundryPricing {
             lines.add(new Line(LineType.EXPRESS_SURCHARGE, surchargeText, BigDecimal.ONE, surcharge, surcharge));
         }
         return new Quote(billableKg, lines, Math.max(minimumAmount, subtotal + surcharge));
+    }
+
+    private static String topupText(BigDecimal minimumKg) {
+        if (minimumKg == null || minimumKg.signum() <= 0) return "Bù mức tối thiểu";
+        return "Bù mức tối thiểu " + minimumKg.stripTrailingZeros().toPlainString() + " kg";
     }
 
     /** Một dòng báo giá: nhóm theo kg làm tròn lên theo bước; theo món phải là số nguyên; món không nhận giặt bằng 0. */

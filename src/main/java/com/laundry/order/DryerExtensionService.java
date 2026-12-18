@@ -25,6 +25,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
@@ -42,6 +43,11 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Slf4j
 public class DryerExtensionService {
+
+    /** Máy sấy còn ít hơn chừng này giây thì thôi bán thêm phút: khách không kịp trả trước khi máy dừng. */
+    static final int EXTENSION_MIN_REMAINING_SECONDS = 60;
+    /** Dùng chung cho mọi đường lượt rời RUNNING: máy xong, máy lỗi / dừng giữa chừng, nhân viên dừng. */
+    static final String CLOSED_ON_FINISH = "Máy sấy đã dừng trước khi nhận được tiền";
 
     private final DryerExtensionRepository extensions;
     private final DryerTimePackRepository packs;
@@ -83,6 +89,16 @@ public class DryerExtensionService {
         if (leg.getMachineType() != Machine.Type.DRYER || leg.getStatus() != OrderLeg.Status.RUNNING) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ mua thêm phút khi máy sấy đang chạy");
         }
+        // Phiếu không được sống lâu hơn máy: máy dừng rồi mới trả thì không cộng được phút (UAT KIO-16).
+        Instant now = clock.instant();
+        Instant end = leg.getExpectedEndAt();
+        if (end != null && Duration.between(now, end).getSeconds() < EXTENSION_MIN_REMAINING_SECONDS) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Máy sấy sắp xong, không mua thêm được nữa");
+        }
+        Instant expiresAt = now.plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES));
+        if (end != null && end.isBefore(expiresAt)) {
+            expiresAt = end;
+        }
         Optional<DryerTimePack> foundPack = packs.findById(packId);
         boolean packUsable = foundPack.isPresent() && foundPack.get().isActive()
                 && foundPack.get().getMachineId().equals(leg.getMachineId());
@@ -113,7 +129,7 @@ public class DryerExtensionService {
         ext.setPriceAmount(pack.getPriceVnd());
         extensions.saveAndFlush(ext);
         PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.DRYER_EXTENSION, pack.getPriceVnd(), useWallet,
-                clock.instant().plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)));
+                expiresAt);
         ext.setPaymentIntentId(intent.getId());
         if (intent.getStatus() == PaymentIntent.Status.PAID) {
             paid(ext, o, leg);   // ví trả đủ
@@ -186,6 +202,37 @@ public class DryerExtensionService {
         ext.setStatus(DryerExtension.Status.EXPIRED);
         OrderLeg leg = legs.lock(ext.getOrderLegId()).get();
         giveBack(leg, ext.getMinutes());
+    }
+
+    /** Lượt rời RUNNING (xong, gián đoạn, nhân viên dừng): đóng phiếu mua thêm đang chờ trả của lượt sấy đó. */
+    @EventListener
+    public void onRunEnded(MachineRunService.RunEnded e) {
+        closePendingOnFinish(e.getOrder(), e.getLeg());
+    }
+
+    /**
+     * Máy sấy dừng thì phiếu mua thêm phút đang chờ trả hết hiệu lực: lần mua chuyển EXPIRED, phiếu DRYER_EXTENSION của
+     * đơn bị hủy (link payOS hủy sau commit). Không trả lại giờ máy: khoảng giữ đã tính lại theo giờ xong thật (UAT G19).
+     * Tiền về trễ sau đó đi luồng tiền trễ (biên nhận REJECTED, chủ trả lại).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void closePendingOnFinish(Order o, OrderLeg leg) {
+        if (leg.getMachineType() != Machine.Type.DRYER) {
+            return;
+        }
+        int closed = 0;
+        for (DryerExtension ext : extensions.findByOrderLegIdOrderByCreatedAt(leg.getId())) {
+            if (ext.getStatus() == DryerExtension.Status.PENDING_PAYMENT) {
+                ext.setStatus(DryerExtension.Status.EXPIRED);
+                closed++;
+            }
+        }
+        if (closed == 0) {
+            return;
+        }
+        payments.cancelPending(o.getId(), PaymentIntent.Purpose.DRYER_EXTENSION);
+        events.record(o.getId(), "DRYER_EXTENSION_EXPIRED", o.getStatus(), o.getStatus(),
+                Map.of("why", CLOSED_ON_FINISH, "count", closed));
     }
 
     @EventListener
@@ -263,17 +310,8 @@ public class DryerExtensionService {
 
     /** Chặng số legNo của đơn, đã khóa; không có thì báo không tìm thấy. */
     private OrderLeg lockLeg(UUID orderId, int legNo) {
-        OrderLeg match = null;
-        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(orderId)) {
-            if (l.getLegNo() == legNo) {
-                match = l;
-                break;
-            }
-        }
-        if (match == null) {
-            throw BusinessException.notFound("chặng");
-        }
-        Optional<OrderLeg> locked = legs.lock(match.getId());
+        // Khóa thẳng, không đọc thường trước: tránh 409 khi bo vừa ghi giờ xong của lượt (UAT KIO-18).
+        Optional<OrderLeg> locked = legs.lockByOrderAndLegNo(orderId, legNo);
         if (!locked.isPresent()) {
             throw BusinessException.notFound("chặng");
         }

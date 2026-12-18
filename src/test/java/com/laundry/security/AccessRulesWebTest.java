@@ -36,13 +36,15 @@ class AccessRulesWebTest {
     static class Probe {
         @GetMapping({"/api/public/probe", "/api/orders/probe", "/api/staff/probe", "/api/owner/probe",
                 "/api/admin/probe", "/api/kiosk/probe", "/api/admin/machines/{code}/provisioning",
-                "/api/owner/machines/{id}/price"})
+                "/api/owner/machines/{id}/price", "/api/owner/payments/rejected",
+                "/api/owner/payments/rejected/summary"})
         String get() {
             return "ok";
         }
 
         @PostMapping({"/api/admin/machines/{code}/pairing", "/api/admin/machines/{code}/commission",
-                "/api/payments/payos/webhook", "/api/auth/reset-password/check"})
+                "/api/payments/payos/webhook", "/api/auth/reset-password/check",
+                "/api/owner/payments/rejected/{id}/settle"})
         String post() {
             return "ok";
         }
@@ -110,6 +112,19 @@ class AccessRulesWebTest {
         expect(post("/api/admin/machines/W01/commission").with(user("o").roles("OWNER")), 200);
         expect(post("/api/admin/machines/W01/pairing").with(user("a").roles("ADMIN")), 403);
         expect(get("/api/owner/machines/" + UUID.randomUUID() + "/price").with(user("a").roles("ADMIN")), 403);
+    }
+
+    /** UAT OWN-20: nhân viên xem tiền cần trả lại; chỉ chủ cửa hàng đánh dấu đã trả lại. */
+    @Test
+    void staffReadsRejectedPaymentsButOnlyOwnerSettles() throws Exception {
+        String settle = "/api/owner/payments/rejected/" + UUID.randomUUID() + "/settle";
+        expect(get("/api/owner/payments/rejected").with(user("s").roles("STAFF")), 200);
+        expect(get("/api/owner/payments/rejected/summary").with(user("s").roles("STAFF")), 200);
+        expect(post(settle).with(user("s").roles("STAFF")), 403);
+        expect(get("/api/owner/payments/rejected").with(user("o").roles("OWNER")), 200);
+        expect(post(settle).with(user("o").roles("OWNER")), 200);
+        expect(get("/api/owner/payments/rejected").with(user("c").roles("CUSTOMER")), 403);
+        expect(get("/api/owner/payments/rejected/summary").with(user("a").roles("ADMIN")), 403);
     }
 
     @Test

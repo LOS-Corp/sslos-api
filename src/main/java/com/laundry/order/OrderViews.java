@@ -140,14 +140,18 @@ public class OrderViews {
         private final Payment.Status status;
         private final Payment.RejectReason rejectReason;
         private final Instant receivedAt;
+        /** Khoản REJECTED cửa hàng đã chuyển trả lúc nào (V42); null nếu chưa trả hoặc khoản đã ghi nhận cho đơn. */
+        private final Instant settledAt;
 
-        public ReceiptView(String receiptNo, Payment.Method method, long amount, Payment.Status status, Payment.RejectReason rejectReason, Instant receivedAt) {
+        public ReceiptView(String receiptNo, Payment.Method method, long amount, Payment.Status status, Payment.RejectReason rejectReason, Instant receivedAt,
+                           Instant settledAt) {
             this.receiptNo = receiptNo;
             this.method = method;
             this.amount = amount;
             this.status = status;
             this.rejectReason = rejectReason;
             this.receivedAt = receivedAt;
+            this.settledAt = settledAt;
         }
     }
 
@@ -342,7 +346,7 @@ public class OrderViews {
         List<ReceiptView> receipts = new ArrayList<>();
         for (Payment p : payments.paymentsOf(o.getId())) {
             receipts.add(new ReceiptView(p.getReceiptNo(), p.getMethod(), p.getAmount(), p.getStatus(),
-                    p.getRejectReason(), p.getReceivedAt()));
+                    p.getRejectReason(), p.getReceivedAt(), p.getSettledAt()));
         }
         boolean laundry = o.getService() == Order.Service.LAUNDRY;
         com.laundry.assisted.LaundryViews.LaundryView laundryView = laundry ? laundryViews.view(o.getId(), withQr, false)

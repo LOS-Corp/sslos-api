@@ -513,15 +513,24 @@ public class AvailabilityService {
         // Giặt + sấy: lúc bắt đầu giặt muộn nhất và chu kỳ của máy giặt đã chọn (chưa chọn: máy giặt lâu nhất, chạy ngay).
         Instant washStart = now.plus(Duration.ofMinutes(com.laundry.store.StoreSettings.PAYMENT_HOLD_MINUTES));
         int washMinutes = 0;
+        // Lúc giặt xong sớm nhất (máy giặt đã chọn, chưa chọn thì máy giặt nhanh nhất): máy sấy chưa trống lúc đó là đang
+        // có đồ khách trước, khách có thể phải chờ (UAT KIO-24).
+        Instant washReady = now;
+        int quickestWash = Integer.MAX_VALUE;
         for (Machine m : sellable) {
             if (service != Order.Service.WASH_DRY || m.getMachineType() != Machine.Type.WASHER) continue;
             if (m.getId().equals(washerId)) {
                 washMinutes = m.getCycleMinutes();
+                quickestWash = m.getCycleMinutes();
                 Instant at = snap.earliestFree(m.getId(), now, latest, walkInLength(m.getCycleMinutes(), p));
-                if (at != null && at.isAfter(now.plusSeconds(30))) washStart = at;
+                if (at != null && at.isAfter(now.plusSeconds(30))) {
+                    washStart = at;
+                    washReady = at;
+                }
                 break;
             }
             washMinutes = Math.max(washMinutes, m.getCycleMinutes());
+            quickestWash = Math.min(quickestWash, m.getCycleMinutes());
         }
         Set<UUID> unchecked = support.drumUnchecked(idsOf(sellable));
         List<Option> out = new ArrayList<>();
@@ -537,8 +546,21 @@ public class AvailabilityService {
                 String busy = null;
                 if (!snap.free(m.getId(), w.getStart(), w.getEnd(), null)) busy = "Máy đã có lượt khác lúc giặt xong";
                 else if (!cal.fitsOpen(w.getStart(), w.getUnloadEnd())) busy = "Không kịp xong trước giờ đóng cửa";
+                Instant at = busy == null ? w.getStart() : null;
+                boolean freeWhenWashed = true;
+                if (busy == null && quickestWash != Integer.MAX_VALUE) {
+                    Instant washed = washReady.plus(Duration.ofMinutes(quickestWash));
+                    Duration length = Duration.ofMinutes(p.getTransferMinutes() + m.getCycleMinutes() + p.getUnloadMinutes()
+                            + p.getCleanupMinutes());
+                    if (!snap.free(m.getId(), washed, washed.plus(length), null)) {
+                        // Vẫn chọn được (khoảng giữ bi quan trống), nhưng báo lúc máy thật sự trống.
+                        freeWhenWashed = false;
+                        Instant freeAt = snap.earliestFree(m.getId(), washed, w.getStart(), length);
+                        at = freeAt != null ? freeAt : w.getStart();
+                    }
+                }
                 out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                        m.getPriceVnd(), busy == null, busy, busy == null ? w.getStart() : null, busy == null, null,
+                        m.getPriceVnd(), busy == null, busy, at, busy == null && freeWhenWashed, null,
                         unchecked.contains(m.getId())));
                 continue;
             }

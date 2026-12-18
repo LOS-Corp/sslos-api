@@ -48,6 +48,12 @@ public class AuthService {
 
     @Value("${app.jwt.refresh-expiration-seconds}")
     private long refreshSeconds;
+    /**
+     * N1: mã vừa bị thay (xoay vòng) mà gửi lại trong khoảng này được coi là client mất phản hồi lần làm mới trước (tải
+     * lại trang giữa chừng), không phải bị lộ.
+     */
+    @Value("${app.auth.refresh-reuse-grace-seconds:30}")
+    private long refreshReuseGraceSeconds;
     /** Khoảng chờ tối thiểu giữa hai email đặt lại mật khẩu của cùng một tài khoản (UAT B10b). */
     static final long RESET_RESEND_SECONDS = 60;
 
@@ -124,7 +130,10 @@ public class AuthService {
         return tokens;
     }
 
-    /** Xoay vòng: token cũ bị thu hồi; dùng lại một token đã thu hồi = bị lộ, thu hồi cả chuỗi. */
+    /**
+     * Xoay vòng: token cũ bị thu hồi; dùng lại một token đã thu hồi = bị lộ, thu hồi cả chuỗi. Ngoại lệ (N1): mã vừa bị
+     * thay gửi lại trong ân hạn thì cấp cặp mới cùng chuỗi, thu hồi mã thay thế mà client chưa nhận.
+     */
     @Transactional(noRollbackFor = BusinessException.class)
     public AuthTokens refresh(String rawToken, String userAgent, String ip) {
         // Khóa tài khoản trước token (cùng thứ tự với UserService.endSessions): đổi mật khẩu cùng lúc thì hoặc token này đã
@@ -137,10 +146,14 @@ public class AuthService {
         }
         RefreshToken token = foundToken.get();
         Instant now = clock.instant();
+        boolean replay = false;
         if (token.getRevokedAt() != null) {
-            refreshTokens.revokeFamily(token.getFamilyId(), now);
-            log.warn("Refresh token reuse detected for user {}; family revoked", token.getUserId());
-            throw new BusinessException(ErrorCode.INVALID_TOKEN);
+            if (!replayedWithinGrace(token, now)) {
+                refreshTokens.revokeFamily(token.getFamilyId(), now);
+                log.warn("Refresh token reuse detected for user {}; family revoked", token.getUserId());
+                throw new BusinessException(ErrorCode.INVALID_TOKEN);
+            }
+            replay = true;
         }
         if (token.getExpiresAt().isBefore(now)) {
             throw new BusinessException(ErrorCode.INVALID_TOKEN);
@@ -153,13 +166,42 @@ public class AuthService {
         if (!user.isActive()) {
             throw new BusinessException(ErrorCode.ACCOUNT_LOCKED);
         }
+        if (replay) {
+            // Client chưa từng nhận mã thay thế: thu hồi đúng mã đó (không đuổi theo chuỗi), giữ nguyên lúc thu hồi mã cũ
+            // để ân hạn không bị kéo dài qua mỗi lần gửi lại.
+            Optional<RefreshToken> lost = refreshTokens.findById(token.getReplacedBy());
+            if (lost.isPresent() && lost.get().getRevokedAt() == null) {
+                lost.get().setRevokedAt(now);
+            }
+            log.info("Refresh token replayed within grace for user {}; reissued", token.getUserId());
+        }
         AuthTokens next = issue(user, token.getFamilyId(), userAgent, ip);
-        token.setRevokedAt(now);
+        if (!replay) {
+            token.setRevokedAt(now);
+        }
         Optional<RefreshToken> replacement = refreshTokens.findByTokenHash(Tokens.sha256Hex(next.getRefreshToken()));
         if (replacement.isPresent()) {
             token.setReplacedBy(replacement.get().getId());
         }
         return next;
+    }
+
+    /**
+     * Mã đã bị thay bằng xoay vòng (không phải đăng xuất, đổi mật khẩu, thu hồi cả chuỗi: các lệnh đó để trống
+     * replacedBy), gửi lại chưa quá ân hạn, và mã thay thế vẫn chưa bị thu hồi, tức client chưa từng dùng nó. Mã thay thế
+     * đã bị thu hồi (đã xoay tiếp, đăng xuất, đổi mật khẩu ngay sau đó) thì vẫn coi là lộ: nếu không, kẻ giữ mã cũ mở được
+     * nhánh thứ hai song song với nhánh thật và phát hiện lộ mã mất tác dụng.
+     * <p>
+     * Đánh đổi: hai yêu cầu làm mới cùng một mã gần như đồng thời đều thành công, nhưng bên nhận mã bị thu hồi khi cấp
+     * lại sẽ giữ một mã chết (dùng nó là bị coi là lộ, hủy cả chuỗi). Client phải làm mới đơn luồng (web quản lý và web
+     * khách đã khóa bằng Web Locks / single-flight).
+     */
+    private boolean replayedWithinGrace(RefreshToken token, Instant now) {
+        if (token.getReplacedBy() == null || now.isAfter(token.getRevokedAt().plusSeconds(refreshReuseGraceSeconds))) {
+            return false;
+        }
+        Optional<RefreshToken> replacement = refreshTokens.findById(token.getReplacedBy());
+        return replacement.isPresent() && replacement.get().getRevokedAt() == null;
     }
 
     /** Đăng xuất mọi thiết bị: refresh token bị thu hồi, access token đang dùng bị từ chối ngay. */

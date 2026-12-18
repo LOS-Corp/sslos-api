@@ -8,6 +8,7 @@ import com.laundry.common.error.ErrorCode;
 import com.laundry.device.DeviceCommand;
 import com.laundry.device.DeviceCommandService;
 import com.laundry.machine.Machine;
+import com.laundry.machine.MachineReservation;
 import com.laundry.machine.MachineRepository;
 import com.laundry.payment.PaymentIntent;
 import com.laundry.payment.PaymentService;
@@ -365,12 +366,23 @@ public class CheckInService {
             }
         }
         // Lượt giữ bắt đầu muộn hơn bây giờ (máy sấy chưa rảnh, máy được đổi): chỉ kích hoạt khi máy đang rảnh.
-        if (now.isBefore(support.reservation(leg).getStartsAt())) {
-            ScheduleSnapshot snap = support.snapshot(List.of(leg.getMachineId()), now, support.reservation(leg).getStartsAt());
-            if (!snap.free(leg.getMachineId(), now, support.reservation(leg).getStartsAt(), o.getId())) {
-                return new Result(Outcome.MACHINE_BUSY, o, code(leg), support.reservation(leg).getStartsAt(), null,
-                        alternatives(o, leg), "Máy số " + code(leg) + " đang bận, rảnh lúc "
-                        + when(support.reservation(leg).getStartsAt(), now));
+        MachineReservation held = support.reservation(leg);
+        if (now.isBefore(held.getStartsAt())) {
+            Duration length = Duration.between(held.getStartsAt(), held.getEndsAt());
+            ScheduleSnapshot snap = support.snapshot(List.of(leg.getMachineId()), now, held.getEndsAt());
+            if (!snap.free(leg.getMachineId(), now, held.getStartsAt(), o.getId())) {
+                // Báo lúc máy thật sự trống (khách trước lấy đồ + dọn xong), không phải mốc giữ bi quan (UAT KIO-24).
+                Instant freeAt = MachineRunService.freeFrom(snap, leg.getMachineId(), o.getId(), now, held.getStartsAt(), length);
+                return new Result(Outcome.MACHINE_BUSY, o, code(leg), freeAt, null,
+                        alternatives(o, leg), "Máy số " + code(leg) + " đang bận, rảnh lúc " + when(freeAt, now));
+            }
+            // Máy đã trống: kéo khoảng giữ lên bây giờ (cùng độ dài, không lấn khách sau) rồi mở luôn.
+            if (support.tryResize(leg, now, now.plus(length)) && dryerOfCombo) {
+                Instant transfer = now.plus(Duration.ofMinutes(p.getTransferMinutes()));
+                if (deadline.isAfter(transfer)) {
+                    leg.setStartDeadlineAt(transfer);
+                    deadline = transfer;
+                }
             }
         }
         // Nhân viên kích hoạt tay thì đang đứng ở cửa hàng, tự xem được lồng.
@@ -429,45 +441,11 @@ public class CheckInService {
         return first;
     }
 
-    /** Máy cùng loại, cùng giá, đang online, rảnh từ bây giờ tới hết lượt của khách theo chu kỳ của chính máy đó (UAT G29). */
+    /** Máy cùng loại, cùng giá, đang online, rảnh từ bây giờ tới hết lượt của khách ({@link ReassignmentService#samePriceFree}). */
     private List<Alternative> alternatives(Order o, OrderLeg leg) {
-        Instant now = clock.instant();
-        Instant currentEnd = support.reservation(leg).getEndsAt();
-        Instant end = currentEnd;
-        List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
-        List<Machine> candidates = new ArrayList<>();
-        for (Machine m : sameType) {
-            if (!m.usableNow()) {
-                continue;
-            }
-            if (m.getId().equals(leg.getMachineId())) {
-                continue;
-            }
-            if (m.getPriceVnd() != leg.getPriceAmount()) {
-                continue;
-            }
-            if (m.getCapacityKg().compareTo(leg.getCapacityKg()) < 0) {
-                continue;
-            }
-            if (!devices.isOnline(m.getId())) {
-                continue;
-            }
-            candidates.add(m);
-        }
-        List<UUID> candidateIds = new ArrayList<>();
-        for (Machine m : candidates) {
-            candidateIds.add(m.getId());
-            Instant needed = reassignment.endOn(o, leg, m, currentEnd, now);
-            if (needed.isAfter(end)) {
-                end = needed;
-            }
-        }
-        ScheduleSnapshot snap = support.snapshot(candidateIds, now, end);
         List<Alternative> result = new ArrayList<>();
-        for (Machine m : candidates) {
-            if (snap.free(m.getId(), now, reassignment.endOn(o, leg, m, currentEnd, now), o.getId())) {
-                result.add(new Alternative(m.getId(), m.getCode(), m.getPriceVnd()));
-            }
+        for (Machine m : reassignment.samePriceFree(o, leg)) {
+            result.add(new Alternative(m.getId(), m.getCode(), m.getPriceVnd()));
         }
         return result;
     }

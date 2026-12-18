@@ -14,7 +14,7 @@ class MachineSetupVisibilityTest {
     private static MachineDtos.MachineView view(String code, Machine.DeploymentStatus d) {
         return new MachineDtos.MachineView(UUID.randomUUID(), code, code, Machine.Type.WASHER, BigDecimal.TEN, 40, 50000L,
                 false, Machine.AdminStatus.ACTIVE, null, MachineStatusResolver.DisplayStatus.READY, true, "ESP-1", null,
-                null, 0, List.of(), null, null, d, null, null, null);
+                null, 0, List.of(), null, null, d, null, null, null, 0L);
     }
 
     @Test

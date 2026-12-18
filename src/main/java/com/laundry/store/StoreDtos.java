@@ -1,5 +1,6 @@
 package com.laundry.store;
 
+import com.laundry.common.Money;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -100,6 +101,7 @@ public final class StoreDtos {
         @Min(1)
         private final Integer laundryExpressHours;
         @Min(0)
+        @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
         private final Long laundryExpressFeeVnd;
         @Min(0)
         private final Integer laundryFreeStorageHours;

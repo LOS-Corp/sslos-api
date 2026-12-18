@@ -8,6 +8,7 @@ import com.laundry.device.DeviceCommandService;
 import com.laundry.device.DeviceEvents;
 import com.laundry.device.link.DeviceNotConnectedException;
 import com.laundry.device.link.MqttProperties;
+import com.laundry.issue.IssueReportRepository;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.machine.MachineReservation;
@@ -38,6 +39,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -84,6 +86,7 @@ public class LaundryMachineService {
     private final ObjectMapper mapper;
     private final Clock clock;
     private final OrderLegRepository legs;
+    private final IssueReportRepository issues;
 
     /** Một máy để nhân viên chọn: {@code available = false} kèm lý do (đang lỗi, mất kết nối, có khách đặt...).
      *  {@code cycleMinutes}: thời gian chạy của máy (theo giá / profile của máy). */
@@ -99,8 +102,14 @@ public class LaundryMachineService {
         private final int cycleMinutes;
         private final boolean available;
         private final String unavailableReason;
+        /** UAT N4: số yêu cầu "Máy lỗi" khách gửi còn mở; máy vẫn chọn được nhưng không đứng đầu danh sách. */
+        private final int openFaultReports;
 
         public MachineOption(UUID id, String code, String name, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, boolean available, String unavailableReason) {
+            this(id, code, name, type, capacityKg, cycleMinutes, available, unavailableReason, 0);
+        }
+
+        public MachineOption(UUID id, String code, String name, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, boolean available, String unavailableReason, int openFaultReports) {
             this.id = id;
             this.code = code;
             this.name = name;
@@ -109,6 +118,7 @@ public class LaundryMachineService {
             this.cycleMinutes = cycleMinutes;
             this.available = available;
             this.unavailableReason = unavailableReason;
+            this.openFaultReports = openFaultReports;
         }
     }
 
@@ -141,6 +151,7 @@ public class LaundryMachineService {
         }
         Set<UUID> own = ownUnloadReservations(orderId);
         Set<UUID> drumUnchecked = new HashSet<>(legs.machinesAwaitingDrumCheck(machineIds));
+        Map<UUID, IssueReportRepository.OpenMachineFaults> faults = issues.openMachineFaults(machineIds);
         List<MachineOption> result = new ArrayList<>();
         for (Machine m : list) {
             int cycle = cycleMinutes(m);
@@ -156,9 +167,12 @@ public class LaundryMachineService {
             else if (!snapshot.free(m.getId(), now, end, null) && hasOtherReservation(m.getId(), now, end, own)) {
                 why = "Có khách dùng / đặt trong " + (AUTHORIZE_MINUTES + cycle + UNLOAD_MINUTES) + " phút tới";
             }
+            IssueReportRepository.OpenMachineFaults f = faults.get(m.getId());
             result.add(new MachineOption(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                    cycle, why == null, why));
+                    cycle, why == null, why, f == null ? 0 : f.getCount()));
         }
+        // Máy khách báo lỗi (chưa kiểm) xuống sau máy không bị báo; thứ tự trong từng nhóm giữ nguyên (sort ổn định).
+        result.sort(Comparator.comparing((MachineOption o) -> o.getOpenFaultReports() > 0));
         return result;
     }
 

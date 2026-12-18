@@ -1,9 +1,12 @@
 package com.laundry.payment;
 
 import com.laundry.common.AfterCommit;
+import com.laundry.common.Money;
 import com.laundry.common.Tokens;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import com.laundry.notification.Notification;
+import com.laundry.notification.NotificationService;
 import com.laundry.order.Order;
 import com.laundry.order.OrderRepository;
 import com.laundry.security.Actor;
@@ -29,7 +32,8 @@ import java.util.UUID;
  * <ul>
  *   <li>Phiếu thu có số tiền cố định và hạn; ví trừ trước (ghi nhận ngay), phần thiếu chuyển khoản qua QR của cổng
  *       đang dùng (payOS hoặc SePay, {@link PaymentGateways}).</li>
- *   <li>Tiền chuyển khoản về đúng hạn, đúng số mới ghi nhận; về muộn / sai số / phiếu đã đóng: không ghi nhận, tự hoàn.</li>
+ *   <li>Tiền chuyển khoản về đúng hạn, đúng số mới ghi nhận; về muộn / sai số / phiếu đã đóng: không ghi nhận, không tự
+ *       hoàn; khách được báo để yêu cầu cửa hàng chuyển trả (V34, V42).</li>
  *   <li>Mỗi khoản chỉ thu một lần: webhook lặp bị chặn ở payment_webhook_events và UNIQUE(method, reference).</li>
  * </ul>
  */
@@ -54,6 +58,7 @@ public class PaymentService {
     private final JdbcTemplate jdbc;
     private final org.springframework.transaction.PlatformTransactionManager transactions;
     private final Clock clock;
+    private final NotificationService notifications;
 
     /**
      * Tạo phiếu thu cho đơn (đã khóa). Ví đủ thì trả xong ngay ({@link PaymentEvents.IntentPaid} phát luôn).
@@ -239,18 +244,18 @@ public class PaymentService {
         p.setPayerAccountName(payerName);
         p.setWebhookEventId(webhookEventId);
         if (!found.isPresent()) {
-            return reject(p, Payment.RejectReason.UNKNOWN_ORDER);
+            return reject(p, Payment.RejectReason.UNKNOWN_ORDER, order);
         }
         PaymentIntent intent = found.get();
         if (intent.getStatus() == PaymentIntent.Status.PAID) {
-            return reject(p, Payment.RejectReason.INTENT_CLOSED);
+            return reject(p, Payment.RejectReason.INTENT_CLOSED, order);
         }
         if (intent.getStatus() != PaymentIntent.Status.PENDING
                 || now.isAfter(intent.getExpiresAt().plusSeconds(LATE_TOLERANCE_SECONDS))) {
-            return reject(p, Payment.RejectReason.LATE);
+            return reject(p, Payment.RejectReason.LATE, order);
         }
         if (amount != intent.getGatewayAmount()) {
-            return reject(p, Payment.RejectReason.AMOUNT_MISMATCH);
+            return reject(p, Payment.RejectReason.AMOUNT_MISMATCH, order);
         }
         if (intent.getPayosOrderCode() != null && intent.getPayosOrderCode() != orderCode) {
             // Khách trả theo mã cũ sau khi đổi cổng: vẫn là tiền của phiếu này; đóng link mới để không trả hai lần.
@@ -367,6 +372,14 @@ public class PaymentService {
         }
     }
 
+    /** Hủy các phiếu đang mở của đơn cho một khoản (máy sấy dừng thì phiếu mua thêm phút hết hiệu lực); khoản khác giữ nguyên. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelPending(UUID orderId, PaymentIntent.Purpose purpose) {
+        for (PaymentIntent i : intents.pending(orderId)) {
+            if (i.getPurpose() == purpose) cancelInternal(i);
+        }
+    }
+
     /** Khách đang có phiếu còn hạn để trả. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean hasOpenIntent(UUID orderId) {
@@ -430,14 +443,36 @@ public class PaymentService {
 
     /**
      * Tiền về nhưng không ghi nhận cho đơn (muộn / sai số tiền / không rõ phiếu): ghi lại để chủ cửa hàng đối soát. Không
-     * hoàn tự động; khách gửi báo lỗi loại Hoàn tiền, chủ cửa hàng tự chuyển khoản trả.
+     * hoàn tự động; khách gửi báo lỗi loại Hoàn tiền, chủ cửa hàng tự chuyển khoản trả rồi đánh dấu đã trả lại (V42).
+     * Đơn có tài khoản khách thì khách được báo (trong app + email) kèm số biên nhận để yêu cầu trả lại (UAT CUW-23).
      */
-    private Payment reject(Payment p, Payment.RejectReason why) {
+    private Payment reject(Payment p, Payment.RejectReason why, Order order) {
         p.setStatus(Payment.Status.REJECTED);
         p.setRejectReason(why);
         payments.saveAndFlush(p);
         log.warn("Payment {} rejected ({}): {} đ ref {}", p.getReceiptNo(), why, p.getAmount(), p.getProviderReference());
+        if (order != null && p.getOrderId() != null) {
+            notifications.enqueue(Notification.Type.PAYMENT_NOT_RECORDED, order.getId(), order.getCustomerId(),
+                    "Khoản " + Money.format(p.getAmount()) + " chưa được ghi nhận",
+                    "Đơn " + order.getCode() + ": " + rejectText(why) + ". Vào Báo lỗi, chọn Yêu cầu hoàn tiền, kèm số biên nhận "
+                            + p.getReceiptNo() + "; cửa hàng sẽ chuyển trả.",
+                    null, "payment:" + p.getReceiptNo() + ":NOT_RECORDED");
+        }
         return p;
+    }
+
+    /** Lý do dễ hiểu cho khách; web khách dùng cùng câu chữ (features/orders/rejectReason.ts). */
+    static String rejectText(Payment.RejectReason why) {
+        switch (why) {
+            case INTENT_CLOSED:
+                return "Đơn đã được thanh toán trước đó, khoản này là trả trùng";
+            case LATE:
+                return "Tiền về sau khi phiếu thu hết hạn";
+            case AMOUNT_MISMATCH:
+                return "Số tiền không khớp phiếu thu";
+            default:
+                return "Không tìm thấy phiếu thu của khoản này";
+        }
     }
 
     private void cancelInternal(final PaymentIntent i) {

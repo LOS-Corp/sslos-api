@@ -100,8 +100,10 @@ public class IncidentController {
         private final Instant resolvedAt;
         private final Instant createdAt;
         private final Instant updatedAt;
+        /** V7: mốc phiên bản để hộp sửa/đổi trạng thái gửi lại {@code expectedVersion}. */
+        private final long version;
 
-        public IncidentView(UUID id, String code, String title, String description, Category category, Severity severity, Status status, UUID reportedBy, String reportedByName, UUID assigneeId, String assigneeName, String resolution, Instant occurredAt, Instant resolvedAt, Instant createdAt, Instant updatedAt) {
+        public IncidentView(UUID id, String code, String title, String description, Category category, Severity severity, Status status, UUID reportedBy, String reportedByName, UUID assigneeId, String assigneeName, String resolution, Instant occurredAt, Instant resolvedAt, Instant createdAt, Instant updatedAt, long version) {
             this.id = id;
             this.code = code;
             this.title = title;
@@ -118,6 +120,7 @@ public class IncidentController {
             this.resolvedAt = resolvedAt;
             this.createdAt = createdAt;
             this.updatedAt = updatedAt;
+            this.version = version;
         }
     }
 
@@ -199,8 +202,10 @@ public class IncidentController {
         private final Boolean clearAssignee;
         @NotBlank
         private final String reason;
+        /** V7: phiên bản client đọc lúc mở hộp; null = client cũ, bỏ qua kiểm tra. */
+        private final Long expectedVersion;
 
-        public UpdateBody(String title, String description, Category category, Severity severity, UUID assigneeId, Boolean clearAssignee, String reason) {
+        public UpdateBody(String title, String description, Category category, Severity severity, UUID assigneeId, Boolean clearAssignee, String reason, Long expectedVersion) {
             this.title = title;
             this.description = description;
             this.category = category;
@@ -208,6 +213,7 @@ public class IncidentController {
             this.assigneeId = assigneeId;
             this.clearAssignee = clearAssignee;
             this.reason = reason;
+            this.expectedVersion = expectedVersion;
         }
     }
 
@@ -222,11 +228,14 @@ public class IncidentController {
         private final String resolution;
         @NotBlank
         private final String reason;
+        /** V7: phiên bản client đọc lúc mở hộp; null = client cũ, bỏ qua kiểm tra. */
+        private final Long expectedVersion;
 
-        public StatusBody(Status status, String resolution, String reason) {
+        public StatusBody(Status status, String resolution, String reason, Long expectedVersion) {
             this.status = status;
             this.resolution = resolution;
             this.reason = reason;
+            this.expectedVersion = expectedVersion;
         }
     }
 
@@ -244,7 +253,7 @@ public class IncidentController {
     }
 
     private static final String SELECT = "select i.id, i.code, i.title, i.description, i.category, i.severity, i.status, i.reported_by, r.full_name,\n"
-            + "       i.assignee_id, a.full_name, i.resolution, i.occurred_at, i.resolved_at, i.created_at, i.updated_at\n"
+            + "       i.assignee_id, a.full_name, i.resolution, i.occurred_at, i.resolved_at, i.created_at, i.updated_at, i.version\n"
             + "from incidents i join users r on r.id = i.reported_by left join users a on a.id = i.assignee_id\n";
 
     private static final RowMapper<IncidentView> ROW = new RowMapper<IncidentView>() {
@@ -255,7 +264,7 @@ public class IncidentController {
                     Severity.valueOf(rs.getString(6)), Status.valueOf(rs.getString(7)), rs.getObject(8, UUID.class),
                     rs.getString(9), rs.getObject(10, UUID.class), rs.getString(11), rs.getString(12),
                     rs.getTimestamp(13).toInstant(), instant(rs.getTimestamp(14)), rs.getTimestamp(15).toInstant(),
-                    rs.getTimestamp(16).toInstant());
+                    rs.getTimestamp(16).toInstant(), rs.getLong(17));
         }
     };
 
@@ -335,6 +344,8 @@ public class IncidentController {
     public DetailView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
         String reason = Reasons.require(body.getReason());
         IncidentView before = lock(id);
+        // V7: hộp mở từ bản cũ (tab khác vừa lưu) thì từ chối thay vì ghi đè im lặng.
+        BusinessException.requireFresh(body.getExpectedVersion(), before.getVersion());
         Map<String, Object> b = new LinkedHashMap<>();
         Map<String, Object> a = new LinkedHashMap<>();
         if (body.getTitle() != null && !body.getTitle().isBlank() && !body.getTitle().trim().equals(before.getTitle())) {
@@ -381,6 +392,8 @@ public class IncidentController {
     public DetailView status(@PathVariable UUID id, @Valid @RequestBody StatusBody body) {
         String reason = Reasons.require(body.getReason());
         IncidentView before = lock(id);
+        // V7: kiểm trước nhánh "trạng thái trùng" để tab cũ bị báo thay vì im lặng mất lý do.
+        BusinessException.requireFresh(body.getExpectedVersion(), before.getVersion());
         if (body.getStatus() == before.getStatus()) {
             return get(id);
         }

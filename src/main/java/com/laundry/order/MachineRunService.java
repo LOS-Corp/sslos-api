@@ -216,10 +216,10 @@ public class MachineRunService {
         String phase = b.path("phase").asString("").toUpperCase();
         boolean running = b.path("running").asBoolean(false);
         missedStart(e, running);
-        List<OrderLeg> runningLegs = legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.RUNNING));
+        // Khóa thẳng các lượt, không đọc thường rồi mới khóa: tránh lệch version với giao dịch mua thêm phút (UAT KIO-18).
+        List<OrderLeg> runningLegs = legs.lockOnMachine(e.getMachineId(), List.of(OrderLeg.Status.RUNNING));
         Instant now = clock.instant();
-        for (OrderLeg l : runningLegs) {
-            OrderLeg leg = legs.lock(l.getId()).get();
+        for (OrderLeg leg : runningLegs) {
             String runId = b.path("runId").asString("");
             if (!runId.isEmpty() && !runId.equals(leg.getId().toString())) continue;
             if ("COMPLETED".equals(phase) || "COMPLETED".equals(status)) {
@@ -293,6 +293,7 @@ public class MachineRunService {
         Instant now = clock.instant();
         leg.setStatus(OrderLeg.Status.AWAITING_UNLOAD);
         leg.setFinishedAt(now);
+        runEnded(o, leg);
         notifications.cancelCycleReminders(o.getId());
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
         notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
@@ -320,6 +321,32 @@ public class MachineRunService {
         }
     }
 
+    /**
+     * Lượt vừa rời RUNNING. Phát đồng bộ trong cùng giao dịch: {@link DryerExtensionService} đóng phiếu mua thêm phút đang
+     * chờ trả (UAT KIO-16). Dùng sự kiện vì DryerExtensionService đã phụ thuộc MachineRunService.
+     */
+    public static final class RunEnded {
+        private final Order order;
+        private final OrderLeg leg;
+
+        public RunEnded(Order order, OrderLeg leg) {
+            this.order = order;
+            this.leg = leg;
+        }
+
+        public Order getOrder() {
+            return order;
+        }
+
+        public OrderLeg getLeg() {
+            return leg;
+        }
+    }
+
+    private void runEnded(Order o, OrderLeg leg) {
+        if (leg.getMachineType() == Machine.Type.DRYER) publisher.publishEvent(new RunEnded(o, leg));
+    }
+
     /** Combo: máy sấy được giữ từ lúc máy giặt xong; khách có {@code transferMinutes} để bấm START (§9). */
     private void openDryer(Order o, OrderLeg dryer, OrderPolicy p, Instant now) {
         Machine m = machines.findById(dryer.getMachineId()).get();
@@ -332,18 +359,26 @@ public class MachineRunService {
         }
         MachineReservation r = support.reservation(dryer);
         Instant from = r.getStartsAt().isAfter(now) ? r.getStartsAt() : now;
-        // Máy sấy rảnh sớm hơn dự kiến: dời khoảng giữ về hiện tại (không kéo dài).
-        if (r.getStartsAt().isAfter(now) && support.snapshot(List.of(dryer.getMachineId()), now, r.getStartsAt())
-                .free(dryer.getMachineId(), now, r.getStartsAt(), o.getId())) {
-            Duration length = Duration.ofMinutes(p.getTransferMinutes() + dryer.getCycleMinutes() + p.getUnloadMinutes()
-                    + p.getCleanupMinutes());
-            if (support.tryResize(dryer, now, now.plus(length))) from = now;
+        if (r.getStartsAt().isAfter(now)) {
+            // Khoảng giữ tính theo lúc giặt xong muộn nhất: dời về lúc máy sấy thật sự trống (không kéo dài, không lấn
+            // khách sau). Khách trước còn đồ thì đó là lúc họ lấy đồ + dọn xong (UAT KIO-24).
+            Duration length = dryerLength(dryer, p);
+            Instant freeAt = freeFrom(support.snapshot(List.of(dryer.getMachineId()), now, r.getEndsAt()),
+                    dryer.getMachineId(), o.getId(), now, r.getStartsAt(), length);
+            if (freeAt.isBefore(r.getStartsAt()) && support.tryResize(dryer, freeAt, freeAt.plus(length))) from = freeAt;
+            // Vẫn phải chờ: đổi sang máy sấy cùng giá đang trống, khách không trả thêm.
+            if (from.isAfter(now.plusSeconds(30)) && reassignment.moveSamePrice(o, dryer,
+                    "Máy sấy " + machineCode(dryer) + " đang có đồ khách trước")) {
+                support.tryResize(dryer, now, now.plus(dryerLength(dryer, p)));
+                from = now;
+            }
         }
         if (!from.isAfter(now)) {
             // Giặt xong trễ (chạy lại sau sự cố): khoảng giữ cũ có thể đã hết, không được lấn khách sau (UAT G28).
             if (!fitDryer(o, dryer, p, now)) return;
         } else {
             dryer.setStartDeadlineAt(from.plus(Duration.ofMinutes(p.getTransferMinutes())));
+            if (from.isAfter(now.plusSeconds(30))) dryerBusy(o, dryer, from, now);
         }
         // Không có máy sấy khác: giữ lượt chờ nhân viên dọn lồng, activateDryerIfDue mở khi dọn xong.
         if (machines.findById(dryer.getMachineId()).get().drumBlocked()) {
@@ -354,6 +389,34 @@ public class MachineRunService {
         if (!from.isAfter(now.plusSeconds(30)) && !DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) {
             activateDryer(o, dryer, now);
         }
+    }
+
+    /** Máy sấy của combo được giữ từ lúc mở: chuyển đồ + sấy + lấy đồ + dọn. */
+    private static Duration dryerLength(OrderLeg dryer, OrderPolicy p) {
+        return Duration.ofMinutes(p.getTransferMinutes() + dryer.getCycleMinutes() + p.getUnloadMinutes()
+                + p.getCleanupMinutes());
+    }
+
+    /**
+     * Lúc sớm nhất trong [from, latest] máy trống đủ {@code length}, bỏ qua khoảng giữ của chính đơn {@code orderId};
+     * không có thì {@code latest} (mốc đơn đang giữ).
+     */
+    static Instant freeFrom(ScheduleSnapshot snap, UUID machineId, UUID orderId, Instant from, Instant latest,
+                            Duration length) {
+        Instant at = new ScheduleSnapshot(snap.of(machineId, orderId)).earliestFree(machineId, from, latest, length);
+        return at == null || at.isAfter(latest) ? latest : at;
+    }
+
+    /** Giặt xong mà máy sấy còn đồ khách trước, không có máy cùng giá trống: giữ lượt, tới giờ trống thì máy tự mở. */
+    private void dryerBusy(Order o, OrderLeg dryer, Instant freeAt, Instant now) {
+        String code = machineCode(dryer);
+        dryer.setPlannedStartAt(freeAt);
+        events.record(o.getId(), "DRYER_BUSY", o.getStatus(), o.getStatus(),
+                Map.of("legNo", dryer.getLegNo(), "machine", code, "freeAt", freeAt.toString()));
+        notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy sấy " + code + " chưa trống",
+                "Máy sấy " + code + " đang có đồ khách trước, dự kiến rảnh " + CheckInService.when(freeAt, now)
+                        + ". Tới giờ máy tự mở; hoặc tới kiosk quét vé để chọn máy khác.", null,
+                "DRYER_BUSY:" + dryer.getMachineId() + ":" + freeAt.getEpochSecond());
     }
 
     /**
@@ -429,7 +492,9 @@ public class MachineRunService {
                 Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg), "error", why));
     }
 
+    /** Lượt rời RUNNING vì gián đoạn (máy dừng, máy lỗi, mất kết nối, nhân viên dừng do lỗi cửa hàng): báo khách. */
     void noticeInterrupted(Order o, OrderLeg leg) {
+        runEnded(o, leg);
         notifications.cancelCycleReminders(o.getId());
         String code = machineCode(leg);
         notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " dừng giữa chừng",
@@ -636,7 +701,8 @@ public class MachineRunService {
         if (dryer == null || dryer.getStatus() != OrderLeg.Status.SCHEDULED || dryer.getStartDeadlineAt() == null) return;
         Instant now = clock.instant();
         MachineReservation r = support.reservation(dryer);
-        if (r.getStartsAt().isAfter(now)) return;
+        if (r.getStartsAt().isAfter(now) && !pullDryerForward(dryer, now)) return;
+        r = support.reservation(dryer);
         Order o = orders.lock(dryer.getOrderId()).get();
         if (!o.isOpen()) return;
         Machine m = machines.findById(dryer.getMachineId()).get();
@@ -679,6 +745,24 @@ public class MachineRunService {
             }
         }
         activateDryer(o, dryer, now);
+    }
+
+    /**
+     * Máy sấy đang chờ khách trước (UAT KIO-24) mà máy đã trống sớm hơn dự kiến (khách trước lấy đồ sớm): kéo khoảng giữ
+     * lên bây giờ, khách có đủ giờ chuyển đồ, không lấn khách sau. false = máy chưa trống, chờ tới giờ.
+     */
+    private boolean pullDryerForward(OrderLeg dryer, Instant now) {
+        // Mất kết nối / lồng còn đồ: các nhánh riêng của activateDryerIfDue lo, không dời giờ.
+        Optional<Machine> m = machines.findById(dryer.getMachineId());
+        if (!m.isPresent() || !m.get().usableNow() || DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) return false;
+        Optional<Order> found = orders.findById(dryer.getOrderId());
+        if (!found.isPresent()) return false;
+        OrderPolicy p = support.policy(found.get());
+        if (!support.tryResize(dryer, now, now.plus(dryerLength(dryer, p)))) return false;
+        Instant transfer = now.plus(Duration.ofMinutes(p.getTransferMinutes()));
+        if (dryer.getStartDeadlineAt().isAfter(transfer)) dryer.setStartDeadlineAt(transfer);
+        dryer.setPlannedStartAt(now);
+        return true;
     }
 
     /**

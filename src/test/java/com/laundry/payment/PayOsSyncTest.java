@@ -170,7 +170,7 @@ class PayOsSyncTest {
         PaymentService service = new PaymentService(intents, saved, orders, mock(WalletService.class),
                 mock(PaymentGateways.class), mock(PaymentRedirects.class), mock(ApplicationEventPublisher.class), jdbc,
                 mock(org.springframework.transaction.PlatformTransactionManager.class),
-                Clock.fixed(now, ZoneOffset.UTC));
+                Clock.fixed(now, ZoneOffset.UTC), mock(com.laundry.notification.NotificationService.class));
         response = link("PAID", 30000, ONE_TRANSFER);
 
         new PayOsSync(service, gateway, jdbc).sync();

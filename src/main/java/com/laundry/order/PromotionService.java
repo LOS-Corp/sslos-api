@@ -122,9 +122,12 @@ public class PromotionService {
         return rawDiscount(p, o.getTotalAmount());
     }
 
-    /** Số tiền giảm theo mã cho tổng đơn {@code total}: % làm tròn xuống trăm đồng, không quá mức tối đa. */
+    /**
+     * Số tiền giảm theo mã cho tổng đơn {@code total}: % làm tròn xuống trăm đồng, không quá mức tối đa; mã theo số
+     * tiền không giảm quá tổng đơn (UAT OWN-07). VoucherService còn chừa phần phải trả tối thiểu.
+     */
     static long rawDiscount(Promotion p, long total) {
-        if (p.getDiscountType() == Promotion.DiscountType.AMOUNT) return p.getAmountVnd();
+        if (p.getDiscountType() == Promotion.DiscountType.AMOUNT) return Math.min(p.getAmountVnd(), Math.max(total, 0));
         long d = total * p.getPercent() / 100 / 100 * 100;
         if (p.getMaxDiscountVnd() != null) d = Math.min(d, p.getMaxDiscountVnd());
         return d;
@@ -263,12 +266,16 @@ public class PromotionService {
         p.setDiscountType(t.getType());
         if (t.getType() == Promotion.DiscountType.AMOUNT) {
             if (t.getAmountVnd() == null || t.getAmountVnd() < 1000) throw invalid("Số tiền giảm từ 1.000 đ");
+            if (t.getAmountVnd() > Money.MAX_PROMOTION_AMOUNT_VND) throw invalid(Money.MAX_PROMOTION_AMOUNT_MESSAGE);
             p.setAmountVnd(t.getAmountVnd());
             p.setPercent(null);
             p.setMaxDiscountVnd(null);
         } else {
             if (t.getPercent() == null || t.getPercent() < 1 || t.getPercent() > 100) throw invalid("Phần trăm giảm 1-100");
             if (t.getMaxDiscountVnd() != null && t.getMaxDiscountVnd() < 1000) throw invalid("Mức giảm tối đa từ 1.000 đ");
+            if (t.getMaxDiscountVnd() != null && t.getMaxDiscountVnd() > Money.MAX_PROMOTION_AMOUNT_VND) {
+                throw invalid("Mức giảm tối đa không quá 1.000.000 đ");
+            }
             p.setAmountVnd(null);
             p.setPercent(t.getPercent());
             p.setMaxDiscountVnd(t.getMaxDiscountVnd());

@@ -49,7 +49,8 @@ class LaundryDrumCheckGateTest {
         LaundryMachineService service = new LaundryMachineService(runs, mock(LaundryJobRepository.class), mock(LaundryService.class),
                 mock(OrderRepository.class), machines, mock(MachineReservationRepository.class), support, commands,
                 mock(OrderEventLog.class), mock(RealtimePublisher.class), mock(MqttProperties.class), mock(DeviceRepository.class),
-                mock(ObjectMapper.class), Clock.fixed(Instant.parse("2026-12-10T01:15:00Z"), ZoneOffset.UTC), legs);
+                mock(ObjectMapper.class), Clock.fixed(Instant.parse("2026-12-10T01:15:00Z"), ZoneOffset.UTC), legs,
+                mock(com.laundry.issue.IssueReportRepository.class));
 
         List<LaundryMachineService.MachineOption> options = service.options(UUID.randomUUID(), LaundryJob.Step.WASHING);
 

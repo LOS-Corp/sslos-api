@@ -25,7 +25,9 @@ public class Notification extends AssignedIdEntity<UUID> {
         ORDER_CONFIRMED, PAYMENT_RECEIVED, REMIND_BEFORE_START, REMIND_AT_START, GRACE_ENDING, MACHINE_REASSIGNED,
         CYCLE_ENDING, CYCLE_DONE, UNLOAD_OVERDUE, ORDER_CANCELLED, LAUNDRY_QUOTED, LAUNDRY_READY,
         FOUND_ITEM_NOTICE, WITHDRAWAL_UPDATED, LAUNDRY_DROPPED_OFF, ISSUE_UPDATED,
-        LAUNDRY_CONDITION_NOTED, UNLOAD_ENDING, VOUCHER_ISSUED
+        LAUNDRY_CONDITION_NOTED, UNLOAD_ENDING, VOUCHER_ISSUED,
+        /** Tiền chuyển khoản về nhưng không ghi nhận cho đơn (REJECTED): khách yêu cầu cửa hàng chuyển trả. */
+        PAYMENT_NOT_RECORDED
     }
 
     /** IN_APP: hộp thông báo trong app / web khách. EMAIL: gửi qua SMTP tới email tài khoản. PUSH: chưa dùng. */

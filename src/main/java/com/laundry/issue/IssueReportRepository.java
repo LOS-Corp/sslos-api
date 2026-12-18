@@ -7,8 +7,12 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 
+import java.time.Instant;
 import java.util.Collection;
+import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -47,4 +51,46 @@ public interface IssueReportRepository extends JpaRepository<IssueReport, UUID> 
     /** Đếm ticket theo nơi nhận và người gửi: mỗi dòng [target, reporterRole, số ticket]. */
     @Query("select r.target, r.reporterRole, count(r) from IssueReport r where r.status in :statuses group by r.target, r.reporterRole")
     List<Object[]> countByTargetAndReporter(Collection<IssueReport.Status> statuses);
+
+    /**
+     * Yêu cầu một danh mục, gửi tới một nơi nhận, của một loại người gửi, ở các trạng thái cho trước, theo máy: mỗi dòng [machineId, số yêu cầu, lần
+     * gửi gần nhất].
+     */
+    @Query("select r.machineId, count(r), max(r.createdAt) from IssueReport r\n"
+            + "where r.category = :category and r.target = :target and r.reporterRole = :reporter and r.status in :statuses\n"
+            + "  and r.machineId in :machineIds\n"
+            + "group by r.machineId")
+    List<Object[]> countByMachine(IssueReport.Category category, IssueReport.Target target, IssueReport.ReporterRole reporter,
+                                  Collection<IssueReport.Status> statuses, Collection<UUID> machineIds);
+
+    /**
+     * UAT N4: số yêu cầu "Máy lỗi" gửi cửa hàng (target STORE) còn mở theo máy, một truy vấn cho cả danh sách. Chỉ đếm những
+     * yêu cầu của khách (cờ "Khách báo lỗi") mà nhân viên, chủ cửa hàng thấy và đóng được ở trang Yêu cầu của khách; yêu cầu tới
+     * Quản trị viên và máy lỗi do nhân viên / chủ cửa hàng tự báo (V9, về cửa hàng) không tính. Máy không có yêu cầu nào không
+     * có trong map.
+     */
+    default Map<UUID, OpenMachineFaults> openMachineFaults(Collection<UUID> machineIds) {
+        Map<UUID, OpenMachineFaults> out = new HashMap<>();
+        if (machineIds == null || machineIds.isEmpty()) return out;
+        List<Object[]> rows = countByMachine(IssueReport.Category.MACHINE_ERROR, IssueReport.Target.STORE,
+                IssueReport.ReporterRole.CUSTOMER, EnumSet.of(IssueReport.Status.OPEN, IssueReport.Status.IN_PROGRESS), machineIds);
+        for (Object[] row : rows) {
+            out.put((UUID) row[0], new OpenMachineFaults(((Number) row[1]).intValue(), (Instant) row[2]));
+        }
+        return out;
+    }
+
+    /** Số yêu cầu "Máy lỗi" đang mở của một máy và lúc khách gửi yêu cầu gần nhất. */
+    @lombok.Getter
+    @lombok.EqualsAndHashCode
+    @lombok.ToString
+    final class OpenMachineFaults {
+        private final int count;
+        private final Instant lastReportedAt;
+
+        public OpenMachineFaults(int count, Instant lastReportedAt) {
+            this.count = count;
+            this.lastReportedAt = lastReportedAt;
+        }
+    }
 }

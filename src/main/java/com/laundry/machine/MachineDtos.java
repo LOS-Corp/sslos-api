@@ -1,5 +1,6 @@
 package com.laundry.machine;
 
+import com.laundry.common.Money;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
@@ -49,8 +50,14 @@ public final class MachineDtos {
         private final Instant lastSelfTestAt;
         private final Boolean lastSelfTestPassed;
         private final Instant maintenanceSince;
+        /** UAT N4: số yêu cầu "Máy lỗi" khách gửi còn mở (0 trong danh sách cho khách). */
+        private final int openFaultReports;
+        /** Lúc khách gửi yêu cầu "Máy lỗi" còn mở gần nhất; null khi {@code openFaultReports = 0}. */
+        private final Instant lastFaultReportedAt;
+        /** V7: mốc phiên bản để màn sửa thông số gửi lại {@code expectedVersion}. */
+        private final long version;
 
-        public MachineView(UUID id, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean autoDosing, Machine.AdminStatus adminStatus, String statusReason, MachineStatusResolver.DisplayStatus displayStatus, boolean online, String deviceId, Integer remainingSeconds, Instant busyUntil, int displayOrder, List<PackView> timePacks, UUID priceProfileId, String priceProfileName, Machine.DeploymentStatus deploymentStatus, Instant lastSelfTestAt, Boolean lastSelfTestPassed, Instant maintenanceSince) {
+        public MachineView(UUID id, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean autoDosing, Machine.AdminStatus adminStatus, String statusReason, MachineStatusResolver.DisplayStatus displayStatus, boolean online, String deviceId, Integer remainingSeconds, Instant busyUntil, int displayOrder, List<PackView> timePacks, UUID priceProfileId, String priceProfileName, Machine.DeploymentStatus deploymentStatus, Instant lastSelfTestAt, Boolean lastSelfTestPassed, Instant maintenanceSince, long version) {
             this.id = id;
             this.code = code;
             this.displayName = displayName;
@@ -74,6 +81,43 @@ public final class MachineDtos {
             this.lastSelfTestAt = lastSelfTestAt;
             this.lastSelfTestPassed = lastSelfTestPassed;
             this.maintenanceSince = maintenanceSince;
+            this.version = version;
+            this.openFaultReports = 0;
+            this.lastFaultReportedAt = null;
+        }
+
+        private MachineView(MachineView v, int openFaultReports, Instant lastFaultReportedAt) {
+            this.id = v.id;
+            this.code = v.code;
+            this.displayName = v.displayName;
+            this.type = v.type;
+            this.capacityKg = v.capacityKg;
+            this.cycleMinutes = v.cycleMinutes;
+            this.priceVnd = v.priceVnd;
+            this.autoDosing = v.autoDosing;
+            this.adminStatus = v.adminStatus;
+            this.statusReason = v.statusReason;
+            this.displayStatus = v.displayStatus;
+            this.online = v.online;
+            this.deviceId = v.deviceId;
+            this.remainingSeconds = v.remainingSeconds;
+            this.busyUntil = v.busyUntil;
+            this.displayOrder = v.displayOrder;
+            this.timePacks = v.timePacks;
+            this.priceProfileId = v.priceProfileId;
+            this.priceProfileName = v.priceProfileName;
+            this.deploymentStatus = v.deploymentStatus;
+            this.lastSelfTestAt = v.lastSelfTestAt;
+            this.lastSelfTestPassed = v.lastSelfTestPassed;
+            this.maintenanceSince = v.maintenanceSince;
+            this.version = v.version;
+            this.openFaultReports = openFaultReports;
+            this.lastFaultReportedAt = openFaultReports > 0 ? lastFaultReportedAt : null;
+        }
+
+        /** Bản sao kèm số yêu cầu "Máy lỗi" còn mở (UAT N4). */
+        public MachineView withFaults(int openFaultReports, Instant lastFaultReportedAt) {
+            return new MachineView(this, openFaultReports, lastFaultReportedAt);
         }
 
         static MachineView of(Machine m, MachineStatusResolver.Live live, List<PackView> packs, String profileName) {
@@ -81,7 +125,7 @@ public final class MachineDtos {
                     m.getPriceVnd(), m.isAutoDosing(), m.getAdminStatus(), m.getStatusReason(), live.getStatus(),
                     live.isOnline(), live.getDeviceId(), live.getRemainingSeconds(), live.getBusyUntil(), m.getDisplayOrder(),
                     packs, m.getPriceProfileId(), profileName, m.getDeploymentStatus(), m.getLastSelfTestAt(),
-                    m.getLastSelfTestPassed(), m.getMaintenanceSince());
+                    m.getLastSelfTestPassed(), m.getMaintenanceSince(), m.getVersion());
         }
     }
 
@@ -155,14 +199,17 @@ public final class MachineDtos {
         private final Integer displayOrder;
         @NotBlank
         private final String reason;
+        /** V7: phiên bản client đọc lúc mở hộp; null = client cũ, bỏ qua kiểm tra. */
+        private final Long expectedVersion;
 
-        public UpdateMachine(String displayName, BigDecimal capacityKg, Integer cycleMinutes, Boolean autoDosing, Integer displayOrder, String reason) {
+        public UpdateMachine(String displayName, BigDecimal capacityKg, Integer cycleMinutes, Boolean autoDosing, Integer displayOrder, String reason, Long expectedVersion) {
             this.displayName = displayName;
             this.capacityKg = capacityKg;
             this.cycleMinutes = cycleMinutes;
             this.autoDosing = autoDosing;
             this.displayOrder = displayOrder;
             this.reason = reason;
+            this.expectedVersion = expectedVersion;
         }
     }
 
@@ -171,6 +218,7 @@ public final class MachineDtos {
     @ToString
     public static final class SetPrice {
         @Min(1000)
+        @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
         private final Long priceVnd;
         @NotBlank
         private final String reason;
@@ -204,6 +252,7 @@ public final class MachineDtos {
         @Max(120)
         private final int minutes;
         @Min(1000)
+        @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
         private final long priceVnd;
         private final boolean active;
         @NotBlank

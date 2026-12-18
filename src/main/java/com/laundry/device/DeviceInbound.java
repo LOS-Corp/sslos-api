@@ -143,6 +143,10 @@ public class DeviceInbound {
                 comp.setDoorClosed(c.path("doorClosed").asBoolean(true));
                 comp.setUnlocked(c.path("unlocked").asBoolean(false));
                 comp.setStateUpdatedAt(now);
+                // Chỉ tính khi bo thật sự gửi doorClosed = true (thiếu trường thì giá trị trên là mặc định, không phải công tắc báo).
+                if (c.path("doorClosed").isBoolean() && c.path("doorClosed").asBoolean() && comp.getDoorSeenClosedAt() == null) {
+                    comp.setDoorSeenClosedAt(now);
+                }
             }
         }
     }

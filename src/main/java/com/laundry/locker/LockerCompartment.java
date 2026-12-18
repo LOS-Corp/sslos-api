@@ -24,4 +24,6 @@ public class LockerCompartment extends AssignedIdEntity<UUID> {
     private Boolean doorClosed;
     private Boolean unlocked;
     private Instant stateUpdatedAt;
+    /** Lần đầu công tắc cửa báo đóng: từ đó trạng thái cửa của ngăn này mới đáng tin để chặn xác nhận ở kiosk. */
+    private Instant doorSeenClosedAt;
 }

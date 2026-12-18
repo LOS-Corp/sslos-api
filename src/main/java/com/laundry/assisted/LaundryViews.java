@@ -36,6 +36,7 @@ public class LaundryViews {
     private final com.laundry.user.UserRepository users;
     private final LaundryMachineRunRepository runs;
     private final com.laundry.machine.MachineRepository machines;
+    private final com.laundry.locker.LockerCompartmentRepository compartments;
 
     @Getter
     @EqualsAndHashCode
@@ -97,8 +98,15 @@ public class LaundryViews {
         private final String ticketToken;
         private final int openCount;
         private final Instant lastOpenedAt;
+        /** Trạng thái ngăn tủ báo gần nhất (UAT V2); null khi tủ chưa gửi trạng thái ngăn. */
+        private final Boolean doorClosed;
+        private final Boolean unlocked;
+        private final Instant doorStateAt;
 
-        public TicketView(UUID id, LockerAssignment.Purpose purpose, String compartment, Instant validFrom, Instant validUntil, boolean active, Instant usedAt, String ticketToken, int openCount, Instant lastOpenedAt) {
+        public TicketView(UUID id, LockerAssignment.Purpose purpose, String compartment, Instant validFrom, Instant validUntil, boolean active, Instant usedAt, String ticketToken, int openCount, Instant lastOpenedAt, Boolean doorClosed, Boolean unlocked, Instant doorStateAt) {
+            this.doorClosed = doorClosed;
+            this.unlocked = unlocked;
+            this.doorStateAt = doorStateAt;
             this.id = id;
             this.purpose = purpose;
             this.compartment = compartment;
@@ -251,10 +259,14 @@ public class LaundryViews {
         for (LockerAssignment a : assignmentList) {
             String compartment = allocator.place(a.getCompartmentId()).label();
             String token = withTickets && a.isActive() ? qr.lockerTicketToken(a.getId()) : null;
+            Optional<com.laundry.locker.LockerCompartment> comp = compartments.findById(a.getCompartmentId());
+            boolean known = comp.isPresent() && comp.get().getStateUpdatedAt() != null;
             tickets.add(new TicketView(a.getId(), a.getPurpose(), compartment,
                     a.getValidFrom(), a.getValidUntil(), a.isActive(), a.getUsedAt(),
                     token, a.getOpenCount(),
-                    a.getLastOpenedAt()));
+                    a.getLastOpenedAt(),
+                    known ? comp.get().getDoorClosed() : null, known ? comp.get().getUnlocked() : null,
+                    known ? comp.get().getStateUpdatedAt() : null));
         }
         String acceptedByName = null;
         if (j.getAcceptedBy() != null) {

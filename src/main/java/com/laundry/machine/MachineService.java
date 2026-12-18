@@ -4,6 +4,7 @@ import com.laundry.audit.AuditService;
 import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import com.laundry.issue.IssueReportRepository;
 import com.laundry.machine.MachineDtos.CreateMachine;
 import com.laundry.machine.MachineDtos.MachineView;
 import com.laundry.machine.MachineDtos.MaintenanceView;
@@ -35,6 +36,7 @@ public class MachineService {
     private final DryerTimePackRepository packs;
     private final MachineReservationRepository reservations;
     private final MachineStatusResolver statusResolver;
+    private final IssueReportRepository issues;
     private final AuditService audit;
     private final ApplicationEventPublisher events;
     private final JdbcTemplate jdbc;
@@ -53,7 +55,8 @@ public class MachineService {
     @Transactional(readOnly = true)
     /** Danh sách cho khách (web khách, kiosk): bỏ máy đang lắp đặt, chưa đưa vào hoạt động (UAT B9a). */
     public List<MachineView> listPublic() {
-        return publicOnly(list(false));
+        // Không kèm số khách báo lỗi: danh sách này cho khách (UAT N4).
+        return publicOnly(list(false, false));
     }
 
     static List<MachineView> publicOnly(List<MachineView> all) {
@@ -65,18 +68,28 @@ public class MachineService {
     }
 
     public List<MachineView> list(boolean includeRetired) {
+        return list(includeRetired, true);
+    }
+
+    private List<MachineView> list(boolean includeRetired, boolean withFaults) {
         List<Machine> all = includeRetired ? machines.listAll() : machines.listInService();
         Map<UUID, MachineStatusResolver.Live> live = statusResolver.resolve(all);
         Map<UUID, String> names = new java.util.HashMap<>();
         for (PriceProfile p : profiles.findAll()) {
             names.put(p.getId(), p.getName());
         }
+        Map<UUID, IssueReportRepository.OpenMachineFaults> faults = Map.of();
+        if (withFaults) {
+            List<UUID> ids = new ArrayList<>();
+            for (Machine m : all) ids.add(m.getId());
+            faults = issues.openMachineFaults(ids);
+        }
         List<MachineView> result = new ArrayList<>();
         for (Machine m : all) {
             MachineStatusResolver.Live machineLive = live.get(m.getId());
             List<PackView> machinePacks = packViews(m);
             String profileName = names.get(m.getPriceProfileId());
-            result.add(MachineView.of(m, machineLive, machinePacks, profileName));
+            result.add(withFaults(MachineView.of(m, machineLive, machinePacks, profileName), faults.get(m.getId())));
         }
         return result;
     }
@@ -91,7 +104,12 @@ public class MachineService {
                 profileName = profile.get().getName();
             }
         }
-        return MachineView.of(m, statusResolver.resolve(m), packViews(m), profileName);
+        return withFaults(MachineView.of(m, statusResolver.resolve(m), packViews(m), profileName),
+                issues.openMachineFaults(List.of(id)).get(id));
+    }
+
+    private static MachineView withFaults(MachineView v, IssueReportRepository.OpenMachineFaults f) {
+        return f == null ? v : v.withFaults(f.getCount(), f.getLastReportedAt());
     }
 
     // ---- Danh mục máy ----
@@ -124,6 +142,8 @@ public class MachineService {
     @Transactional
     public MachineView update(UUID id, UpdateMachine body) {
         Machine m = get(id);
+        // V7: hộp mở từ bản cũ (tab khác vừa lưu) thì từ chối thay vì ghi đè im lặng.
+        BusinessException.requireFresh(body.getExpectedVersion(), m.getVersion());
         Map<String, Object> before = new LinkedHashMap<>();
         Map<String, Object> after = new LinkedHashMap<>();
         if (body.getDisplayName() != null) {
@@ -159,6 +179,8 @@ public class MachineService {
         if (body.getAutoDosing() != null) m.setAutoDosing(body.getAutoDosing());
         if (body.getDisplayOrder() != null) m.setDisplayOrder(body.getDisplayOrder());
         audit.user("MACHINE_UPDATED", "machine", id.toString(), Reasons.require(body.getReason()), before, after);
+        // Đẩy thay đổi xuống để view trả version mới (client giữ làm mốc cho lần sửa sau).
+        machines.flush();
         return view(id);
     }
 

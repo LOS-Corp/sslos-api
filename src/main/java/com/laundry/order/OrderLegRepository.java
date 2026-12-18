@@ -47,6 +47,19 @@ public interface OrderLegRepository extends JpaRepository<OrderLeg, UUID> {
     @Query("select l from OrderLeg l where l.id = :id")
     Optional<OrderLeg> lock(UUID id);
 
+    /**
+     * Chặng số {@code legNo} của đơn, khóa thẳng (không đọc thường trước): đọc rồi mới khóa thì Hibernate kiểm version lúc
+     * nâng khóa và báo xung đột khi bo vừa ghi giờ xong (UAT KIO-18).
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from OrderLeg l where l.orderId = :orderId and l.legNo = :legNo")
+    Optional<OrderLeg> lockByOrderAndLegNo(UUID orderId, int legNo);
+
+    /** Như {@link #onMachine} nhưng khóa thẳng các lượt (UAT KIO-18). */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from OrderLeg l where l.machineId = :machineId and l.status in :statuses order by l.plannedStartAt")
+    List<OrderLeg> lockOnMachine(UUID machineId, Collection<OrderLeg.Status> statuses);
+
     /** Đơn của chặng, để khóa đơn trước rồi mới khóa chặng. */
     @Query("select l.orderId from OrderLeg l where l.id = :id")
     Optional<UUID> orderIdOf(UUID id);

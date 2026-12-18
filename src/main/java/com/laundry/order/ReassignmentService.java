@@ -237,11 +237,81 @@ public class ReassignmentService {
         releaseStart(leg, reason);
         support.move(leg, target.getId(), start, endOn(o, leg, target, currentEnd, now));
         applyMachine(o, leg, target, now);
+        announceMove(o, leg, fromCode, target, reason, now);
+        return true;
+    }
+
+    private void announceMove(Order o, OrderLeg leg, String fromCode, Machine target, String reason, Instant now) {
         String message = "Đơn " + o.getCode() + " chuyển từ máy " + fromCode + " sang máy " + target.getCode() + ".";
         notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Đổi máy", message, null,
                 "MOVED:" + leg.getLegNo() + ":" + now.toEpochMilli());
         events.record(o.getId(), "MACHINE_REASSIGNED", o.getStatus(), o.getStatus(),
                 Map.of("legNo", leg.getLegNo(), "from", fromCode, "to", target.getCode(), "reason", reason));
+    }
+
+    /**
+     * Máy cùng loại, cùng giá, sức chứa không nhỏ hơn, nhận khách ngay, đang online, rảnh từ bây giờ tới hết lượt của
+     * khách theo chu kỳ của chính máy đó (UAT G29). Khách đổi sang các máy này không trả thêm, không mất chênh lệch.
+     */
+    public List<Machine> samePriceFree(Order o, OrderLeg leg) {
+        Instant now = clock.instant();
+        Instant currentEnd = support.reservation(leg).getEndsAt();
+        Instant end = currentEnd;
+        List<Machine> candidates = new ArrayList<>();
+        for (Machine m : machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType())) {
+            if (!m.usableNow() || m.getId().equals(leg.getMachineId()) || m.getPriceVnd() != leg.getPriceAmount()
+                    || m.getCapacityKg().compareTo(leg.getCapacityKg()) < 0 || !devices.isOnline(m.getId())) {
+                continue;
+            }
+            candidates.add(m);
+            Instant needed = endOn(o, leg, m, currentEnd, now);
+            if (needed.isAfter(end)) {
+                end = needed;
+            }
+        }
+        List<UUID> candidateIds = new ArrayList<>();
+        for (Machine m : candidates) {
+            candidateIds.add(m.getId());
+        }
+        ScheduleSnapshot snap = support.snapshot(candidateIds, now, end);
+        List<Machine> result = new ArrayList<>();
+        for (Machine m : candidates) {
+            if (snap.free(m.getId(), now, endOn(o, leg, m, currentEnd, now), o.getId())) {
+                result.add(m);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Máy của lượt chưa trống (khách trước còn đồ, UAT KIO-24): chuyển sang máy {@link #samePriceFree} từ bây giờ, máy đã
+     * được xem lồng xếp trước. Khác {@link #moveIfFree}: không chọn máy đắt hơn / rẻ hơn. false = không có máy nào.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean moveSamePrice(Order o, OrderLeg leg, String reason) {
+        List<Machine> free = samePriceFree(o, leg);
+        if (free.isEmpty()) {
+            return false;
+        }
+        List<UUID> ids = new ArrayList<>();
+        for (Machine m : free) {
+            ids.add(m.getId());
+        }
+        java.util.Set<UUID> unchecked = support.drumUnchecked(ids);
+        Machine target = free.get(0);
+        for (Machine m : free) {
+            if (!unchecked.contains(m.getId())) {
+                target = m;
+                break;
+            }
+        }
+        Instant now = clock.instant();
+        String fromCode = machineCode(leg.getMachineId());
+        Instant end = endOn(o, leg, target, support.reservation(leg).getEndsAt(), now);
+        releaseStart(leg, reason);
+        support.move(leg, target.getId(), now, end);
+        applyMachine(o, leg, target, now);
+        announceMove(o, leg, fromCode, target, reason, now);
         return true;
     }
 

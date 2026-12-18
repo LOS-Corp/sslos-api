@@ -17,8 +17,8 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Ticket hỗ trợ (bảng issue_reports): khách báo lỗi máy / sự cố dịch vụ, hoặc nhân viên / chủ cửa hàng gửi yêu cầu lên
- * Quản trị viên. Danh mục quyết định nơi nhận ({@link #routeFor}); Quản trị viên xem và xử lý được mọi ticket.
+ * Ticket hỗ trợ (bảng issue_reports): khách báo lỗi máy / sự cố dịch vụ, hoặc nhân viên / chủ cửa hàng báo máy lỗi về cửa
+ * hàng và gửi yêu cầu khác lên Quản trị viên. Danh mục quyết định nơi nhận ({@link #routeFor}); Quản trị viên xem và xử lý được mọi ticket.
  */
 @Entity
 @Table(name = "issue_reports")
@@ -52,11 +52,12 @@ public class IssueReport extends AssignedIdEntity<UUID> {
     static final Set<Category> STAFF_CATEGORIES = Set.of(Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE);
 
     /**
-     * Nơi nhận: ticket của nhân viên / chủ cửa hàng luôn lên Quản trị viên. Của khách: ứng dụng và tài khoản tới Quản trị
-     * viên, mọi việc khác tới cửa hàng.
+     * Nơi nhận khi gửi. Của khách: ứng dụng và tài khoản tới Quản trị viên, mọi việc khác tới cửa hàng. Của nhân viên / chủ
+     * cửa hàng: máy giặt / máy sấy lỗi tới cửa hàng (chủ cửa hàng xem, tạm khóa máy, gọi thợ; UAT ADM-14), các loại khác lên
+     * Quản trị viên. Sau khi gửi, Quản trị viên và chủ cửa hàng chuyển được ticket cho nhau ({@code IssueWorkflow.forward}).
      */
     public static Target routeFor(Category category, ReporterRole reporter) {
-        if (reporter != ReporterRole.CUSTOMER) return Target.ADMIN;
+        if (reporter != ReporterRole.CUSTOMER) return category == Category.MACHINE_ERROR ? Target.STORE : Target.ADMIN;
         return ADMIN_CATEGORIES.contains(category) ? Target.ADMIN : Target.STORE;
     }
 
