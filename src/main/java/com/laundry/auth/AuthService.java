@@ -109,6 +109,13 @@ public class AuthService {
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
         User user = found.get();
+        // H3b: đang tạm khóa vì sai nhiều lần thì chặn trước khi so mật khẩu (nhập đúng cũng bị chặn).
+        Instant now = clock.instant();
+        if (LoginThrottle.lockedUntil(loginEvents.recentFailures(user.getId(), LoginThrottle.since(now, user.getPasswordChangedAt())), now)
+                .isPresent()) {
+            loginEvents.record(user.getId(), user.getEmail(), LoginEventService.Failure.TOO_MANY_ATTEMPTS, ip, userAgent);
+            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, LoginThrottle.LOCKED_MESSAGE);
+        }
         if (!passwordEncoder.matches(password, user.getPasswordHash())) {
             loginEvents.record(user.getId(), user.getEmail(), LoginEventService.Failure.WRONG_PASSWORD, ip, userAgent);
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
@@ -124,7 +131,7 @@ public class AuthService {
             throw new BusinessException(ErrorCode.EMAIL_NOT_VERIFIED, "Email chưa được xác thực. Mở email LaundryOS gửi tới "
                     + user.getEmail() + " (xem cả mục Thư rác), bấm Xác thực email rồi đăng nhập lại");
         }
-        user.setLastLoginAt(clock.instant());
+        user.setLastLoginAt(now);
         AuthTokens tokens = issue(user, UUID.randomUUID(), userAgent, ip);
         loginEvents.record(user.getId(), user.getEmail(), null, ip, userAgent);
         return tokens;
@@ -276,6 +283,7 @@ public class AuthService {
         UserDtos.requirePasswordFits(newPassword);
         resetTokens.invalidateAll(user.getId(), now);
         user.setPasswordHash(passwordEncoder.encode(newPassword));
+        user.setPasswordChangedAt(now); // mở khóa đăng nhập: mở được liên kết trong hộp thư = chủ tài khoản (LoginThrottle)
         t.setUsedAt(now);
         if (user.getEmailVerifiedAt() == null) {
             // Mở được liên kết đặt lại mật khẩu trong hộp thư = email là thật.
@@ -301,6 +309,7 @@ public class AuthService {
         }
         resetTokens.invalidateAll(userId, clock.instant()); // liên kết "quên mật khẩu" đã gửi trước đó không dùng được nữa
         user.setPasswordHash(passwordEncoder.encode(next));
+        user.setPasswordChangedAt(clock.instant());
         userService.endSessions(user);
         return issue(user, UUID.randomUUID(), userAgent, ip);
     }

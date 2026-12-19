@@ -47,6 +47,7 @@ import java.util.List;
  * /api/kiosk/**   kiosk          /api/staff/**  nhân viên + chủ cửa hàng
  * /api/owner/**   chủ cửa hàng   /api/admin/**  quản trị hệ thống
  * /api/admin/machines/{code}/(provisioning|pairing|self-test|commission|maintenance|unpair)   quản trị + chủ cửa hàng
+ * /api/dev/**     đã đăng nhập (giả lập thanh toán: chủ phiếu thu, quản trị, chủ cửa hàng)
  * /api/**         người dùng đã đăng nhập (khách hàng: /api/me, /api/orders, /api/wallet...)
  * </pre>
  * Không khớp luật nào thì từ chối.
@@ -151,7 +152,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/payments/payos/webhook", "/api/payments/sepay/ipn").permitAll()
                 // Trang khách mở để chuyển sang SePay (link trong phiếu thu, mở trên trình duyệt / điện thoại).
                 .requestMatchers(HttpMethod.GET, "/api/payments/sepay/checkout/*").permitAll()
-                .requestMatchers("/api/dev/**").permitAll()
+                // Giả lập thanh toán: phải đăng nhập (người dùng hoặc kiosk có khóa); chủ phiếu kiểm trong SimulationController.
+                .requestMatchers("/api/dev/**").authenticated()
                 // Bắt tay WebSocket: xác thực JWT ở frame STOMP CONNECT (RealtimeConfig).
                 .requestMatchers("/ws", "/ws/**").permitAll()
                 .requestMatchers("/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**",

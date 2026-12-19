@@ -31,7 +31,8 @@ import java.util.UUID;
 @Slf4j
 public class LoginEventService {
 
-    public enum Failure { UNKNOWN_EMAIL, WRONG_PASSWORD, ACCOUNT_LOCKED, EMAIL_NOT_VERIFIED }
+    /** TOO_MANY_ATTEMPTS: bị chặn vì đang tạm khóa sau nhiều lần sai mật khẩu ({@link LoginThrottle}). */
+    public enum Failure { UNKNOWN_EMAIL, WRONG_PASSWORD, ACCOUNT_LOCKED, EMAIL_NOT_VERIFIED, TOO_MANY_ATTEMPTS }
 
     @Getter
     @EqualsAndHashCode
@@ -92,6 +93,23 @@ public class LoginEventService {
             // Không để lỗi ghi nhật ký chặn đăng nhập.
             log.warn("Could not record login event for {}: {}", email, e.getMessage());
         }
+    }
+
+    /**
+     * Các lần sai mật khẩu ({@code WRONG_PASSWORD}) của tài khoản từ {@code since}, dùng index ix_login_events_user.
+     * Không tính TOO_MANY_ATTEMPTS: lần bị chặn trong lúc khóa không kéo dài khóa ({@link LoginThrottle}).
+     */
+    @Transactional(readOnly = true)
+    public List<Instant> recentFailures(UUID userId, Instant since) {
+        return jdbc.query("select occurred_at from login_events\n"
+                        + "where user_id = ? and occurred_at >= ? and failure_reason = 'WRONG_PASSWORD'\n"
+                        + "order by occurred_at desc limit 100\n",
+                new RowMapper<Instant>() {
+                    @Override
+                    public Instant mapRow(ResultSet rs, int rowNum) throws SQLException {
+                        return rs.getTimestamp(1).toInstant();
+                    }
+                }, userId, Timestamp.from(since));
     }
 
     @Transactional(readOnly = true)

@@ -1,6 +1,10 @@
 package com.laundry.payment;
 
 import com.laundry.common.error.BusinessException;
+import com.laundry.order.Order;
+import com.laundry.order.OrderRepository;
+import com.laundry.security.Actor;
+import com.laundry.security.Role;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -21,6 +25,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 public final class PaymentControllers {
@@ -113,13 +118,25 @@ public final class PaymentControllers {
      * Giả lập khách đã chuyển khoản đúng QR. Chỉ nhận khi cổng thanh toán đang giả lập
      * (PAYMENT_SIMULATION_ENABLED=true hoặc chưa cấu hình khóa payOS), khớp với lúc phiếu thu được tạo QR giả;
      * có khóa payOS thật thì luôn trả 404.
+     * <p>
+     * Hạ-1 (H3a): production và dev chạy cùng ảnh Docker, chỉ khác biến PAYMENT_SIMULATION_ENABLED, nên bật nhầm biến là
+     * ai cũng "trả tiền" được cho phiếu thu bất kỳ. Vì vậy /api/dev/** phải đăng nhập, và chỉ chủ phiếu thu được giả lập:
+     * khách tạo phiếu / khách của đơn, kiosk đã tạo phiếu, hoặc quản trị viên / chủ cửa hàng. Người khác nhận đúng 404 như
+     * khi giả lập tắt để không lộ phiếu thu nào tồn tại.
+     * <p>
+     * Hạn chế: kiosk phải gửi khóa (X-Kiosk-Key); kiosk chạy chế độ dùng chung không có khóa chỉ được nhận diện trên
+     * /api/kiosk/** (AuthFilter) nên không giả lập được. Chấp nhận vì đây là tiện ích dev, production tắt giả lập và kiosk
+     * dev đều có khóa; không mở thêm đường dưới /api/kiosk.
      */
     @RestController
     @RequiredArgsConstructor
     @Tag(name = "Dev · Giả lập thanh toán")
     public static class SimulationController {
+        static final String NOT_FOUND = "chức năng giả lập thanh toán";
+
         private final PaymentService payments;
         private final PaymentGateways gateway;
+        private final OrderRepository orders;
 
         @Getter
         @EqualsAndHashCode
@@ -135,8 +152,14 @@ public final class PaymentControllers {
         @PostMapping("/api/dev/payments/{intentId}/simulate")
         @Operation(summary = "Giả lập tiền về cho phiếu thu (mặc định đúng số tiền)")
         public Map<String, Object> simulate(@PathVariable UUID intentId, @RequestBody(required = false) SimulateBody body) {
-            PaymentIntent i = payments.intent(intentId);
-            if (!gateway.simulated(i.getGateway())) throw BusinessException.notFound("chức năng giả lập thanh toán");
+            PaymentIntent i;
+            try {
+                i = payments.intent(intentId);
+            } catch (BusinessException e) {
+                // Phiếu không tồn tại trả đúng câu như phiếu của người khác, để không dò được phiếu nào có thật.
+                throw BusinessException.notFound(NOT_FOUND);
+            }
+            if (!gateway.simulated(i.getGateway()) || !mayPay(i, Actor.current())) throw BusinessException.notFound(NOT_FOUND);
             if (i.getPayosOrderCode() == null) return Map.of("result", "NO_GATEWAY_PART");
             long amount = body != null && body.getAmount() != null ? body.getAmount() : i.getGatewayAmount();
             String reference = "SIM" + UUID.randomUUID().toString().substring(0, 12);
@@ -147,6 +170,20 @@ public final class PaymentControllers {
             }
             Map<String, Object> result = Map.of("result", p.getStatus().name(), "receiptNo", p.getReceiptNo());
             return result;
+        }
+
+        /** Chủ phiếu thu: người tạo phiếu, khách của đơn, kiosk đã tạo phiếu; quản trị viên và chủ cửa hàng giả lập được mọi phiếu. */
+        boolean mayPay(PaymentIntent intent, Actor actor) {
+            if (actor instanceof Actor.Kiosk) {
+                return ((Actor.Kiosk) actor).getId().equals(intent.getKioskId());
+            }
+            if (!(actor instanceof Actor.User)) return false;
+            Actor.User user = (Actor.User) actor;
+            if (user.has(Role.ADMIN) || user.has(Role.OWNER)) return true;
+            if (user.getId().equals(intent.getCreatedBy())) return true;
+            if (intent.getOrderId() == null) return false;
+            Optional<Order> order = orders.findById(intent.getOrderId());
+            return order.isPresent() && user.getId().equals(order.get().getCustomerId());
         }
     }
 }

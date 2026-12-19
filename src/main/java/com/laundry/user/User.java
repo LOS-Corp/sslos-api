@@ -42,6 +42,8 @@ public class User extends AssignedIdEntity<UUID> {
     private Status status = Status.ACTIVE;
     private Instant emailVerifiedAt;
     private Instant lastLoginAt;
+    /** V50: lần đặt lại / đổi mật khẩu gần nhất; lần sai mật khẩu trước mốc này không tính vào khóa đăng nhập (LoginThrottle). */
+    private Instant passwordChangedAt;
     /** V5: Quản trị viên khóa quyền đặt trước tới mốc này (vi phạm); null = không khóa. */
     private Instant bookingBannedUntil;
     private String bookingBanReason;

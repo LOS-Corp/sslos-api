@@ -44,7 +44,7 @@ class AccessRulesWebTest {
 
         @PostMapping({"/api/admin/machines/{code}/pairing", "/api/admin/machines/{code}/commission",
                 "/api/payments/payos/webhook", "/api/auth/reset-password/check",
-                "/api/owner/payments/rejected/{id}/settle"})
+                "/api/owner/payments/rejected/{id}/settle", "/api/dev/payments/{id}/simulate"})
         String post() {
             return "ok";
         }
@@ -132,6 +132,17 @@ class AccessRulesWebTest {
         expect(get("/api/admin/machines/W01/provisioning").with(user("a").roles("ADMIN")), 200);
         expect(get("/api/admin/machines/W01/provisioning").with(user("o").roles("OWNER")), 200);
         expect(get("/api/admin/machines/W01/provisioning").with(user("s").roles("STAFF")), 403);
+    }
+
+    /** Hạ-1 (H3a): giả lập thanh toán phải đăng nhập (người dùng hoặc kiosk có khóa); chủ phiếu kiểm ở controller. */
+    @Test
+    void paymentSimulationNeedsASignedInCaller() throws Exception {
+        String simulate = "/api/dev/payments/" + UUID.randomUUID() + "/simulate";
+        when(kioskAuth.openKiosk()).thenReturn(new Actor.Kiosk(UUID.randomUUID(), "KIOSK"));
+        expect(post(simulate), 401);
+        expect(post(simulate).with(user("c").roles("CUSTOMER")), 200);
+        when(kioskAuth.authenticate("good-key")).thenReturn(new Actor.Kiosk(UUID.randomUUID(), "K01"));
+        expect(post(simulate).header(AuthFilter.KIOSK_HEADER, "good-key"), 200);
     }
 
     @Test
