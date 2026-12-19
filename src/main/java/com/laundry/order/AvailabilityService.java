@@ -4,6 +4,7 @@ import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.device.DeviceCommandService;
 import com.laundry.machine.Machine;
+import com.laundry.machine.TimePricing;
 import com.laundry.machine.MachineRepository;
 import com.laundry.store.StoreCalendar;
 import com.laundry.store.StoreService;
@@ -52,6 +53,7 @@ public class AvailabilityService {
     private final BookingSupport support;
     private final DeviceCommandService devices;
     private final Clock clock;
+    private final com.laundry.machine.PriceProfileService pricing;
 
     @Getter
     @EqualsAndHashCode
@@ -73,8 +75,18 @@ public class AvailabilityService {
         private final Instant freeUntil;
         /** Khách trước hết giờ lấy đồ mà chưa ai xem lồng: vẫn dùng được, khách mở cửa xem lồng trước khi trả tiền. */
         private final boolean needsDrumCheck;
+        /** P4: giá gốc của máy (không khung giờ); bằng {@code priceVnd} khi giờ này không rơi vào khung nào. */
+        private final Long listPriceVnd;
+        /** P4: nhãn khung giờ đang áp cho {@code priceVnd} (vd. "Thấp điểm"); null = giá gốc. */
+        private final String priceLabel;
 
         public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow, Instant freeUntil, boolean needsDrumCheck) {
+            this(machineId, code, displayName, type, capacityKg, cycleMinutes, priceVnd, available, reason, availableAt, availableNow,
+                    freeUntil, needsDrumCheck, priceVnd, null);
+        }
+
+        /** {@code priceVnd} là giá đã áp khung giờ tại {@code availableAt} (hoặc giờ được hỏi); xem {@link #listPriceVnd}. */
+        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean available, String reason, Instant availableAt, boolean availableNow, Instant freeUntil, boolean needsDrumCheck, Long listPriceVnd, String priceLabel) {
             this.machineId = machineId;
             this.code = code;
             this.displayName = displayName;
@@ -88,6 +100,8 @@ public class AvailabilityService {
             this.availableNow = availableNow;
             this.freeUntil = freeUntil;
             this.needsDrumCheck = needsDrumCheck;
+            this.listPriceVnd = listPriceVnd;
+            this.priceLabel = priceLabel;
         }
     }
 
@@ -114,11 +128,24 @@ public class AvailabilityService {
         private final Instant start;
         private final Instant checkInBy;
         private final Instant freeUntil;
+        /** P4: giá một lượt bắt đầu đúng giờ này (đã áp khung giờ); null = không tính. */
+        private final Long priceVnd;
+        /** P4: giá gốc của máy; khác {@code priceVnd} khi giờ này rơi vào khung giờ. */
+        private final Long listPriceVnd;
+        /** P4: nhãn khung giờ đang áp; null = giá gốc. */
+        private final String priceLabel;
 
         public Start(Instant start, Instant checkInBy, Instant freeUntil) {
+            this(start, checkInBy, freeUntil, null, null, null);
+        }
+
+        public Start(Instant start, Instant checkInBy, Instant freeUntil, Long priceVnd, Long listPriceVnd, String priceLabel) {
             this.start = start;
             this.checkInBy = checkInBy;
             this.freeUntil = freeUntil;
+            this.priceVnd = priceVnd;
+            this.listPriceVnd = listPriceVnd;
+            this.priceLabel = priceLabel;
         }
     }
 
@@ -199,6 +226,7 @@ public class AvailabilityService {
         Set<UUID> unchecked = support.drumUnchecked(idsOf(sellable));
         StoreCalendar cal = store.calendar();
         String timeProblem = timeProblem(s, start);
+        com.laundry.machine.PriceProfileService.Pricer pricer = pricing.pricer();
 
         List<Machine> washers = new ArrayList<>();
         List<Machine> dryers = new ArrayList<>();
@@ -238,7 +266,7 @@ public class AvailabilityService {
         if (needs(service, Machine.Type.WASHER)) {
             for (Machine m : washers) {
                 Timeline.Window win = Timeline.firstLeg(start, m.getCycleMinutes(), p);
-                w.add(option(m, win, timeProblem, cal, snap, washers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline, unchecked));
+                w.add(option(m, win, timeProblem, cal, snap, washers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline, unchecked, pricer));
             }
         }
         if (needs(service, Machine.Type.DRYER)) {
@@ -246,7 +274,7 @@ public class AvailabilityService {
                 Timeline.Window win = service == Order.Service.WASH_DRY
                         ? Timeline.dryerAfterWash(start, washCycle, m.getCycleMinutes(), p)
                         : Timeline.firstLeg(start, m.getCycleMinutes(), p);
-                d.add(option(m, win, timeProblem, cal, snap, dryers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline, unchecked));
+                d.add(option(m, win, timeProblem, cal, snap, dryers, s.getAdvanceQuotaPercent(), ignoreOrderId, offline, unchecked, pricer));
             }
         }
         return new AdvanceResult(start, w, d);
@@ -295,6 +323,7 @@ public class AvailabilityService {
         final UUID ignoreOrderId;
         final Set<UUID> offline;
         final Set<UUID> unchecked;
+        final com.laundry.machine.PriceProfileService.Pricer pricer;
     }
 
     private List<MachineDay> days(Order.Service service, LocalDate day, UUID machineId, UUID dryerId, UUID ignoreOrderId) {
@@ -316,7 +345,7 @@ public class AvailabilityService {
         Instant dayEnd = day.plusDays(1).atStartOfDay(cal.zone()).toInstant();
         DayContext c = new DayContext(service, s, OrderPolicy.from(s, s.getDepositPercent()), cal,
                 support.snapshot(ids, dayStart, dayEnd.plus(Duration.ofHours(24))), sameType, dryers, dryerId, ignoreOrderId,
-                devices.offlineMachines(ids, OrderJobs.OFFLINE_GRACE), support.drumUnchecked(ids));
+                devices.offlineMachines(ids, OrderJobs.OFFLINE_GRACE), support.drumUnchecked(ids), pricing.pricer());
         boolean enabled = service == Order.Service.WASH ? s.isWashEnabled()
                 : service == Order.Service.DRY ? s.isDryEnabled() : s.isWashDryEnabled();
         String closed = !store.readiness().isReady() ? "Cửa hàng chưa nhận đặt lịch"
@@ -365,7 +394,7 @@ public class AvailabilityService {
                     Start immediate = null;
                     if (nowStart == null && current) {
                         String why = blockedReason(m, first, c);
-                        if (why == null) immediate = start(first, end, c);
+                        if (why == null) immediate = start(m, first, end, c);
                         else if (reason == null) reason = why;
                     }
                     if (immediate != null) nowStart = immediate;
@@ -379,7 +408,7 @@ public class AvailabilityService {
                         }
                         String why = blockedReason(m, t, c);
                         if (why == null) {
-                            starts.add(start(t, end, c));
+                            starts.add(start(m, t, end, c));
                             t = t.plus(hold);
                         } else {
                             if (reason == null) reason = why;
@@ -390,7 +419,7 @@ public class AvailabilityService {
                     Instant latest = starts.size() > before ? starts.get(starts.size() - 1).getStart() : after;
                     if (last != null && !last.isBefore(anchor) && last.isAfter(latest) && last.isBefore(window[1])
                             && blockedReason(m, last, c) == null) {
-                        starts.add(start(last, end, c));
+                        starts.add(start(m, last, end, c));
                     }
                     if (immediate != null || starts.size() > before) {
                         free.add(new Free(first, end == null || end.isAfter(window[1]) ? window[1] : end));
@@ -410,10 +439,10 @@ public class AvailabilityService {
 
     private MachineDay machineDay(Machine m, LocalDate day, DayContext c, String message, Start now, List<Start> starts,
                                   List<Free> free) {
-        Option o = new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                m.getCycleMinutes(), m.getPriceVnd(), message == null, message,
-                now != null ? now.getStart() : starts.isEmpty() ? null : starts.get(0).getStart(), now != null, null,
-                c.unchecked.contains(m.getId()));
+        Instant availableAt = now != null ? now.getStart() : starts.isEmpty() ? null : starts.get(0).getStart();
+        // Giá trên thẻ máy: giá của giờ sớm nhất đặt được; không còn giờ nào thì giá lúc này.
+        TimePricing.Applied price = c.pricer.quote(m, availableAt != null ? availableAt : clock.instant());
+        Option o = option(m, price, message == null, message, availableAt, now != null, null, c.unchecked.contains(m.getId()));
         return new MachineDay(o, day, (int) hold(m, c.policy).toMinutes(), message, now, starts, free);
     }
 
@@ -422,8 +451,18 @@ public class AvailabilityService {
         return Duration.between(w.getStart(), w.getEnd());
     }
 
-    private static Start start(Instant t, Instant end, DayContext c) {
-        return new Start(t, t.plus(Timeline.minutes(c.policy.getGraceMinutes())), freeUntil(t, end, c.calendar));
+    private static Start start(Machine m, Instant t, Instant end, DayContext c) {
+        TimePricing.Applied price = c.pricer.quote(m, t);
+        return new Start(t, t.plus(Timeline.minutes(c.policy.getGraceMinutes())), freeUntil(t, end, c.calendar),
+                price.getPriceVnd(), price.getListPriceVnd(), price.getLabel());
+    }
+
+    /** Lựa chọn của máy với giá đã áp khung giờ. */
+    private static Option option(Machine m, TimePricing.Applied price, boolean available, String reason, Instant availableAt,
+                                 boolean availableNow, Instant freeUntil, boolean needsDrumCheck) {
+        return new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
+                price.getPriceVnd(), available, reason, availableAt, availableNow, freeUntil, needsDrumCheck,
+                price.getListPriceVnd(), price.getLabel());
     }
 
     /** Máy trống từ {@code t} tới lượt sau hoặc giờ đóng cửa, cái nào đến trước; null = hơn 24 giờ nữa mới hết trống. */
@@ -438,12 +477,12 @@ public class AvailabilityService {
         String timeProblem = timeProblem(c.settings, t);
         int quota = c.settings.getAdvanceQuotaPercent();
         Option o = option(m, Timeline.firstLeg(t, m.getCycleMinutes(), c.policy), timeProblem, c.calendar, c.snapshot,
-                c.sameType, quota, c.ignoreOrderId, c.offline, c.unchecked);
+                c.sameType, quota, c.ignoreOrderId, c.offline, c.unchecked, c.pricer);
         if (!o.isAvailable() || c.service != Order.Service.WASH_DRY) return o.getReason();
         for (Machine d : c.dryers) {
             if (c.dryerId != null && !c.dryerId.equals(d.getId())) continue;
             if (option(d, Timeline.dryerAfterWash(t, m.getCycleMinutes(), d.getCycleMinutes(), c.policy), timeProblem, c.calendar,
-                    c.snapshot, c.dryers, quota, c.ignoreOrderId, c.offline, c.unchecked).isAvailable()) return null;
+                    c.snapshot, c.dryers, quota, c.ignoreOrderId, c.offline, c.unchecked, c.pricer).isAvailable()) return null;
         }
         return "Không còn máy sấy trống lúc giặt xong";
     }
@@ -533,12 +572,12 @@ public class AvailabilityService {
             quickestWash = Math.min(quickestWash, m.getCycleMinutes());
         }
         Set<UUID> unchecked = support.drumUnchecked(idsOf(sellable));
+        com.laundry.machine.PriceProfileService.Pricer pricer = pricing.pricer();
         List<Option> out = new ArrayList<>();
         for (Machine m : sellable) {
             boolean online = devices.isOnline(m.getId());
             if (!online || m.drumBlocked()) {
-                out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                        m.getPriceVnd(), false, online ? DRUM_ITEMS_REASON : OFFLINE_REASON, null, false, null, false));
+                out.add(option(m, pricer.quote(m, now), false, online ? DRUM_ITEMS_REASON : OFFLINE_REASON, null, false, null, false));
                 continue;
             }
             if (service == Order.Service.WASH_DRY && m.getMachineType() == Machine.Type.DRYER) {
@@ -559,8 +598,8 @@ public class AvailabilityService {
                         at = freeAt != null ? freeAt : w.getStart();
                     }
                 }
-                out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                        m.getPriceVnd(), busy == null, busy, at, busy == null && freeWhenWashed, null,
+                // Giá chặng sấy: tại giờ bắt đầu dự kiến của chặng sấy, như lúc tạo đơn (BookingService.createWalkIn).
+                out.add(option(m, pricer.quote(m, w.getStart()), busy == null, busy, at, busy == null && freeWhenWashed, null,
                         unchecked.contains(m.getId())));
                 continue;
             }
@@ -582,8 +621,9 @@ public class AvailabilityService {
                 startAt = at;
                 startsNow = !at.isAfter(now.plusSeconds(30));
             }
-            out.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                    m.getPriceVnd(), ok, reason, startAt, startsNow,
+            // Dùng ngay: giá lúc này; phải chờ: giá tại giờ hẹn.
+            Instant priceAt = startAt == null || startsNow ? now : startAt;
+            out.add(option(m, pricer.quote(m, priceAt), ok, reason, startAt, startsNow,
                     startAt == null ? null : freeUntil(startAt, snap.nextStartAfter(m.getId(), startAt, null), cal),
                     unchecked.contains(m.getId())));
         }
@@ -612,7 +652,7 @@ public class AvailabilityService {
 
     private Option option(Machine m, Timeline.Window win, String timeProblem, StoreCalendar cal, ScheduleSnapshot snap,
                           List<Machine> sameType, int quotaPercent, UUID ignoreOrderId, Set<UUID> offline,
-                          Set<UUID> unchecked) {
+                          Set<UUID> unchecked, com.laundry.machine.PriceProfileService.Pricer pricer) {
         String reason = timeProblem;
         if (reason == null && offline.contains(m.getId())) reason = OFFLINE_REASON;
         // Nhân viên cất đồ trong ngày: chỉ đóng hôm nay, lịch các ngày sau vẫn nhận.
@@ -625,8 +665,8 @@ public class AvailabilityService {
             int busy = snap.advanceBusyMachines(idsOf(sameType), win.getStart(), win.getEnd(), ignoreOrderId);
             if (busy >= cap) reason = "Đã hết chỗ đặt trước khung giờ này (dành cho khách tại cửa hàng)";
         }
-        return new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                m.getPriceVnd(), reason == null, reason, reason == null ? win.getStart() : null, false, null,
+        // Giá tại giờ bắt đầu dự kiến của chặng (chặng sấy sau giặt: giờ bắt đầu sấy).
+        return option(m, pricer.quote(m, win.getStart()), reason == null, reason, reason == null ? win.getStart() : null, false, null,
                 unchecked.contains(m.getId()));
     }
 

@@ -29,7 +29,8 @@ class MachineStaleEditTest {
     private final MachineService service = new MachineService(machines, mock(PriceProfileRepository.class),
             mock(DryerTimePackRepository.class), mock(MachineReservationRepository.class), resolver, issues,
             mock(AuditService.class), mock(ApplicationEventPublisher.class), mock(JdbcTemplate.class),
-            mock(RealtimePublisher.class), mock(EquipmentUsage.class), Clock.systemUTC());
+            mock(RealtimePublisher.class), mock(EquipmentUsage.class), Clock.systemUTC(),
+            mock(com.laundry.notification.NotificationService.class));
     private final Machine m = washer();
 
     MachineStaleEditTest() {

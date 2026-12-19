@@ -124,6 +124,23 @@ public class RealtimePublisher {
         });
     }
 
+    /**
+     * Có tin mới trong hộp thông báo của nhân viên / chủ cửa hàng / quản trị viên: sau khi commit đẩy {@code {type, at}} lên
+     * {@code /topic/staff-inbox}; web đọc lại số chưa đọc. Trong một transaction mỗi loại tin chỉ thành một tin.
+     */
+    public void staffInbox(String type) {
+        if (!once("staff-inbox:" + type)) return;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("type", type);
+        body.put("at", Instant.now(clock).toString());
+        AfterCommit.run(new Runnable() {
+            @Override
+            public void run() {
+                deliver(RealtimeConfig.STAFF_INBOX, body);
+            }
+        });
+    }
+
     /** Gửi tin của một đơn cùng mọi máy / tủ liên quan; chạy sau khi transaction commit. */
     private void publishOrder(UUID orderId, String reason) {
         try {

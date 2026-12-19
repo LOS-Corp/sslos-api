@@ -82,7 +82,10 @@ public class LaundryViews {
         }
     }
 
-    /** Vé locker. {@code ticketToken} (nội dung QR) chỉ trả cho chủ đơn. */
+    /**
+     * Vé locker. {@code ticketToken} (nội dung QR) và {@code otp} (mã mở tủ 6 số, nhập tay tại kiosk) chỉ trả cho chủ đơn,
+     * khi vé còn hiệu lực; vé đồ bỏ quên không có mã.
+     */
     /** {@code openCount} / {@code lastOpenedAt}: ngăn đã được mở bao nhiêu lần, lần gần nhất lúc nào. */
     @Getter
     @EqualsAndHashCode
@@ -102,8 +105,10 @@ public class LaundryViews {
         private final Boolean doorClosed;
         private final Boolean unlocked;
         private final Instant doorStateAt;
+        private final String otp;
 
-        public TicketView(UUID id, LockerAssignment.Purpose purpose, String compartment, Instant validFrom, Instant validUntil, boolean active, Instant usedAt, String ticketToken, int openCount, Instant lastOpenedAt, Boolean doorClosed, Boolean unlocked, Instant doorStateAt) {
+        public TicketView(UUID id, LockerAssignment.Purpose purpose, String compartment, Instant validFrom, Instant validUntil, boolean active, Instant usedAt, String ticketToken, int openCount, Instant lastOpenedAt, Boolean doorClosed, Boolean unlocked, Instant doorStateAt, String otp) {
+            this.otp = otp;
             this.doorClosed = doorClosed;
             this.unlocked = unlocked;
             this.doorStateAt = doorStateAt;
@@ -259,6 +264,7 @@ public class LaundryViews {
         for (LockerAssignment a : assignmentList) {
             String compartment = allocator.place(a.getCompartmentId()).label();
             String token = withTickets && a.isActive() ? qr.lockerTicketToken(a.getId()) : null;
+            String otp = withTickets && a.isActive() ? qr.lockerOtpOf(a.getId(), a.getOtpHash()) : null;
             Optional<com.laundry.locker.LockerCompartment> comp = compartments.findById(a.getCompartmentId());
             boolean known = comp.isPresent() && comp.get().getStateUpdatedAt() != null;
             tickets.add(new TicketView(a.getId(), a.getPurpose(), compartment,
@@ -266,7 +272,7 @@ public class LaundryViews {
                     token, a.getOpenCount(),
                     a.getLastOpenedAt(),
                     known ? comp.get().getDoorClosed() : null, known ? comp.get().getUnlocked() : null,
-                    known ? comp.get().getStateUpdatedAt() : null));
+                    known ? comp.get().getStateUpdatedAt() : null, otp));
         }
         String acceptedByName = null;
         if (j.getAcceptedBy() != null) {

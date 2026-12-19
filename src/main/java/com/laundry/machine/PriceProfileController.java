@@ -63,6 +63,37 @@ public class PriceProfileController {
         }
     }
 
+    /** P4: khung giờ. dayOfWeek ISO 1–7, null = mọi ngày; giờ "HH:mm" (đến "24:00" = hết ngày); percent 50–200. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class SlotBody {
+        @Min(1)
+        @Max(7)
+        private final Integer dayOfWeek;
+        @NotBlank
+        private final String startsAt;
+        @NotBlank
+        private final String endsAt;
+        @Min(TimePricing.MIN_PERCENT)
+        @Max(TimePricing.MAX_PERCENT)
+        private final int percent;
+        @Size(max = 40)
+        private final String label;
+
+        public SlotBody(Integer dayOfWeek, String startsAt, String endsAt, int percent, String label) {
+            this.dayOfWeek = dayOfWeek;
+            this.startsAt = startsAt;
+            this.endsAt = endsAt;
+            this.percent = percent;
+            this.label = label;
+        }
+
+        PriceProfileService.SlotView toView() {
+            return new PriceProfileService.SlotView(dayOfWeek, startsAt, endsAt, percent, label);
+        }
+    }
+
     /** capacityKg: giá thuê theo công suất, profile chỉ gắn cho máy đúng số kg này; null = mọi công suất. */
     @Getter
     @EqualsAndHashCode
@@ -86,8 +117,10 @@ public class PriceProfileController {
         @DecimalMin("1.0")
         @DecimalMax("99.9")
         private final java.math.BigDecimal capacityKg;
+        @Valid
+        private final List<SlotBody> slots;
 
-        public CreateBody(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackBody> packs, java.math.BigDecimal capacityKg) {
+        public CreateBody(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackBody> packs, java.math.BigDecimal capacityKg, List<SlotBody> slots) {
             this.name = name;
             this.description = description;
             this.machineType = machineType;
@@ -95,6 +128,7 @@ public class PriceProfileController {
             this.cycleMinutes = cycleMinutes;
             this.packs = packs;
             this.capacityKg = capacityKg;
+            this.slots = slots;
         }
     }
 
@@ -123,8 +157,10 @@ public class PriceProfileController {
         private final String reason;
         /** Phiên bản profile đã đọc; lệch với hiện tại thì từ chối lưu. Null: không kiểm. */
         private final Long expectedVersion;
+        @Valid
+        private final List<SlotBody> slots;
 
-        public UpdateBody(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackBody> packs, java.math.BigDecimal capacityKg, String reason, Long expectedVersion) {
+        public UpdateBody(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackBody> packs, java.math.BigDecimal capacityKg, String reason, Long expectedVersion, List<SlotBody> slots) {
             this.name = name;
             this.description = description;
             this.machineType = machineType;
@@ -134,6 +170,7 @@ public class PriceProfileController {
             this.capacityKg = capacityKg;
             this.reason = reason;
             this.expectedVersion = expectedVersion;
+            this.slots = slots;
         }
     }
 
@@ -155,6 +192,17 @@ public class PriceProfileController {
         }
         List<PriceProfileService.PackView> views = new ArrayList<>();
         for (PackBody body : packs) {
+            views.add(body.toView());
+        }
+        return views;
+    }
+
+    private static List<PriceProfileService.SlotView> slots(List<SlotBody> slots) {
+        if (slots == null) {
+            return List.of();
+        }
+        List<PriceProfileService.SlotView> views = new ArrayList<>();
+        for (SlotBody body : slots) {
             views.add(body.toView());
         }
         return views;
@@ -184,7 +232,7 @@ public class PriceProfileController {
     @ResponseStatus(HttpStatus.CREATED)
     public PriceProfileService.ProfileView create(@Valid @RequestBody CreateBody body) {
         return service.create(new PriceProfileService.ProfileInput(body.getName(), body.getDescription(), body.getMachineType(),
-                body.getPriceVnd(), body.getCycleMinutes(), packs(body.getPacks()), body.getCapacityKg()));
+                body.getPriceVnd(), body.getCycleMinutes(), packs(body.getPacks()), body.getCapacityKg(), slots(body.getSlots())));
     }
 
     @PostMapping("/api/owner/price-profiles/{id}/apply-by-capacity")
@@ -194,10 +242,11 @@ public class PriceProfileController {
     }
 
     @PutMapping("/api/owner/price-profiles/{id}")
-    @Operation(summary = "Sửa profile: mọi máy gắn profile đổi giá, số phút, gói sấy thêm theo ngay; lượt đã đặt giữ giá cũ")
+    @Operation(summary = "Sửa profile: mọi máy gắn profile đổi giá, số phút, gói sấy thêm, khung giờ theo ngay; lượt đã đặt giữ giá cũ")
     public PriceProfileService.ProfileView update(@PathVariable UUID id, @Valid @RequestBody UpdateBody body) {
         return service.update(id, new PriceProfileService.ProfileInput(body.getName(), body.getDescription(), body.getMachineType(),
-                body.getPriceVnd(), body.getCycleMinutes(), packs(body.getPacks()), body.getCapacityKg()), body.getReason(), body.getExpectedVersion());
+                body.getPriceVnd(), body.getCycleMinutes(), packs(body.getPacks()), body.getCapacityKg(), slots(body.getSlots())),
+                body.getReason(), body.getExpectedVersion());
     }
 
     @DeleteMapping("/api/owner/price-profiles/{id}")

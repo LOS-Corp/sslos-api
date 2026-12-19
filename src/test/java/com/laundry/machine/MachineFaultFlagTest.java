@@ -32,7 +32,8 @@ class MachineFaultFlagTest {
     private final MachineService service = new MachineService(machines, profiles, mock(DryerTimePackRepository.class),
             mock(MachineReservationRepository.class), resolver, issues, mock(AuditService.class),
             mock(ApplicationEventPublisher.class), mock(JdbcTemplate.class), mock(RealtimePublisher.class),
-            mock(EquipmentUsage.class), Clock.systemUTC());
+            mock(EquipmentUsage.class), Clock.systemUTC(),
+            mock(com.laundry.notification.NotificationService.class));
     private final Machine w1 = washer("W-001"), w2 = washer("UAT-W2");
     private final Instant last = Instant.parse("2026-12-16T03:20:00Z");
 

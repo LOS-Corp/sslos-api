@@ -119,7 +119,7 @@ class RejectedPaymentTest {
     }
 
     @Test
-    void moneyForAnUnknownCodeIsRecordedWithoutNotifyingAnyone() {
+    void moneyForAnUnknownCodeIsRecordedAndOnlyTheStoreIsTold() {
         PaymentService service = paymentService();
         when(intents.idByOrderCode(999L)).thenReturn(Optional.empty());
 
@@ -128,7 +128,11 @@ class RejectedPaymentTest {
         assertThat(p.getRejectReason()).isEqualTo(Payment.RejectReason.UNKNOWN_ORDER);
         assertThat(p.getOrderId()).isNull();
         verify(payments).saveAndFlush(p);
-        verifyNoInteractions(notifications);
+        // Không có khách để báo; chủ cửa hàng và nhân viên vẫn phải biết để chuyển trả (P2, sự kiện 4).
+        verify(notifications, never()).enqueue(any(), any(), any(), anyString(), anyString(), any(), anyString());
+        verify(notifications).notifyRole(eq(Set.of(Role.OWNER, Role.STAFF)), eq(Notification.Type.PAYMENT_REJECTED_STORE),
+                eq("Tiền về chưa ghi nhận 30.000 đ"), anyString(), eq("/owner/payments/rejected"),
+                eq(NotificationService.HIGH), eq("payment-rejected:" + p.getId()));
     }
 
     private RejectedPaymentService rejected() {

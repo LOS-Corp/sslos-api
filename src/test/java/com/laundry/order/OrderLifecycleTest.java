@@ -43,7 +43,7 @@ class OrderLifecycleTest {
             mock(PaymentService.class), mock(NotificationService.class), events, mock(AuditService.class), mock(QrCodes.class),
             mock(com.laundry.user.UserRepository.class), mock(com.laundry.assisted.LaundryService.class),
             mock(com.laundry.assisted.LockerAllocator.class), mock(VoucherService.class),
-            mock(com.laundry.device.DeviceCommandService.class), clock);
+            mock(com.laundry.device.DeviceCommandService.class), clock, com.laundry.machine.TestPricing.flat());
 
     final UUID customer = UUID.randomUUID();
     final Order o = new Order();

@@ -17,6 +17,7 @@ import java.util.UUID;
  * Một lần giữ ngăn tủ cho đơn giặt hộ, kèm vé QR của lần đó: DROP_OFF = vé gửi đồ, PICK_UP = vé nhận đồ. FOUND_ITEM = ngăn
  * giữ đồ khách để quên trong máy ({@code order.FoundItemLocker}); đơn là đơn giặt / sấy thường, khách mở bằng vé check-in.
  * Vé quét được nhiều lần trong hạn; hết hiệu lực khi đã dùng xong hoặc bị nhả ({@code active = false}).
+ * Vé gửi / nhận đồ còn có mã mở tủ 6 số dùng song song QR ({@code otpHash}, xem {@link com.laundry.order.QrCodes#lockerOtp}).
  */
 @Entity
 @Table(name = "locker_assignments")
@@ -33,6 +34,8 @@ public class LockerAssignment extends AssignedIdEntity<UUID> {
     @Enumerated(EnumType.STRING)
     private Purpose purpose;
     private String ticketTokenHash;
+    /** HMAC của mã mở tủ 6 số; null với vé đồ bỏ quên. Mã chỉ mở được khi vé còn hiệu lực, như QR. */
+    private String otpHash;
     private Instant validFrom;
     private Instant validUntil;
     private Instant startsAt;

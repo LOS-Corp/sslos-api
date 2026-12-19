@@ -12,6 +12,7 @@ import com.laundry.machine.MachineRepository;
 import com.laundry.machine.MachineReservation;
 import com.laundry.notification.Notification;
 import com.laundry.notification.NotificationService;
+import com.laundry.security.Role;
 import com.laundry.store.StoreSettings;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -538,6 +539,7 @@ public class MachineRunService {
             audit.system("MACHINE_STATUS_CHANGED", "machine", m.getId().toString(), "Máy tự báo lỗi: " + error,
                     Map.of("status", "ACTIVE"), Map.of("status", "ERROR"));
             publisher.publishEvent(new MachineAvailabilityChanged(m.getId(), false, "Máy " + m.getCode() + " báo lỗi"));
+            notifications.machineFault(m, error, "Lượt đang chạy bị gián đoạn, cần giúp khách lấy đồ.");
         }
     }
 
@@ -651,6 +653,11 @@ public class MachineRunService {
             notifications.order(o, Notification.Type.UNLOAD_OVERDUE, "Đã hết giờ lấy đồ",
                     "Đã hết giờ lấy đồ ở máy " + machineCode(leg) + ". Nếu bạn đã lấy đồ, bỏ qua tin này. Nếu chưa, máy"
                             + " có thể đã đến lượt khách sau: nhân viên sẽ lấy đồ ra cất giữ, vui lòng quay lại sớm.", null, "OVERDUE:" + leg.getLegNo());
+            // (8) Nhân viên ra xem lồng: đồ còn trong máy thì cất vào Đồ bỏ quên trước khi khách sau bỏ đồ.
+            notifications.notifyRole(Set.of(Role.STAFF), Notification.Type.LOCKER_OVERDUE_STORE,
+                    "Máy " + machineCode(leg) + " quá giờ lấy đồ",
+                    "Đơn " + o.getCode() + ": khách chưa xác nhận đã lấy đồ. Kiểm tra lồng, còn đồ thì cất vào Đồ bỏ quên.",
+                    "/found-items", NotificationService.INFO, "overdue:" + o.getId() + ":" + leg.getLegNo());
         }
         completeUnload(legId, false);
     }

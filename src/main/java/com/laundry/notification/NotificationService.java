@@ -1,8 +1,13 @@
 package com.laundry.notification;
 
 import com.laundry.common.Money;
+import com.laundry.machine.Machine;
 import com.laundry.order.Order;
 import com.laundry.order.QrCodes;
+import com.laundry.realtime.RealtimePublisher;
+import com.laundry.security.Actor;
+import com.laundry.security.Role;
+import com.laundry.user.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,10 +25,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -52,6 +59,16 @@ public class NotificationService {
     private final Clock clock;
     private final EmailSender email;
     private final QrCodes qr;
+    private final UserRepository users;
+    private final RealtimePublisher realtime;
+
+    /** Mức độ của tin vận hành (payload.severity): web tô màu theo mức. */
+    public static final String HIGH = "HIGH";
+    public static final String MEDIUM = "MEDIUM";
+    public static final String INFO = "INFO";
+
+    /** Thứ tự chọn đường dẫn khi một tài khoản có nhiều vai: vai quản lý rộng hơn trước. */
+    private static final List<Role> LINK_PRIORITY = List.of(Role.ADMIN, Role.OWNER, Role.STAFF);
 
     /** Địa chỉ web khách cho nút trong email; trống thì email không có nút. */
     private String customerWebUrl = "";
@@ -81,6 +98,81 @@ public class NotificationService {
         jdbc.update("insert into notifications (id, user_id, order_id, type, channel, payload, scheduled_at, dedupe_key)\n"
                 + "values (?, ?, ?, ?, ?, cast(? as jsonb), ?, ?) on conflict (dedupe_key) do nothing\n",
                 UUID.randomUUID(), userId, orderId, type.name(), channel.name(), json, when, dedupeKey);
+    }
+
+    /**
+     * Tin vận hành cho mọi tài khoản đang hoạt động có ít nhất một vai trong {@code roles}: mỗi tài khoản một dòng trong
+     * app (không email), hiện ngay; {@code dedupeKey} theo sự việc, gọi lại không tạo trùng. Gọi sau khi trạng thái đã ghi,
+     * trong cùng transaction: rollback thì tin cũng không còn; commit xong mới báo {@code /topic/staff-inbox}.
+     */
+    @Transactional
+    public void notifyRole(Set<Role> roles, Notification.Type type, String title, String body, String link,
+                           String severity, String dedupeKey) {
+        Map<Role, String> linkByRole = new EnumMap<>(Role.class);
+        for (Role r : roles) linkByRole.put(r, link);
+        notifyRoles(linkByRole, type, title, body, severity, dedupeKey);
+    }
+
+    /**
+     * Như {@link #notifyRole} nhưng mỗi vai một đường dẫn (nhân viên và chủ cửa hàng mở hai màn khác nhau cho cùng một
+     * máy). Tài khoản nhiều vai nhận một tin, đường dẫn của vai đứng trước trong {@link #LINK_PRIORITY}.
+     */
+    @Transactional
+    public void notifyRoles(Map<Role, String> linkByRole, Notification.Type type, String title, String body,
+                            String severity, String dedupeKey) {
+        if (linkByRole.isEmpty()) return;
+        Map<UUID, Role> recipients = new LinkedHashMap<>();
+        for (Object[] row : users.activeWithRoles(linkByRole.keySet())) {
+            UUID id = (UUID) row[0];
+            Role role = (Role) row[1];
+            Role chosen = recipients.get(id);
+            if (chosen == null || LINK_PRIORITY.indexOf(role) < LINK_PRIORITY.indexOf(chosen)) recipients.put(id, role);
+        }
+        // Người vừa thao tác không tự nhận tin về việc mình làm (tài khoản kiêm nhiều vai, ví dụ admin kiêm chủ cửa hàng).
+        recipients.remove(Actor.userIdOrNull());
+        if (recipients.isEmpty()) return;
+        Timestamp now = Timestamp.from(clock.instant());
+        int added = 0;
+        for (Map.Entry<UUID, Role> e : recipients.entrySet()) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("title", title);
+            payload.put("body", body);
+            payload.put("link", linkByRole.get(e.getValue()));
+            payload.put("severity", severity);
+            added += jdbc.update("insert into notifications (id, user_id, type, channel, payload, scheduled_at, status,"
+                    + " sent_at, attempts, dedupe_key)\n"
+                    + "values (?, ?, ?, ?, cast(? as jsonb), ?, ?, ?, 1, ?) on conflict (dedupe_key) do nothing\n",
+                    UUID.randomUUID(), e.getKey(), type.name(), Notification.Channel.IN_APP.name(),
+                    mapper.writeValueAsString(payload), now, Notification.Status.SENT.name(), now,
+                    dedupeKey + ":" + e.getKey());
+        }
+        if (added > 0) realtime.staffInbox(type.name());
+    }
+
+    /** Màn máy theo vai: chủ cửa hàng mở chi tiết máy, nhân viên mở màn máy của ca. */
+    public static Map<Role, String> machineLinks(String machineCode) {
+        Map<Role, String> links = new EnumMap<>(Role.class);
+        links.put(Role.OWNER, "/admin/machines/" + machineCode);
+        links.put(Role.STAFF, "/operations/machines");
+        return links;
+    }
+
+    /**
+     * (1) Máy vừa chuyển sang Lỗi do bo báo: nhân viên và chủ cửa hàng. Gọi sau khi đã ghi trạng thái và giờ đổi trạng thái;
+     * {@code extra} là câu nói thêm về lượt đang chạy (có thể trống).
+     */
+    @Transactional
+    public void machineFault(Machine m, String error, String extra) {
+        Instant at = m.getStatusChangedAt() == null ? clock.instant() : m.getStatusChangedAt();
+        notifyRoles(machineLinks(m.getCode()), Notification.Type.MACHINE_FAULT, "Máy " + m.getCode() + " báo lỗi",
+                "Bo mạch báo lỗi" + (error == null || error.isBlank() ? "" : " " + error) + " lúc " + TIME.format(at) + "."
+                        + (extra == null || extra.isBlank() ? "" : " " + extra),
+                HIGH, "machine-fault:" + m.getId() + ":" + at.getEpochSecond());
+    }
+
+    /** Số tin trong app chưa đọc của một tài khoản (chuông ở web quản lý). */
+    public long unreadCount(UUID userId) {
+        return repository.unread(userId, clock.instant());
     }
 
     /** Tin chỉ có một lần trong đời đơn cho mỗi loại (hoặc mỗi giờ hẹn {@code at}); việc lặp lại được thì dùng bản có event. */
@@ -182,7 +274,14 @@ public class NotificationService {
     }
 
     public org.springframework.data.domain.Page<Notification> inbox(UUID userId, int page, int size) {
-        return repository.inbox(userId, org.springframework.data.domain.PageRequest.of(page, Math.min(size, 100)));
+        return inbox(userId, page, size, false);
+    }
+
+    /** {@code unreadOnly}: chỉ tin chưa đọc. */
+    public org.springframework.data.domain.Page<Notification> inbox(UUID userId, int page, int size, boolean unreadOnly) {
+        org.springframework.data.domain.PageRequest p = org.springframework.data.domain.PageRequest.of(Math.max(page, 0),
+                Math.min(Math.max(size, 1), 100));
+        return unreadOnly ? repository.unreadInbox(userId, p) : repository.inbox(userId, p);
     }
 
     @Transactional

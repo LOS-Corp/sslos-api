@@ -39,7 +39,8 @@ class MachineSwitchOptionsTest {
     final MachineSwitchService switches = new MachineSwitchService(mock(MachineSwitchRepository.class), orders, legs,
             machines, support, reassignment, devices, mock(PaymentService.class),
             mock(NotificationService.class), mock(com.laundry.issue.IssueReportRepository.class),
-            mock(OrderEventLog.class), mock(BookingService.class), mock(MachineRunService.class), Clock.fixed(NOW, ZoneOffset.UTC));
+            mock(OrderEventLog.class), mock(BookingService.class), mock(MachineRunService.class), Clock.fixed(NOW, ZoneOffset.UTC),
+            com.laundry.machine.TestPricing.flat());
 
     final UUID customer = UUID.randomUUID();
     final Order o = new Order();

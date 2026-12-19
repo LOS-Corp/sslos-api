@@ -17,6 +17,14 @@ public interface LockerAssignmentRepository extends JpaRepository<LockerAssignme
 
     Optional<LockerAssignment> findByTicketTokenHash(String ticketTokenHash);
 
+    /** Vé đang hiệu lực có mã mở tủ này (index duy nhất partial bảo đảm nhiều nhất một vé). */
+    Optional<LockerAssignment> findByOtpHashAndActiveTrue(String otpHash);
+
+    boolean existsByOtpHashAndActiveTrue(String otpHash);
+
+    /** Vé gửi / nhận đang hiệu lực tạo trước khi có mã mở tủ (V47). */
+    List<LockerAssignment> findByActiveTrueAndOtpHashIsNullAndPurposeIn(java.util.Collection<LockerAssignment.Purpose> purposes);
+
     List<LockerAssignment> findByOrderIdOrderByCreatedAt(UUID orderId);
 
     Optional<LockerAssignment> findFirstByOrderIdAndPurposeAndActiveTrue(UUID orderId, LockerAssignment.Purpose purpose);

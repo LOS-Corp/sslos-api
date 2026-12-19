@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -40,9 +41,13 @@ public class PriceProfileService {
     private final DryerTimePackRepository machinePacks;
     private final MachineRepository machines;
     private final AuditService audit;
+    private final PriceProfileSlotRepository profileSlots;
+    private final com.laundry.store.StoreService store;
 
     /** Giới hạn số gói bán thêm của một profile cho trang mua thêm gọn. */
     private static final int MAX_PACKS = 6;
+    /** Giới hạn số khung giờ của một profile. */
+    private static final int MAX_SLOTS = 20;
 
     /** Gói bán thêm thời gian (chỉ profile máy sấy): khách đang sấy mua thêm `minutes` phút với giá `priceVnd`. */
     @Getter
@@ -57,6 +62,29 @@ public class PriceProfileService {
             this.minutes = minutes;
             this.priceVnd = priceVnd;
             this.active = active;
+        }
+    }
+
+    /**
+     * P4: khung giờ của profile. dayOfWeek ISO 1 = thứ Hai … 7 = Chủ nhật, null = mọi ngày; startsAt/endsAt "HH:mm"
+     * (endsAt "24:00" = hết ngày); percent 50–200 nhân vào giá profile; label nhãn ngắn khách thấy (vd. "Thấp điểm").
+     */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class SlotView {
+        private final Integer dayOfWeek;
+        private final String startsAt;
+        private final String endsAt;
+        private final int percent;
+        private final String label;
+
+        public SlotView(Integer dayOfWeek, String startsAt, String endsAt, int percent, String label) {
+            this.dayOfWeek = dayOfWeek;
+            this.startsAt = startsAt;
+            this.endsAt = endsAt;
+            this.percent = percent;
+            this.label = label;
         }
     }
 
@@ -79,8 +107,10 @@ public class PriceProfileService {
         private final List<String> matchingUnassigned;
         /** Gửi lại ở {@code expectedVersion} khi sửa. */
         private final long version;
+        /** P4: khung giờ đổi giá; rỗng = một giá mọi giờ. */
+        private final List<SlotView> slots;
 
-        public ProfileView(UUID id, String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackView> packs, int machineCount, List<String> machineCodes, Instant updatedAt, java.math.BigDecimal capacityKg, List<String> matchingUnassigned, long version) {
+        public ProfileView(UUID id, String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackView> packs, int machineCount, List<String> machineCodes, Instant updatedAt, java.math.BigDecimal capacityKg, List<String> matchingUnassigned, long version, List<SlotView> slots) {
             this.id = id;
             this.name = name;
             this.description = description;
@@ -94,6 +124,7 @@ public class PriceProfileService {
             this.capacityKg = capacityKg;
             this.matchingUnassigned = matchingUnassigned;
             this.version = version;
+            this.slots = slots;
         }
     }
 
@@ -108,8 +139,14 @@ public class PriceProfileService {
         private final int cycleMinutes;
         private final List<PackView> packs;
         private final java.math.BigDecimal capacityKg;
+        /** P4: ghi đè toàn bộ khung giờ; null = không khung nào. */
+        private final List<SlotView> slots;
 
         public ProfileInput(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackView> packs, java.math.BigDecimal capacityKg) {
+            this(name, description, machineType, priceVnd, cycleMinutes, packs, capacityKg, List.of());
+        }
+
+        public ProfileInput(String name, String description, Machine.Type machineType, long priceVnd, int cycleMinutes, List<PackView> packs, java.math.BigDecimal capacityKg, List<SlotView> slots) {
             this.name = name;
             this.description = description;
             this.machineType = machineType;
@@ -117,6 +154,7 @@ public class PriceProfileService {
             this.cycleMinutes = cycleMinutes;
             this.packs = packs;
             this.capacityKg = capacityKg;
+            this.slots = slots;
         }
     }
 
@@ -159,12 +197,13 @@ public class PriceProfileService {
             }
             group.add(pack);
         }
+        Map<UUID, List<PriceProfileSlot>> slots = slotsByProfile();
         List<Machine> all = machines.listInService();
         List<ProfileView> result = new ArrayList<>();
         for (PriceProfile p : profiles.listAll()) {
             List<PriceProfilePack> profilePackList = packs.getOrDefault(p.getId(), List.<PriceProfilePack>of());
             List<String> profileCodes = codes.getOrDefault(p.getId(), List.<String>of());
-            result.add(view(p, profilePackList, profileCodes, all));
+            result.add(view(p, profilePackList, profileCodes, all, slots.getOrDefault(p.getId(), List.of())));
         }
         return result;
     }
@@ -200,7 +239,8 @@ public class PriceProfileService {
                     Map.of("capacityKg", p.getCapacityKg(), "machines", assigned));
         }
         List<String> codes = machineCodes(machines.findByPriceProfileIdOrderByCode(id));
-        return new ApplyResult(view(p, packs, codes, machines.listInService()), assigned, skipped);
+        return new ApplyResult(view(p, packs, codes, machines.listInService(),
+                profileSlots.findByProfileIdOrderByDisplayOrderAsc(id)), assigned, skipped);
     }
 
     @Transactional
@@ -210,11 +250,15 @@ public class PriceProfileService {
         apply(p, in);
         p.setMachineType(in.getMachineType());
         List<PackView> packs = validPacks(p.getMachineType(), in.getPacks());
+        List<TimePricing.Slot> slots = validSlots(in.getSlots());
         profiles.saveAndFlush(p);
         List<PriceProfilePack> saved = replacePacks(p.getId(), packs);
+        List<PriceProfileSlot> savedSlots = replaceSlots(p.getId(), slots);
+        Map<String, Object> after = snapshot(p, saved);
+        putSlots(after, savedSlots);
         audit.user("PRICE_PROFILE_CREATED", "price_profile", p.getId().toString(), "Thêm bảng giá " + p.getName(), null,
-                snapshot(p, saved));
-        return view(p, saved, List.of(), machines.listInService());
+                after);
+        return view(p, saved, List.of(), machines.listInService(), savedSlots);
     }
 
     /** Sửa profile: mọi máy gắn profile đổi giá/số phút theo ngay. Lượt đã đặt giữ giá cũ. */
@@ -228,7 +272,9 @@ public class PriceProfileService {
         }
         requireUniqueName(in.getName(), id);
         List<PackView> packs = validPacks(p.getMachineType(), in.getPacks());
+        List<TimePricing.Slot> slots = validSlots(in.getSlots());
         Map<String, Object> before = snapshot(p, profilePacks.findByProfileIdOrderByDisplayOrderAscMinutesAsc(id));
+        putSlots(before, profileSlots.findByProfileIdOrderByDisplayOrderAsc(id));
         List<Machine> attached = machines.findByPriceProfileIdOrderByCode(id);
         if (in.getCapacityKg() != null) {
             List<String> mismatched = new ArrayList<>();
@@ -246,12 +292,15 @@ public class PriceProfileService {
         apply(p, in);
         p.setUpdatedAt(Instant.now()); // chỉ đổi gói bán thêm thì phiên bản của profile cũng phải tăng
         List<PriceProfilePack> saved = replacePacks(id, packs);
+        // Khung giờ mới chỉ áp cho lượt đặt sau; lượt đã đặt giữ giá đã chốt (UAT G32).
+        List<PriceProfileSlot> savedSlots = replaceSlots(id, slots);
         for (Machine m : attached) syncFrom(m, p, saved);
         Map<String, Object> after = snapshot(p, saved);
+        putSlots(after, savedSlots);
         after.put("machines", machineCodes(attached));
         audit.user("PRICE_PROFILE_CHANGED", "price_profile", id.toString(), reason, before, after);
         profiles.saveAndFlush(p); // phiên bản mới có ngay trong câu trả lời
-        return view(p, saved, machineCodes(attached), machines.listInService());
+        return view(p, saved, machineCodes(attached), machines.listInService(), savedSlots);
     }
 
     @Transactional
@@ -435,7 +484,8 @@ public class PriceProfileService {
         return m;
     }
 
-    private static ProfileView view(PriceProfile p, List<PriceProfilePack> packs, List<String> codes, List<Machine> inService) {
+    private static ProfileView view(PriceProfile p, List<PriceProfilePack> packs, List<String> codes, List<Machine> inService,
+                                    List<PriceProfileSlot> slots) {
         List<String> matching;
         if (p.getCapacityKg() == null) {
             matching = List.of();
@@ -457,7 +507,143 @@ public class PriceProfileService {
         }
         return new ProfileView(p.getId(), p.getName(), p.getDescription(), p.getMachineType(), p.getPriceVnd(),
                 p.getCycleMinutes(), packViews,
-                codes.size(), codes, p.getUpdatedAt(), p.getCapacityKg(), matching, p.getVersion());
+                codes.size(), codes, p.getUpdatedAt(), p.getCapacityKg(), matching, p.getVersion(), slotViews(slots));
+    }
+
+    private static List<SlotView> slotViews(List<PriceProfileSlot> slots) {
+        List<SlotView> out = new ArrayList<>();
+        for (PriceProfileSlot x : slots) {
+            out.add(new SlotView(x.getDayOfWeek() == null ? null : x.getDayOfWeek().intValue(),
+                    TimePricing.hhmm(x.getStartsAt()), TimePricing.hhmm(x.getEndsAt()), x.getPercent(), x.getLabel()));
+        }
+        return out;
+    }
+
+    private static void putSlots(Map<String, Object> m, List<PriceProfileSlot> slots) {
+        if (slots.isEmpty()) return;
+        List<String> texts = new ArrayList<>();
+        for (PriceProfileSlot x : slots) {
+            texts.add(TimePricing.describe(x.toSlot()) + " " + x.getPercent() + "%"
+                    + (x.getLabel() == null ? "" : " (" + x.getLabel() + ")"));
+        }
+        m.put("slots", texts);
+    }
+
+    /** Khung giờ hợp lệ: đúng giờ "HH:mm", đến sau từ, hệ số 50–200%, nhãn ≤ 40 ký tự, không chồng nhau. */
+    static List<TimePricing.Slot> validSlots(List<SlotView> slots) {
+        List<SlotView> list = slots == null ? List.of() : slots;
+        if (list.size() > MAX_SLOTS) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Tối đa " + MAX_SLOTS + " khung giờ");
+        List<TimePricing.Slot> out = new ArrayList<>();
+        for (SlotView v : list) {
+            if (v.getDayOfWeek() != null && (v.getDayOfWeek() < 1 || v.getDayOfWeek() > 7)) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Thứ của khung giờ không hợp lệ");
+            }
+            java.time.LocalTime from = TimePricing.parse(v.getStartsAt());
+            java.time.LocalTime to = TimePricing.parse(v.getEndsAt());
+            if (from == null || to == null || from.equals(TimePricing.END_OF_DAY)) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ của khung phải dạng HH:mm");
+            }
+            if (!to.isAfter(from)) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khung " + v.getStartsAt() + "–" + v.getEndsAt()
+                        + ": giờ kết thúc phải sau giờ bắt đầu, trong cùng ngày");
+            }
+            if (v.getPercent() < TimePricing.MIN_PERCENT || v.getPercent() > TimePricing.MAX_PERCENT) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Hệ số giá từ " + TimePricing.MIN_PERCENT + "% đến "
+                        + TimePricing.MAX_PERCENT + "%");
+            }
+            String label = v.getLabel() == null || v.getLabel().isBlank() ? null : v.getLabel().trim();
+            if (label != null && label.length() > 40) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Nhãn khung giờ tối đa 40 ký tự");
+            }
+            out.add(new TimePricing.Slot(v.getDayOfWeek(), from, to, v.getPercent(), label));
+        }
+        String overlap = TimePricing.overlap(out);
+        if (overlap != null) throw new BusinessException(ErrorCode.VALIDATION_FAILED, overlap);
+        return out;
+    }
+
+    /** Ghi đè toàn bộ khung giờ của profile theo thứ tự gửi lên. */
+    private List<PriceProfileSlot> replaceSlots(UUID profileId, List<TimePricing.Slot> slots) {
+        profileSlots.deleteAll(profileSlots.findByProfileIdOrderByDisplayOrderAsc(profileId));
+        profileSlots.flush();
+        List<PriceProfileSlot> out = new ArrayList<>();
+        int order = 0;
+        for (TimePricing.Slot in : slots) {
+            PriceProfileSlot s = new PriceProfileSlot();
+            s.setProfileId(profileId);
+            s.setDayOfWeek(in.getDayOfWeek() == null ? null : in.getDayOfWeek().shortValue());
+            s.setStartsAt(in.getStartsAt());
+            s.setEndsAt(in.getEndsAt());
+            s.setPercent((short) in.getPercent());
+            s.setLabel(in.getLabel());
+            s.setDisplayOrder(order++);
+            out.add(profileSlots.save(s));
+        }
+        profileSlots.flush();
+        return out;
+    }
+
+    private Map<UUID, List<PriceProfileSlot>> slotsByProfile() {
+        Map<UUID, List<PriceProfileSlot>> out = new HashMap<>();
+        for (PriceProfileSlot s : profileSlots.listAll()) {
+            out.computeIfAbsent(s.getProfileId(), k -> new ArrayList<>()).add(s);
+        }
+        return out;
+    }
+
+    // ==================================================================================
+    // P4: giá theo khung giờ
+    // ==================================================================================
+
+    /**
+     * Bảng giá theo giờ đọc một lần (mọi khung của mọi profile) để tính giá nhiều máy trong cùng một yêu cầu. Máy không gắn
+     * profile hoặc profile không có khung: giá riêng của máy.
+     */
+    public final class Pricer {
+        private final Map<UUID, List<TimePricing.Slot>> slots;
+        private ZoneId zone;
+
+        private Pricer(Map<UUID, List<TimePricing.Slot>> slots) {
+            this.slots = slots;
+        }
+
+        public TimePricing.Applied quote(Machine m, Instant at) {
+            List<TimePricing.Slot> list = m.getPriceProfileId() == null ? List.of()
+                    : slots.getOrDefault(m.getPriceProfileId(), List.of());
+            if (list.isEmpty() || at == null || m.getPriceVnd() == null) return TimePricing.Applied.plain(m.getPriceVnd());
+            if (zone == null) zone = store.settings().zone();
+            return TimePricing.apply(m.getPriceVnd(), list, at, zone);
+        }
+
+        /** Giá khách trả; null = máy chưa đặt giá. */
+        public Long priceAt(Machine m, Instant at) {
+            return quote(m, at).getPriceVnd();
+        }
+    }
+
+    /** Bảng giá theo giờ của mọi profile, đọc ngay lúc gọi. */
+    public Pricer pricer() {
+        Map<UUID, List<TimePricing.Slot>> map = new HashMap<>();
+        for (PriceProfileSlot s : profileSlots.listAll()) {
+            map.computeIfAbsent(s.getProfileId(), k -> new ArrayList<>()).add(s.toSlot());
+        }
+        return new Pricer(map);
+    }
+
+    /** Giá áp dụng cho một lượt trên máy {@code m} bắt đầu lúc {@code at} (giờ cửa hàng), kèm giá gốc và nhãn khung. */
+    public TimePricing.Applied quote(Machine m, Instant at) {
+        if (m.getPriceProfileId() == null || m.getPriceVnd() == null) return TimePricing.Applied.plain(m.getPriceVnd());
+        List<TimePricing.Slot> list = new ArrayList<>();
+        for (PriceProfileSlot s : profileSlots.findByProfileIdOrderByDisplayOrderAsc(m.getPriceProfileId())) {
+            list.add(s.toSlot());
+        }
+        if (list.isEmpty() || at == null || m.getPriceVnd() == null) return TimePricing.Applied.plain(m.getPriceVnd());
+        return TimePricing.apply(m.getPriceVnd(), list, at, store.settings().zone());
+    }
+
+    /** Giá khách trả cho một lượt trên máy {@code m} bắt đầu lúc {@code at}; null = máy chưa đặt giá. */
+    public Long priceAt(Machine m, Instant at) {
+        return quote(m, at).getPriceVnd();
     }
 
     /** Khóa profile giá để sửa; không có thì báo không tìm thấy. */

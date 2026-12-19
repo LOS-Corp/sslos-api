@@ -37,7 +37,8 @@ class NotificationServiceTest {
     final EmailSender email = mock(EmailSender.class);
     final QrCodes qr = new QrCodes("secret");
     final NotificationService service = new NotificationService(repository, jdbc, JsonMapper.builder().build(),
-            Clock.fixed(NOW, ZoneOffset.UTC), email, qr);
+            Clock.fixed(NOW, ZoneOffset.UTC), email, qr, mock(com.laundry.user.UserRepository.class),
+            mock(com.laundry.realtime.RealtimePublisher.class));
 
     /** Email đến hạn {@code n}, như DeliveryJob lấy ra gửi từng thư. */
     private void due(Notification n) {

@@ -126,6 +126,7 @@ public class CheckInService {
     private final OrderEventLog events;
     private final DrumCheckService drums;
     private final Clock clock;
+    private final com.laundry.machine.PriceProfileService pricing;
 
     /** Đơn đã đóng: vé không còn mở được máy. */
     private static final Set<Order.Status> CLOSED = EnumSet.of(Order.Status.COMPLETED, Order.Status.CANCELLED,
@@ -444,8 +445,11 @@ public class CheckInService {
     /** Máy cùng loại, cùng giá, đang online, rảnh từ bây giờ tới hết lượt của khách ({@link ReassignmentService#samePriceFree}). */
     private List<Alternative> alternatives(Order o, OrderLeg leg) {
         List<Alternative> result = new ArrayList<>();
+        java.time.Instant now = clock.instant();
+        com.laundry.machine.PriceProfileService.Pricer pricer = pricing.pricer();
         for (Machine m : reassignment.samePriceFree(o, leg)) {
-            result.add(new Alternative(m.getId(), m.getCode(), m.getPriceVnd()));
+            // P4: giá theo khung giờ lúc này.
+            result.add(new Alternative(m.getId(), m.getCode(), pricer.priceAt(m, now)));
         }
         return result;
     }

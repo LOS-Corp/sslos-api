@@ -7,6 +7,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -40,4 +42,12 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             + "  and (:q is null or cast(function('translate', lower(u.fullName), '" + Search.ACCENTED + "', '" + Search.PLAIN + "') as String) like concat('%', :q, '%')\n"
             + "       or lower(u.email) like lower(concat('%', :q, '%')) or u.phone like concat('%', :phone, '%'))\n")
     Page<User> search(Role role, String q, String phone, Pageable pageable);
+
+    /**
+     * Tài khoản đang hoạt động có ít nhất một vai trong {@code roles}: mỗi dòng {@code [id, vai]} (một tài khoản nhiều vai
+     * thì nhiều dòng). Dùng cho thông báo vận hành tới nhân viên / chủ cửa hàng / quản trị viên.
+     */
+    @Query("select u.id, r from User u join u.roles r\n"
+            + "where u.status = com.laundry.user.User.Status.ACTIVE and r in :roles")
+    List<Object[]> activeWithRoles(Collection<Role> roles);
 }

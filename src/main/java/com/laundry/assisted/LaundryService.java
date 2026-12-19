@@ -13,6 +13,7 @@ import com.laundry.device.DeviceEvents;
 import com.laundry.device.link.DeviceNotConnectedException;
 import com.laundry.notification.Notification;
 import com.laundry.notification.NotificationService;
+import com.laundry.security.Role;
 import com.laundry.order.BookingSupport;
 import com.laundry.order.CancellationRules;
 import com.laundry.order.Order;
@@ -53,6 +54,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -106,6 +108,7 @@ public class LaundryService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final Clock clock;
+    private final LockerCodeThrottle codeThrottle;
 
     // ==================================================================================
     // Khách đặt và trả tiền
@@ -294,6 +297,17 @@ public class LaundryService {
         return payments.create(o, purpose, amount, useWallet, now.plus(PAY_WINDOW));
     }
 
+    /**
+     * (10) Khách vừa đặt xong đơn giặt hộ (đã trả tối thiểu, trên app hoặc kiosk): nhân viên được báo để chờ đồ ở tủ. Mọi
+     * đơn giặt hộ đều do khách tự đặt (không có luồng nhân viên tạo đơn tại quầy).
+     */
+    private void laundryOrderNew(Order o, String where) {
+        notifications.notifyRole(Set.of(Role.STAFF), Notification.Type.LAUNDRY_ORDER_NEW, "Đơn giặt hộ mới " + o.getCode(),
+                (o.getChannel() == Order.Channel.KIOSK ? "Đặt tại kiosk." : "Đặt trên ứng dụng.") + where + " Đã trả "
+                        + Money.format(o.getPaidAmount()) + ".",
+                "/service-jobs", NotificationService.INFO, "laundry-new:" + o.getId());
+    }
+
     @EventListener
     public void onIntentPaid(PaymentEvents.IntentPaid e) {
         PaymentIntent.Purpose purpose = e.getPurpose();
@@ -321,12 +335,14 @@ public class LaundryService {
                 notifications.order(o, Notification.Type.ORDER_CONFIRMED, "Đã nhận đơn giặt hộ",
                         "Đơn " + o.getCode() + ":" + where + " Bỏ đồ vào ngăn rồi đóng cửa. Nhận đồ tại kiosk bằng mã đơn "
                                 + "và 4 số cuối điện thoại. Đã nhận " + Money.format(o.getPaidAmount()) + ".", null);
+                laundryOrderNew(o, where);
                 return;
             }
             notifications.order(o, Notification.Type.ORDER_CONFIRMED, "Đặt giặt hộ thành công",
                     "Đơn " + o.getCode() + ": đến tủ, mở ngăn ngay trên đơn hoặc quét vé tại kiosk để gửi đồ trước "
-                            + hhmm(j.getDropOffDeadlineAt()) + "." + where
+                            + hhmm(j.getDropOffDeadlineAt()) + "." + where + otpNote(ticket)
                             + " Đã nhận " + Money.format(o.getPaidAmount()) + ".", null);
+            laundryOrderNew(o, where);
             return;
         }
         if (o.fullyPaid() && o.isOpen()) {
@@ -489,6 +505,11 @@ public class LaundryService {
                     "Đơn " + o.getCode() + " đã quá thời gian lưu miễn phí, phí lưu tủ "
                             + Money.format(j.getStorageFeePerDay()) + " mỗi ngày.",
                     clock.instant());
+            // (8) Đồ giặt hộ nằm tủ quá hạn: nhân viên nhắc khách hoặc chuyển ra kho.
+            notifications.notifyRole(Set.of(Role.STAFF), Notification.Type.LOCKER_OVERDUE_STORE,
+                    "Đồ giặt hộ " + o.getCode() + " quá hạn lưu tủ",
+                    "Đã quá thời gian lưu miễn phí, đang tính phí " + Money.format(j.getStorageFeePerDay()) + " mỗi ngày.",
+                    "/service-jobs?view=attention", NotificationService.INFO, "overdue:" + o.getId() + ":locker");
         }
     }
 
@@ -537,9 +558,27 @@ public class LaundryService {
     /** Khách quét vé locker (hoặc nhập mã đơn + 4 số cuối điện thoại) tại kiosk. */
     @Transactional
     public LockerScan scan(UUID kioskId, String ticketToken, String orderCode, String phoneLast4) {
+        return scan(kioskId, ticketToken, orderCode, phoneLast4, null);
+    }
+
+    /**
+     * Khách quét vé locker, nhập mã mở tủ 6 số, hoặc nhập mã đơn + 4 số cuối điện thoại tại kiosk. Mã nhập tay bị chặn
+     * đoán theo kiosk ({@link LockerCodeThrottle}); quét QR thì không.
+     */
+    @Transactional
+    public LockerScan scan(UUID kioskId, String ticketToken, String orderCode, String phoneLast4, String otp) {
+        boolean typed = ticketToken == null || ticketToken.isBlank();
+        if (typed) codeThrottle.check(kioskId);
         // Quét gửi đồ có thể phải đổi ngăn: khóa lịch trước đơn, cùng thứ tự với các luồng khác.
         support.lockSchedule();
-        Found lookup = findTicket(ticketToken, orderCode, phoneLast4);
+        Found lookup;
+        try {
+            lookup = findTicket(ticketToken, orderCode, phoneLast4, otp);
+        } catch (BusinessException e) {
+            if (typed && e.code() == ErrorCode.NOT_FOUND) codeThrottle.failed(kioskId);
+            throw e;
+        }
+        if (typed) codeThrottle.succeeded(kioskId);
         if (lookup.ticket == null) {
             return lookup.job.getStage() == LaundryJob.Stage.UNCLAIMED ? inStorage(lookup.order.getId())
                     : withoutTicket(lookup.order, lookup.job);
@@ -710,11 +749,22 @@ public class LaundryService {
         }
     }
 
-    private Found findTicket(String ticketToken, String orderCode, String phoneLast4) {
+    private Found findTicket(String ticketToken, String orderCode, String phoneLast4, String otp) {
         if (ticketToken != null && !ticketToken.isBlank()) {
             Optional<LockerAssignment> ticket = assignments.findByTicketTokenHash(QrCodes.hash(ticketToken));
             if (!ticket.isPresent() || ticket.get().getPurpose() == LockerAssignment.Purpose.FOUND_ITEM) {
                 throw BusinessException.notFound("vé locker");
+            }
+            return new Found(ticket.get(), null, null);
+        }
+        if (otp != null && !otp.isBlank()) {
+            String code = otp.replace(" ", "").trim();
+            if (!code.matches("\\d{6}")) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Mã mở tủ gồm 6 chữ số");
+            }
+            Optional<LockerAssignment> ticket = assignments.findByOtpHashAndActiveTrue(qr.lockerOtpHash(code));
+            if (!ticket.isPresent() || ticket.get().getPurpose() == LockerAssignment.Purpose.FOUND_ITEM) {
+                throw new BusinessException(ErrorCode.NOT_FOUND, "Mã mở tủ không đúng hoặc đã hết hạn");
             }
             return new Found(ticket.get(), null, null);
         }
@@ -1464,11 +1514,21 @@ public class LaundryService {
         }
         String how = o.getCustomerId() != null ? "đến tủ, mở ngăn ngay trên đơn hoặc quét vé tại kiosk"
                 : "chọn Giặt hộ qua tủ trên kiosk, nhập mã đơn và 4 số cuối điện thoại";
+        // Khách vãng lai nhận đồ bằng mã đơn + 4 số cuối, không có mã mở tủ (ngoài phạm vi P3).
+        String otp = o.getCustomerId() != null ? otpNote(pickUp) : "";
         notifications.enqueue(Notification.Type.LAUNDRY_READY, o.getId(), o.getCustomerId(),
                 "Đồ giặt hộ đã xong", "Đơn " + o.getCode() + " đã sẵn sàng" + where + ". "
                         + (remaining > 0 ? "Trả nốt " + Money.format(remaining) + " rồi " : "")
-                        + how + ". " + storageNote(j.getFreeStorageUntil(), j.getStorageFeePerDay()),
+                        + how + "." + otp + " " + storageNote(j.getFreeStorageUntil(), j.getStorageFeePerDay()),
                 null, dedupeKey);
+    }
+
+    /** Câu kèm mã mở tủ của vé cho tin báo khách; rỗng khi không có vé hoặc vé chưa có mã. Bắt đầu bằng dấu cách. */
+    String otpNote(Optional<LockerAssignment> ticket) {
+        if (!ticket.isPresent()) return "";
+        String otp = qr.lockerOtpOf(ticket.get().getId(), ticket.get().getOtpHash());
+        if (otp == null) return "";
+        return " Mã mở tủ: " + QrCodes.groupOtp(otp) + " (nhập tại kiosk nếu không quét được QR).";
     }
 
     private void markPickedUp(Order o, LaundryJob j) {

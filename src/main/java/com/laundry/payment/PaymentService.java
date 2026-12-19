@@ -10,6 +10,7 @@ import com.laundry.notification.NotificationService;
 import com.laundry.order.Order;
 import com.laundry.order.OrderRepository;
 import com.laundry.security.Actor;
+import com.laundry.security.Role;
 import com.laundry.wallet.WalletService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,6 +26,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -458,6 +460,12 @@ public class PaymentService {
                             + p.getReceiptNo() + "; cửa hàng sẽ chuyển trả.",
                     null, "payment:" + p.getReceiptNo() + ":NOT_RECORDED");
         }
+        // Chủ cửa hàng phải chuyển trả kể cả khi không rõ đơn (UNKNOWN_ORDER): báo cả chủ lẫn nhân viên (OWN-20).
+        notifications.notifyRole(Set.of(Role.OWNER, Role.STAFF), Notification.Type.PAYMENT_REJECTED_STORE,
+                "Tiền về chưa ghi nhận " + Money.format(p.getAmount()),
+                (order != null ? "Đơn " + order.getCode() + ": " : "Không rõ đơn: ") + rejectText(why)
+                        + ". Biên nhận " + p.getReceiptNo() + ", cần chuyển trả khách.",
+                "/owner/payments/rejected", NotificationService.HIGH, "payment-rejected:" + p.getId());
         return p;
     }
 

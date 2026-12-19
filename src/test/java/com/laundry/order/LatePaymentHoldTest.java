@@ -53,7 +53,7 @@ class LatePaymentHoldTest {
             payments, notifications, events, mock(AuditService.class), mock(QrCodes.class),
             mock(com.laundry.user.UserRepository.class), mock(com.laundry.assisted.LaundryService.class),
             mock(com.laundry.assisted.LockerAllocator.class), mock(VoucherService.class),
-            mock(com.laundry.device.DeviceCommandService.class), clock);
+            mock(com.laundry.device.DeviceCommandService.class), clock, com.laundry.machine.TestPricing.flat());
 
     final Order a = new Order();
     final OrderLeg leg = new OrderLeg();

@@ -63,14 +63,32 @@ public class NotificationController {
 
     @GetMapping("/api/notifications")
     public PageResponse<NotificationView> inbox(@RequestParam(defaultValue = "0") int page,
-                                                @RequestParam(defaultValue = "30") int size) {
-        Page<Notification> notifications = service.inbox(Actor.userId(), page, size);
+                                                @RequestParam(defaultValue = "30") int size,
+                                                @RequestParam(defaultValue = "false") boolean unread) {
+        Page<Notification> notifications = service.inbox(Actor.userId(), page, size, unread);
         return PageResponse.of(notifications, new Function<Notification, NotificationView>() {
             @Override
             public NotificationView apply(Notification n) {
                 return NotificationView.of(n);
             }
         });
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class UnreadCount {
+        private final long count;
+
+        public UnreadCount(long count) {
+            this.count = count;
+        }
+    }
+
+    @GetMapping("/api/notifications/unread-count")
+    @Operation(summary = "Số tin trong app chưa đọc của tài khoản đang đăng nhập (chuông ở web quản lý)")
+    public UnreadCount unreadCount() {
+        return new UnreadCount(service.unreadCount(Actor.userId()));
     }
 
     @PostMapping("/api/notifications/{id}/read")

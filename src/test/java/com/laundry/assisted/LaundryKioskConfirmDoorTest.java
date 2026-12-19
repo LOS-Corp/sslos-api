@@ -59,7 +59,7 @@ class LaundryKioskConfirmDoorTest {
                 assignments, allocator, mock(BookingSupport.class), store, mock(PaymentService.class),
                 mock(NotificationService.class), mock(OrderEventLog.class), mock(AuditService.class), devices, compartments,
                 mock(UserRepository.class), mock(QrCodes.class), mock(JdbcTemplate.class), mock(ObjectMapper.class),
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                Clock.fixed(NOW, ZoneOffset.UTC), new LockerCodeThrottle(Clock.fixed(NOW, ZoneOffset.UTC)));
         order = new Order();
         order.setId(UUID.randomUUID());
         order.setService(Order.Service.LAUNDRY);

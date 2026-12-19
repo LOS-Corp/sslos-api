@@ -262,11 +262,14 @@ public final class LaundryControllers {
             private final String ticketToken;
             private final String orderCode;
             private final String phoneLast4;
+            /** Mã mở tủ 6 số của vé (nhập tay khi không quét được QR). */
+            private final String otp;
 
-            public ScanBody(String ticketToken, String orderCode, String phoneLast4) {
+            public ScanBody(String ticketToken, String orderCode, String phoneLast4, String otp) {
                 this.ticketToken = ticketToken;
                 this.orderCode = orderCode;
                 this.phoneLast4 = phoneLast4;
+                this.otp = otp;
             }
         }
 
@@ -365,11 +368,12 @@ public final class LaundryControllers {
         }
 
         @PostMapping("/api/kiosk/locker/scan")
-        @Operation(summary = "Quét vé locker (gửi / nhận đồ giặt hộ) hoặc nhập mã đơn + 4 số cuối SĐT: mở đúng ngăn tủ; "
-                + "nhận đồ mà còn thiếu tiền thì trả QR, tiền về đủ thì ngăn tự mở")
+        @Operation(summary = "Quét vé locker (gửi / nhận đồ giặt hộ), nhập mã mở tủ 6 số (otp) hoặc mã đơn + 4 số cuối SĐT: "
+                + "mở đúng ngăn tủ; nhận đồ mà còn thiếu tiền thì trả QR, tiền về đủ thì ngăn tự mở. Mã nhập tay sai 5 lần "
+                + "trong 10 phút ở một kiosk thì kiosk đó bị khóa nhập mã 10 phút (TOO_MANY_REQUESTS); quét QR không bị chặn")
         public ScanView scan(@RequestBody ScanBody body) {
             LaundryService.LockerScan r = laundry.scan(Actor.kiosk().getId(), body.getTicketToken(), body.getOrderCode(),
-                    body.getPhoneLast4());
+                    body.getPhoneLast4(), body.getOtp());
             return new ScanView(r.getOutcome(), r.getMessage(), r.getPurpose(), r.getCompartment(), r.getUntil(),
                     views.view(r.getOrder(), false), OrderViews.IntentView.of(r.getPayment()));
         }

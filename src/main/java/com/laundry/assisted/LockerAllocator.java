@@ -155,11 +155,28 @@ public class LockerAllocator {
         a.setOrderId(orderId);
         a.setPurpose(purpose);
         a.setTicketTokenHash(QrCodes.hash(qr.lockerTicketToken(a.getId())));
+        issueOtp(a);
         a.setStartsAt(startsAt);
         a.setValidFrom(validFrom);
         a.setValidUntil(validUntil);
         realtime.compartmentChanged(a.getCompartmentId(), "ASSIGNED");
         return assignments.saveAndFlush(a);
+    }
+
+    /**
+     * Gắn mã mở tủ 6 số cho vé gửi / nhận đồ (vé đồ bỏ quên không có). Mã trùng một vé đang hiệu lực khác thì lấy biến thể
+     * kế tiếp; index duy nhất partial ở DB là lớp chặn cuối.
+     */
+    public void issueOtp(LockerAssignment a) {
+        if (a.getPurpose() == LockerAssignment.Purpose.FOUND_ITEM) return;
+        for (int v = 0; v < QrCodes.LOCKER_OTP_VARIANTS; v++) {
+            String hash = qr.lockerOtpHash(qr.lockerOtp(a.getId(), v));
+            if (!assignments.existsByOtpHashAndActiveTrue(hash)) {
+                a.setOtpHash(hash);
+                return;
+            }
+        }
+        // Không còn biến thể nào trống (gần như không thể): vé vẫn mở bằng QR.
     }
 
     /** Nhả phiếu: ngăn trống trở lại, vé hết hiệu lực. */

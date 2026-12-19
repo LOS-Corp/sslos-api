@@ -316,15 +316,7 @@ public class ReportController {
         return new RevenueReport(start, end, tz, openMinutes, totals, previous, daily, byService, byMachine, byHour);
     }
 
-    /**
-     * Mọi lượt máy đã chạy: lượt khách tự giặt (order_legs) và mẻ giặt hộ (laundry_machine_runs). Mẻ giặt hộ tính tiền theo
-     * kg nên giá trị lượt là 0; mẻ hỏng giữa chừng đếm như lượt bị ngắt.
-     */
-    private static final String RUNS = "(select id, machine_id, machine_type, status, started_at, finished_at, expected_end_at,\n"
-            + "    cycle_minutes + extra_minutes as cycle_minutes, price_amount from order_legs where started_at is not null\n"
-            + " union all select id, machine_id, case step when 'WASHING' then 'WASHER' else 'DRYER' end,\n"
-            + "    case status when 'FAILED' then 'INTERRUPTED' else status end, started_at, finished_at, expected_end_at,\n"
-            + "    cycle_minutes, 0 from laundry_machine_runs where started_at is not null) runs";
+    private static final String RUNS = ReportSql.RUNS;
 
     private Totals totals(Timestamp a, Timestamp b) {
         return jdbc.queryForObject("select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ? and received_at < ?),\n"

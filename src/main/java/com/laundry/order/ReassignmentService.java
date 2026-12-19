@@ -47,6 +47,7 @@ public class ReassignmentService {
     private final MachineSwitchRepository switches;
     private final com.laundry.payment.PaymentService payments;
     private final Clock clock;
+    private final com.laundry.machine.PriceProfileService pricing;
 
     @EventListener
     @Transactional
@@ -252,14 +253,16 @@ public class ReassignmentService {
     /**
      * Máy cùng loại, cùng giá, sức chứa không nhỏ hơn, nhận khách ngay, đang online, rảnh từ bây giờ tới hết lượt của
      * khách theo chu kỳ của chính máy đó (UAT G29). Khách đổi sang các máy này không trả thêm, không mất chênh lệch.
+     * P4: "cùng giá" là giá theo khung giờ lúc này bằng giá đã chốt của chặng.
      */
     public List<Machine> samePriceFree(Order o, OrderLeg leg) {
         Instant now = clock.instant();
         Instant currentEnd = support.reservation(leg).getEndsAt();
         Instant end = currentEnd;
+        com.laundry.machine.PriceProfileService.Pricer pricer = pricing.pricer();
         List<Machine> candidates = new ArrayList<>();
         for (Machine m : machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType())) {
-            if (!m.usableNow() || m.getId().equals(leg.getMachineId()) || m.getPriceVnd() != leg.getPriceAmount()
+            if (!m.usableNow() || m.getId().equals(leg.getMachineId()) || pricer.priceAt(m, now) != leg.getPriceAmount()
                     || m.getCapacityKg().compareTo(leg.getCapacityKg()) < 0 || !devices.isOnline(m.getId())) {
                 continue;
             }

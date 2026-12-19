@@ -29,7 +29,8 @@ class KioskRefundIssueTest {
     final IssueReportRepository issues = mock(IssueReportRepository.class);
     final OrderRepository orders = mock(OrderRepository.class);
     final IssueControllers.KioskIssueController controller =
-            new IssueControllers.KioskIssueController(issues, mock(MachineRepository.class), orders);
+            new IssueControllers.KioskIssueController(issues, mock(MachineRepository.class), orders,
+                    mock(IssueControllers.IssueWorkflow.class));
 
     @BeforeEach
     void kiosk() {

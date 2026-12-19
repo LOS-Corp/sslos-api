@@ -86,11 +86,11 @@ class PriceCeilingValidationTest {
         assertThat(invalidFields(badPack)).containsExactly("priceVnd");
 
         assertThat(invalidFields(new PriceProfileController.CreateBody("Sấy 10 kg", null, Machine.Type.DRYER, MAX, 30,
-                List.of(okPack), null))).isEmpty();
+                List.of(okPack), null, null))).isEmpty();
         assertThat(invalidFields(new PriceProfileController.CreateBody("Sấy 10 kg", null, Machine.Type.DRYER, MAX + 1,
-                30, List.of(badPack), null))).containsExactly("packs[0].priceVnd", "priceVnd");
+                30, List.of(badPack), null, null))).containsExactly("packs[0].priceVnd", "priceVnd");
         assertThat(invalidFields(new PriceProfileController.UpdateBody("Sấy 10 kg", null, Machine.Type.DRYER, MAX + 1,
-                30, List.of(), null, "Đổi giá", 0L))).containsExactly("priceVnd");
+                30, List.of(), null, "Đổi giá", 0L, null))).containsExactly("priceVnd");
     }
 
     @Test

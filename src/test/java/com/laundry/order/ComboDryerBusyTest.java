@@ -64,7 +64,7 @@ class ComboDryerBusyTest {
             mock(ApplicationEventPublisher.class), mock(RealtimePublisher.class), clock);
     final CheckInService checkIn = new CheckInService(orders, machines, mock(UserRepository.class), support, activation,
             reassignment, mock(PaymentService.class), commands, mock(AuditService.class), mock(FoundItemRepository.class),
-            mock(FoundItemLocker.class), events, mock(DrumCheckService.class), clock);
+            mock(FoundItemLocker.class), events, mock(DrumCheckService.class), clock, com.laundry.machine.TestPricing.flat());
 
     final Machine washer = machine("W1", Machine.Type.WASHER, 30, 30_000);
     final Machine d1 = machine("D1", Machine.Type.DRYER, 40, 40_000);
@@ -274,7 +274,7 @@ class ComboDryerBusyTest {
         others.add(new ScheduleSnapshot.Busy(UUID.randomUUID(), d1.getId(), NOW.minus(Duration.ofMinutes(30)), previousEnd,
                 UUID.randomUUID(), false));
         when(support.snapshot(any(), any(), any())).thenAnswer(i -> new ScheduleSnapshot(others));
-        AvailabilityService availability = new AvailabilityService(machines, store, support, commands, clock);
+        AvailabilityService availability = new AvailabilityService(machines, store, support, commands, clock, com.laundry.machine.TestPricing.flat());
 
         Map<String, AvailabilityService.Option> byCode = new java.util.HashMap<>();
         for (AvailabilityService.Option x : availability.walkIn(Order.Service.WASH_DRY, washer.getId())) {

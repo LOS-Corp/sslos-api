@@ -66,6 +66,7 @@ public class BookingService {
     private final VoucherService vouchers;
     private final com.laundry.device.DeviceCommandService devices;
     private final Clock clock;
+    private final com.laundry.machine.PriceProfileService pricing;
 
     public enum PayOption { DEPOSIT, FULL, BALANCE }
 
@@ -111,12 +112,13 @@ public class BookingService {
         o.setHoldExpiresAt(now.plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES)));
         o.setCheckinOpensAt(start);
         o.setCheckinDeadlineAt(start.plus(Duration.ofMinutes(p.getGraceMinutes())));
-        long total = totalPrice(chosen);
+        List<Long> prices = legPrices(chosen, plannedStarts(chosen, start, p));
+        long total = sum(prices);
         requireExpectedTotal(expectedTotalVnd, total);
         o.setTotalAmount(total);
         o.setDepositAmount(BookingSupport.deposit(total, p));
         orders.saveAndFlush(o);
-        createLegs(o, chosen, start, p);
+        createLegs(o, chosen, start, p, prices);
         events.record(o.getId(), "CREATED", null, Order.Status.HOLD, Map.of("channel", "APP", "service", service,
                 "start", start.toString(), "penalty", penalty));
         return o;
@@ -217,11 +219,18 @@ public class BookingService {
         Instant worstT = immediate ? o.getHoldExpiresAt() : start;
         o.setCheckinOpensAt(immediate ? now : start);
         o.setCheckinDeadlineAt(worstT.plus(Duration.ofMinutes(p.getGraceMinutes())));
-        long total = totalPrice(chosen);
+        // Giá theo khung giờ: chặng đầu tại lúc bắt đầu (dùng ngay = bây giờ), chặng sấy tại giờ bắt đầu dự kiến của chặng sấy.
+        List<Instant> planned = new ArrayList<>();
+        planned.add(immediate ? now : start);
+        if (chosen.size() > 1) {
+            planned.add(Timeline.dryerAfterWash(worstT, chosen.get(0).getCycleMinutes(), chosen.get(1).getCycleMinutes(), p).getStart());
+        }
+        List<Long> prices = legPrices(chosen, planned);
+        long total = sum(prices);
         o.setTotalAmount(total);
         o.setDepositAmount(total);
         orders.saveAndFlush(o);
-        createLegsWalkIn(o, chosen, immediate ? now : start, worstT, p);
+        createLegsWalkIn(o, chosen, immediate ? now : start, worstT, p, prices);
         events.record(o.getId(), "CREATED", null, Order.Status.HOLD, Map.of("channel", "KIOSK", "service", service,
                 "immediate", immediate, "start", start.toString()));
         PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.FULL, total, false, o.getHoldExpiresAt());
@@ -695,12 +704,9 @@ public class BookingService {
             OrderLeg leg = legs.get(i);
             Machine m = chosen.get(i);
             if (!m.getMachineType().equals(leg.getMachineType())) throw new BusinessException(ErrorCode.MACHINE_TYPE_MISMATCH);
-            // Giữ nguyên máy: giá lượt đã chốt lúc đặt, chủ đổi giá sau đó không ảnh hưởng (UAT G32).
-            if (!m.getId().equals(leg.getMachineId()) && m.getPriceVnd() != leg.getPriceAmount()) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Đổi giờ chỉ chọn được máy cùng giá");
-            }
             Timeline.Window win = i == 0 ? Timeline.firstLeg(start, m.getCycleMinutes(), p)
                     : Timeline.dryerAfterWash(start, chosen.get(0).getCycleMinutes(), m.getCycleMinutes(), p);
+            requireSamePrice(leg, m, win.getStart());
             support.move(leg, m.getId(), win.getStart(), win.getEnd());
             leg.setPlannedStartAt(win.getStart());
             leg.setCycleMinutes(m.getCycleMinutes());
@@ -773,41 +779,85 @@ public class BookingService {
         return o;
     }
 
-    private void createLegs(Order o, List<Machine> chosen, Instant start, OrderPolicy p) {
+    private void createLegs(Order o, List<Machine> chosen, Instant start, OrderPolicy p, List<Long> prices) {
         for (int i = 0; i < chosen.size(); i++) {
             Machine m = chosen.get(i);
-            Timeline.Window win = i == 0 ? Timeline.firstLeg(start, m.getCycleMinutes(), p)
-                    : Timeline.dryerAfterWash(start, chosen.get(0).getCycleMinutes(), m.getCycleMinutes(), p);
+            Timeline.Window win = window(chosen, i, start, p);
             MachineReservation r = support.reserve(m.getId(), win.getStart(), win.getEnd());
             legRepository.save(leg(o, i + 1, m, r, win.getStart(),
-                    i == 0 ? start.plus(Duration.ofMinutes(p.getGraceMinutes())) : null));
+                    i == 0 ? start.plus(Duration.ofMinutes(p.getGraceMinutes())) : null, prices.get(i)));
         }
         legRepository.flush();
     }
 
+    /** Khung giữ máy của chặng thứ {@code i} (0 = chặng đầu; 1 = sấy sau giặt). */
+    private static Timeline.Window window(List<Machine> chosen, int i, Instant start, OrderPolicy p) {
+        Machine m = chosen.get(i);
+        return i == 0 ? Timeline.firstLeg(start, m.getCycleMinutes(), p)
+                : Timeline.dryerAfterWash(start, chosen.get(0).getCycleMinutes(), m.getCycleMinutes(), p);
+    }
+
+    /** Giờ bắt đầu dự kiến của từng chặng đặt trước. */
+    private static List<Instant> plannedStarts(List<Machine> chosen, Instant start, OrderPolicy p) {
+        List<Instant> out = new ArrayList<>();
+        for (int i = 0; i < chosen.size(); i++) out.add(window(chosen, i, start, p).getStart());
+        return out;
+    }
+
+    /** P4: giá chốt của từng chặng = giá máy theo khung giờ tại giờ bắt đầu dự kiến của chặng đó. */
+    private List<Long> legPrices(List<Machine> chosen, List<Instant> planned) {
+        com.laundry.machine.PriceProfileService.Pricer pricer = pricing.pricer();
+        List<Long> out = new ArrayList<>();
+        for (int i = 0; i < chosen.size(); i++) out.add(pricer.priceAt(chosen.get(i), planned.get(i)));
+        return out;
+    }
+
+    private static long sum(List<Long> prices) {
+        long total = 0;
+        for (long x : prices) total += x;
+        return total;
+    }
+
+    /**
+     * Đổi giờ giữ nguyên tiền: giá của máy tại giờ mới phải bằng giá đã chốt. Cùng máy mà giá ở giờ mới bằng giá ở giờ cũ
+     * (chỉ chủ đổi giá gốc sau khi đặt) thì vẫn giữ giá đã chốt (UAT G32). Giờ mới rơi vào khung giá khác thì từ chối.
+     */
+    private void requireSamePrice(OrderLeg leg, Machine m, Instant newStart) {
+        long atNew = pricing.priceAt(m, newStart);
+        if (atNew == leg.getPriceAmount()) return;
+        boolean sameMachine = m.getId().equals(leg.getMachineId());
+        long atOld = pricing.priceAt(m, leg.getPlannedStartAt());
+        if (sameMachine && atNew == atOld) return;
+        if (sameMachine || atOld == leg.getPriceAmount()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khung giờ mới có giá khác, hủy đơn và đặt lại");
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Đổi giờ chỉ chọn được máy cùng giá");
+    }
+
     /** Đặt ngay: chặng đầu giữ từ bây giờ (gồm 5' thanh toán) hoặc từ lúc máy rảnh. */
-    private void createLegsWalkIn(Order o, List<Machine> chosen, Instant holdFrom, Instant worstT, OrderPolicy p) {
+    private void createLegsWalkIn(Order o, List<Machine> chosen, Instant holdFrom, Instant worstT, OrderPolicy p,
+                                  List<Long> prices) {
         Machine first = chosen.get(0);
         Timeline.Window w = Timeline.firstLeg(worstT, first.getCycleMinutes(), p);
         MachineReservation r = support.reserve(first.getId(), holdFrom, w.getEnd());
-        legRepository.save(leg(o, 1, first, r, holdFrom, o.getCheckinDeadlineAt()));
+        legRepository.save(leg(o, 1, first, r, holdFrom, o.getCheckinDeadlineAt(), prices.get(0)));
         if (chosen.size() > 1) {
             Machine dryer = chosen.get(1);
             Timeline.Window dw = Timeline.dryerAfterWash(worstT, first.getCycleMinutes(), dryer.getCycleMinutes(), p);
             MachineReservation dr = support.reserve(dryer.getId(), dw.getStart(), dw.getEnd());
-            legRepository.save(leg(o, 2, dryer, dr, dw.getStart(), null));
+            legRepository.save(leg(o, 2, dryer, dr, dw.getStart(), null, prices.get(1)));
         }
         legRepository.flush();
     }
 
-    private static OrderLeg leg(Order o, int no, Machine m, MachineReservation r, Instant planned, Instant deadline) {
+    private static OrderLeg leg(Order o, int no, Machine m, MachineReservation r, Instant planned, Instant deadline, long price) {
         OrderLeg l = new OrderLeg();
         l.setOrderId(o.getId());
         l.setLegNo(no);
         l.setMachineType(m.getMachineType());
         l.setMachineId(m.getId());
         l.setReservationId(r.getId());
-        l.setPriceAmount(m.getPriceVnd());
+        l.setPriceAmount(price);
         l.setCycleMinutes(m.getCycleMinutes());
         l.setCapacityKg(m.getCapacityKg());
         l.setPlannedStartAt(planned);
@@ -858,14 +908,6 @@ public class BookingService {
             }
         }
         return null;
-    }
-
-    private static long totalPrice(List<Machine> chosen) {
-        long total = 0;
-        for (Machine m : chosen) {
-            total += m.getPriceVnd();
-        }
-        return total;
     }
 
     /** Có chặng đã chạy (không còn chờ kích hoạt và không bị hủy). */

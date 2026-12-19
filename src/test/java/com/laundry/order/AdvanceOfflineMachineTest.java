@@ -121,7 +121,7 @@ class AdvanceOfflineMachineTest {
         when(snap.advanceBusyMachines(anyCollection(), any(), any(), any())).thenReturn(0);
         BookingSupport support = mock(BookingSupport.class);
         when(support.snapshot(anyCollection(), any(), any())).thenReturn(snap);
-        return new AvailabilityService(machines, store, support, devices, clock);
+        return new AvailabilityService(machines, store, support, devices, clock, com.laundry.machine.TestPricing.flat());
     }
 
     @Test

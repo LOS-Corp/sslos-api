@@ -17,6 +17,12 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
             + "  and n.status = com.laundry.notification.Notification.Status.SENT order by n.scheduledAt desc\n")
     Page<Notification> inbox(UUID userId, Pageable pageable);
 
+    /** Như {@link #inbox} nhưng chỉ tin chưa đọc (bộ lọc "Chưa đọc" ở web quản lý). */
+    @Query("select n from Notification n where n.userId = :userId and n.readAt is null"
+            + " and n.channel = com.laundry.notification.Notification.Channel.IN_APP\n"
+            + "  and n.status = com.laundry.notification.Notification.Status.SENT order by n.scheduledAt desc\n")
+    Page<Notification> unreadInbox(UUID userId, Pageable pageable);
+
     @Query("select n from Notification n where n.status = com.laundry.notification.Notification.Status.PENDING\n"
             + "  and n.channel <> :channel and n.scheduledAt <= :now order by n.scheduledAt limit 200\n")
     List<Notification> dueExcept(Notification.Channel channel, Instant now);
@@ -41,4 +47,11 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
             + " and n.channel = com.laundry.notification.Notification.Channel.IN_APP"
             + " and n.status = com.laundry.notification.Notification.Status.SENT and n.scheduledAt <= :upTo")
     int markAllRead(UUID userId, Instant upTo, Instant at);
+
+    /** Số tin trong app chưa đọc: đã hiện (SENT) hoặc đã tới giờ, chỉ chờ lượt giao tiếp theo (PENDING). */
+    @Query("select count(n) from Notification n where n.userId = :userId and n.readAt is null"
+            + " and n.channel = com.laundry.notification.Notification.Channel.IN_APP"
+            + " and (n.status = com.laundry.notification.Notification.Status.SENT"
+            + "      or (n.status = com.laundry.notification.Notification.Status.PENDING and n.scheduledAt <= :now))")
+    long unread(UUID userId, Instant now);
 }

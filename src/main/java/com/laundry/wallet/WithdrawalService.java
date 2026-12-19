@@ -9,6 +9,7 @@ import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.security.Actor;
+import com.laundry.security.Role;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -23,8 +24,10 @@ import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Rút ví (§15.2): giữ tiền ngay; chủ cửa hàng chuyển khoản trong 3 ngày làm việc, đính chứng từ mới hoàn tất. */
@@ -37,6 +40,7 @@ public class WithdrawalService {
     /** Số tài khoản sau khi bỏ dấu cách; web khách chép lại quy tắc và câu báo này (UAT E4). */
     private static final String ACCOUNT_NUMBER = "^[0-9]{6,30}$";
     private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final DateTimeFormatter DUE_FORMAT = DateTimeFormatter.ofPattern("dd/MM").withZone(ZONE);
 
     private final WalletWithdrawalRepository withdrawals;
     private final WalletService wallets;
@@ -85,6 +89,12 @@ public class WithdrawalService {
         w.setDueAt(addBusinessDays(now, BUSINESS_DAYS));
         withdrawals.saveAndFlush(w);
         wallets.holdForWithdrawal(userId, r.getAmount(), w.getId());
+        notifications.notifyRole(Set.of(Role.OWNER), Notification.Type.WITHDRAWAL_REQUESTED,
+                "Yêu cầu rút ví " + Money.format(w.getAmount()),
+                "Khách yêu cầu rút " + Money.format(w.getAmount())
+                        + (w.getBankName() == null ? "" : " về " + w.getBankName()) + ". Hạn xử lý "
+                        + DUE_FORMAT.format(w.getDueAt()) + ".",
+                "/approvals", NotificationService.MEDIUM, "withdrawal:" + w.getId());
         return w;
     }
 

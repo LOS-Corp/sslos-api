@@ -10,7 +10,10 @@ import com.laundry.machine.MachineDtos.MachineView;
 import com.laundry.machine.MachineDtos.MaintenanceView;
 import com.laundry.machine.MachineDtos.PackView;
 import com.laundry.machine.MachineDtos.UpdateMachine;
+import com.laundry.notification.Notification;
+import com.laundry.notification.NotificationService;
 import com.laundry.security.Actor;
+import com.laundry.security.Role;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -43,6 +47,7 @@ public class MachineService {
     private final com.laundry.realtime.RealtimePublisher realtime;
     private final EquipmentUsage usage;
     private final Clock clock;
+    private final NotificationService notifications;
 
     public Machine get(UUID id) {
         Optional<Machine> found = machines.findById(id);
@@ -229,7 +234,21 @@ public class MachineService {
         audit.user("MACHINE_STATUS_CHANGED", "machine", id.toString(), reason, Map.of("status", before),
                 Map.of("status", status));
         events.publishEvent(new MachineAvailabilityChanged(id, status == Machine.AdminStatus.ACTIVE, reason));
+        lockedByStaff(m, reason);
         return view(id);
+    }
+
+    /** (7) Nhân viên (không phải chủ cửa hàng) cho máy ngừng nhận khách: chủ cửa hàng được báo kèm lý do. */
+    private void lockedByStaff(Machine m, String reason) {
+        if (m.getAdminStatus() == Machine.AdminStatus.ACTIVE) return;
+        Actor.User me = Actor.user();
+        if (!me.has(Role.STAFF) || me.has(Role.OWNER)) return;
+        String state = m.getAdminStatus() == Machine.AdminStatus.MAINTENANCE ? "bảo trì"
+                : m.getAdminStatus() == Machine.AdminStatus.ERROR ? "lỗi" : "ngừng dùng";
+        notifications.notifyRole(Set.of(Role.OWNER), Notification.Type.MACHINE_LOCKED_BY_STAFF,
+                "Nhân viên chuyển máy " + m.getCode() + " sang " + state, "Lý do: " + reason + ".",
+                "/admin/machines/" + m.getCode(), NotificationService.MEDIUM,
+                "machine-locked:" + m.getId() + ":" + m.getStatusChangedAt().getEpochSecond());
     }
 
     // ---- Gói sấy thêm ----

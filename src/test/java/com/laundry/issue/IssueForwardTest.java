@@ -110,7 +110,7 @@ class IssueForwardTest {
         IssueReport r = report(IssueReport.ReporterRole.STAFF, IssueReport.Target.ADMIN, IssueReport.Status.OPEN);
         workflow.forward(r, IssueReport.Target.STORE, "Máy tại cửa hàng");
         assertThat(r.getTarget()).isEqualTo(IssueReport.Target.STORE);
-        verifyNoInteractions(notifications);
+        verify(notifications, never()).enqueue(any(), any(), any(), anyString(), anyString(), any(), anyString());
     }
 
     @Test

@@ -99,7 +99,8 @@ class MachineTimelineTest {
         when(support.snapshot(anyCollection(), any(), any())).thenReturn(new ScheduleSnapshot(busy));
         DeviceCommandService devices = mock(DeviceCommandService.class);
         when(devices.offlineMachines(anyCollection(), any())).thenReturn(offline);
-        return new AvailabilityService(machines, store, support, devices, Clock.fixed(now, ZoneOffset.UTC));
+        return new AvailabilityService(machines, store, support, devices, Clock.fixed(now, ZoneOffset.UTC),
+                com.laundry.machine.TestPricing.flat());
     }
 
     void book(Machine m, Instant from, Instant to) {

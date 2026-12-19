@@ -47,7 +47,9 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
     static final String MACHINES = "/topic/machines";
     static final String LOCKERS = "/topic/lockers";
     static final String ORDERS = "/topic/orders";
-    static final List<String> TOPICS = List.of(MACHINES, LOCKERS, ORDERS);
+    /** Có tin mới trong hộp thông báo của nhân viên / chủ cửa hàng / quản trị viên: web đọc lại số chưa đọc. */
+    static final String STAFF_INBOX = "/topic/staff-inbox";
+    static final List<String> TOPICS = List.of(MACHINES, LOCKERS, ORDERS, STAFF_INBOX);
     static final Set<Role> OPERATORS = Set.of(Role.STAFF, Role.OWNER, Role.ADMIN);
 
     private final JwtService jwt;

@@ -4,6 +4,7 @@ import com.laundry.audit.AuditService;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineAvailabilityChanged;
 import com.laundry.machine.MachineRepository;
+import com.laundry.notification.NotificationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
@@ -29,6 +30,7 @@ public class BoardFaultListener {
     private final AuditService audit;
     private final ApplicationEventPublisher publisher;
     private final Clock clock;
+    private final NotificationService notifications;
 
     @EventListener
     @Order(Ordered.LOWEST_PRECEDENCE)
@@ -49,5 +51,6 @@ public class BoardFaultListener {
         audit.system("MACHINE_STATUS_CHANGED", "machine", m.getId().toString(), reason,
                 Map.of("status", "ACTIVE"), Map.of("status", "ERROR"));
         publisher.publishEvent(new MachineAvailabilityChanged(m.getId(), false, "Máy " + m.getCode() + " báo lỗi"));
+        notifications.machineFault(m, error, "Máy đã ngừng nhận khách, cần kiểm tra rồi chạy self-test.");
     }
 }

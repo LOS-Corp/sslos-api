@@ -53,6 +53,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Set;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
@@ -239,6 +240,7 @@ public final class IssueControllers {
         private final IssueViews views;
         private final MachineRepository machines;
         private final OrderRepository orders;
+        private final IssueWorkflow workflow;
 
         @Getter
         @EqualsAndHashCode
@@ -285,6 +287,7 @@ public final class IssueControllers {
             r.setOrderId(body.getOrderId());
             r.setDescription(body.getDescription().strip());
             issues.saveAndFlush(r);
+            workflow.announce(r);
             return views.view(r);
         }
 
@@ -308,6 +311,7 @@ public final class IssueControllers {
         private final IssueReportRepository issues;
         private final MachineRepository machines;
         private final OrderRepository orders;
+        private final IssueWorkflow workflow;
 
         @Getter
         @EqualsAndHashCode
@@ -381,6 +385,7 @@ public final class IssueControllers {
             r.setMachineId(body.getMachineId());
             r.setDescription(body.getDescription().strip());
             issues.saveAndFlush(r);
+            workflow.announce(r);
             return new Created(r.getId(), reference(r.getId()), r.getTarget());
         }
     }
@@ -693,7 +698,58 @@ public final class IssueControllers {
                         "Yêu cầu của bạn được chuyển tới " + where + " để xử lý.", null,
                         "issue:" + r.getId() + ":FORWARDED:" + target + ":" + r.getVersion());
             }
+            forwarded(r, note);
             return r;
+        }
+
+        /**
+         * (3) Khách vừa gửi yêu cầu tới cửa hàng (app hoặc kiosk): lỗi máy / tủ / thiết bị thì nhân viên và chủ cửa hàng,
+         * loại khác chỉ chủ cửa hàng xem được nên chỉ chủ được báo. Yêu cầu tới Quản trị viên (ứng dụng, tài khoản) không
+         * báo: Quản trị viên chỉ nhận ticket được chuyển tới.
+         */
+        void announce(IssueReport r) {
+            if (r.getTarget() != IssueReport.Target.STORE) return;
+            Set<Role> roles = IssueReport.STAFF_CATEGORIES.contains(r.getCategory())
+                    ? Set.of(Role.STAFF, Role.OWNER) : Set.of(Role.OWNER);
+            notifications.notifyRole(roles, Notification.Type.CUSTOMER_ISSUE_NEW,
+                    "Yêu cầu mới: " + categoryLabel(r.getCategory()), "Mã " + reference(r.getId()) + ": "
+                            + shorten(r.getDescription()),
+                    "/customer-issues?status=OPEN", NotificationService.MEDIUM, "issue-new:" + r.getId());
+        }
+
+        /**
+         * (9) Ticket vừa chuyển: lên Quản trị viên thì mọi Quản trị viên được báo; về cửa hàng thì chủ cửa hàng (yêu cầu của
+         * khách mở ở màn Yêu cầu của khách, yêu cầu hỗ trợ của cửa hàng mở ở màn Hỗ trợ).
+         */
+        private void forwarded(IssueReport r, String note) {
+            boolean toAdmin = r.getTarget() == IssueReport.Target.ADMIN;
+            String link = toAdmin ? "/admin/support"
+                    : r.getReporterRole() == IssueReport.ReporterRole.CUSTOMER ? "/customer-issues?status=OPEN" : "/support";
+            notifications.notifyRole(Set.of(toAdmin ? Role.ADMIN : Role.OWNER), Notification.Type.TICKET_FORWARDED,
+                    (toAdmin ? "Ticket chuyển lên quản trị: " : "Ticket chuyển về cửa hàng: ") + categoryLabel(r.getCategory()),
+                    "Mã " + reference(r.getId()) + ". Ghi chú: " + shorten(note), link, NotificationService.MEDIUM,
+                    "ticket-forward:" + r.getId() + ":" + r.getVersion());
+        }
+
+        /** Nhãn loại yêu cầu ngắn cho tiêu đề tin; cùng câu chữ với web quản lý. */
+        static String categoryLabel(IssueReport.Category c) {
+            switch (c) {
+                case MACHINE_ERROR: return "lỗi máy";
+                case PAYMENT: return "thanh toán";
+                case LOCKER: return "tủ đồ";
+                case LAUNDRY: return "giặt hộ";
+                case SERVICE: return "dịch vụ";
+                case APP: return "ứng dụng";
+                case ACCOUNT: return "tài khoản";
+                case DEVICE: return "thiết bị";
+                case REFUND: return "hoàn tiền";
+                default: return "khác";
+            }
+        }
+
+        private static String shorten(String text) {
+            String t = text == null ? "" : text.strip().replaceAll("\\s+", " ");
+            return t.length() > 120 ? t.substring(0, 117) + "..." : t;
         }
 
         void note(IssueReport r, String text) {

@@ -67,6 +67,7 @@ public class MachineSwitchService {
     private final BookingService booking;
     private final MachineRunService runs;
     private final java.time.Clock clock;
+    private final com.laundry.machine.PriceProfileService pricing;
 
     /** Một máy đổi sang được; {@code priceDiff} > 0 là khách trả thêm, < 0 là được hoàn. */
     @Getter
@@ -247,9 +248,9 @@ public class MachineSwitchService {
             orders.saveAndFlush(o);
             return;
         }
-        Machine target = machines.findById(change.getToMachineId()).get();
         o.setTotalAmount(o.getTotalAmount() + change.getPriceDiff());
-        leg.setPriceAmount(target.getPriceVnd());
+        // P4: giá mới = giá đã chốt + tiền chênh khách vừa trả (giá máy mới theo khung giờ lúc chọn), khớp tổng đơn.
+        leg.setPriceAmount(leg.getPriceAmount() + change.getPriceDiff());
         apply(o, leg, change);
     }
 
@@ -291,6 +292,11 @@ public class MachineSwitchService {
     private List<Option> candidates(Order o, OrderLeg leg, MachineSwitch.Reason reason) {
         long current = leg.getPriceAmount();
         List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
+        // P4: giá máy mới theo khung giờ tại giờ bắt đầu mới của chặng (như apply: bây giờ hoặc giờ đã giữ, cái nào muộn hơn).
+        MachineReservation r = support.reservation(leg);
+        Instant now = clock.instant();
+        Instant startAt = r == null || r.getStartsAt().isBefore(now) ? now : r.getStartsAt();
+        com.laundry.machine.PriceProfileService.Pricer pricer = pricing.pricer();
         List<Option> result = new ArrayList<>();
         for (Machine m : sameType) {
             if (!m.usableNow()) {
@@ -299,9 +305,10 @@ public class MachineSwitchService {
             if (m.getId().equals(leg.getMachineId())) {
                 continue;
             }
+            long price = pricer.priceAt(m, startAt);
             boolean allowed;
             if (reason == MachineSwitch.Reason.BROKEN) {
-                allowed = m.getPriceVnd() <= current;
+                allowed = price <= current;
             } else {
                 allowed = m.getCapacityKg().compareTo(leg.getCapacityKg()) > 0;
             }
@@ -312,7 +319,7 @@ public class MachineSwitchService {
                 continue;
             }
             result.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                    m.getCycleMinutes(), m.getPriceVnd(), m.getPriceVnd() - current));
+                    m.getCycleMinutes(), price, price - current));
         }
         // Máy hư: cùng giá trước. Lớn hơn: rẻ nhất (gần nhất) trước.
         Comparator<Option> order;
@@ -369,7 +376,7 @@ public class MachineSwitchService {
                 continue;
             }
             result.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                    m.getCycleMinutes(), m.getPriceVnd(), 0));
+                    m.getCycleMinutes(), pricing.priceAt(m, now), 0));
         }
         // Máy nhỏ trước, cùng tải trọng thì theo mã máy.
         Collections.sort(result, new Comparator<Option>() {

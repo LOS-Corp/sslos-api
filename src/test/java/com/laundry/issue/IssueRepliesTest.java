@@ -83,7 +83,8 @@ class IssueRepliesTest {
                 log(answered.getId(), "2026-12-09T17:26:57Z", "RESOLVED", "Đã xử lý xong")));
 
         List<IssueControllers.IssueView> mine = new IssueControllers.CustomerIssueController(issues, views,
-                mock(MachineRepository.class), mock(OrderRepository.class)).mine(0, 20).getItems();
+                mock(MachineRepository.class), mock(OrderRepository.class),
+                mock(IssueControllers.IssueWorkflow.class)).mine(0, 20).getItems();
 
         assertThat(mine.get(0).getReplies()).containsExactly(
                 new IssueControllers.Reply(Instant.parse("2026-12-09T17:26:36Z"), IssueReport.Status.IN_PROGRESS, "Đang kiểm tra"),
