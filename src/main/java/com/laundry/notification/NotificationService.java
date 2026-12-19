@@ -295,27 +295,18 @@ public class NotificationService {
     }
 
     /**
-     * Cho hiện các tin trong app đã đến hạn, một giao dịch riêng: email chậm hay treo không giữ chân tin nào. PUSH: chưa có
-     * nhà cung cấp. Email gửi riêng từng thư, xem {@link #deliverEmail(UUID)}.
+     * Cho hiện các tin trong app đã đến hạn, một giao dịch riêng: email chậm hay treo không giữ chân tin nào. App Android
+     * tự đọc hộp này khi khách rời app nên đây cũng là kênh đẩy ra điện thoại. Email gửi riêng từng thư, xem
+     * {@link #deliverEmail(UUID)}.
      */
     @Transactional
     public int deliverInApp() {
-        List<Notification> due = repository.dueExcept(Notification.Channel.EMAIL, clock.instant());
+        List<Notification> due = repository.due(Notification.Channel.IN_APP, clock.instant());
+        Instant now = clock.instant();
         for (Notification n : due) {
-            Instant now = clock.instant();
             n.setAttempts(n.getAttempts() + 1);
-            switch (n.getChannel()) {
-                case IN_APP:
-                    n.setStatus(Notification.Status.SENT);
-                    n.setSentAt(now);
-                    break;
-                case PUSH:
-                    n.setStatus(Notification.Status.FAILED);
-                    n.setLastError("Chưa cấu hình nhà cung cấp PUSH");
-                    break;
-                default:
-                    break;
-            }
+            n.setStatus(Notification.Status.SENT);
+            n.setSentAt(now);
         }
         return due.size();
     }

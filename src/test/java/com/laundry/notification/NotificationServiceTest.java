@@ -56,7 +56,7 @@ class NotificationServiceTest {
     void inAppMessagesAreShownWithoutTouchingTheMailServer() {
         Notification n = emailRow();
         n.setChannel(Notification.Channel.IN_APP);
-        when(repository.dueExcept(Notification.Channel.EMAIL, NOW)).thenReturn(Collections.singletonList(n));
+        when(repository.due(Notification.Channel.IN_APP, NOW)).thenReturn(Collections.singletonList(n));
         assertThat(service.deliverInApp()).isEqualTo(1);
         assertThat(n.getStatus()).isEqualTo(Notification.Status.SENT);
         verify(email, never()).send(anyString(), any(EmailContent.class));

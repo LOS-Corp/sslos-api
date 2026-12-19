@@ -33,7 +33,12 @@ public class Notification extends AssignedIdEntity<UUID> {
         MAINTENANCE_DUE, MACHINE_LOCKED_BY_STAFF, LOCKER_OVERDUE_STORE, TICKET_FORWARDED, LAUNDRY_ORDER_NEW
     }
 
-    /** IN_APP: hộp thông báo trong app / web khách. EMAIL: gửi qua SMTP tới email tài khoản. PUSH: chưa dùng. */
+    /**
+     * IN_APP: hộp thông báo trong app / web khách; trên điện thoại Android, dịch vụ nền của app khách đọc hộp này và đơn
+     * đang chạy rồi đưa ra khay thông báo khi khách rời app (sslos-mobile {@code OrderAlertsWatcher}), nên không cần kênh
+     * đẩy riêng. EMAIL: gửi qua SMTP tới email tài khoản. PUSH: giá trị dành sẵn trong CHECK của bảng (V1) cho FCM về
+     * sau; hệ thống không tạo dòng PUSH và không có job gửi.
+     */
     public enum Channel { IN_APP, PUSH, EMAIL }
 
     public enum Status { PENDING, SENT, FAILED, CANCELLED }

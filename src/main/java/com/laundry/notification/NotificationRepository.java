@@ -24,8 +24,8 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
     Page<Notification> unreadInbox(UUID userId, Pageable pageable);
 
     @Query("select n from Notification n where n.status = com.laundry.notification.Notification.Status.PENDING\n"
-            + "  and n.channel <> :channel and n.scheduledAt <= :now order by n.scheduledAt limit 200\n")
-    List<Notification> dueExcept(Notification.Channel channel, Instant now);
+            + "  and n.channel = :channel and n.scheduledAt <= :now order by n.scheduledAt limit 200\n")
+    List<Notification> due(Notification.Channel channel, Instant now);
 
     @Query("select n.id from Notification n where n.status = com.laundry.notification.Notification.Status.PENDING\n"
             + "  and n.channel = :channel and n.scheduledAt <= :now order by n.scheduledAt limit 200\n")
