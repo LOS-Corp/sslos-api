@@ -33,7 +33,15 @@ public final class MachineDtos {
         private final Machine.Type type;
         private final BigDecimal capacityKg;
         private final int cycleMinutes;
+        /** Giá gốc một lượt của máy (trang quản lý máy sửa giá qua trường này); null = máy chưa đặt giá. */
         private final Long priceVnd;
+        /**
+         * H7: giá khách trả nếu bắt đầu lúc server trả lời (đã áp khung giờ của bảng giá; không có khung thì bằng
+         * {@code priceVnd}); null khi máy chưa đặt giá.
+         */
+        private final Long priceNowVnd;
+        /** H7: nhãn khung giờ đang áp lúc trả lời (vd "Thấp điểm"); null khi đang giá gốc hoặc máy chưa đặt giá. */
+        private final String priceLabel;
         private final boolean autoDosing;
         private final Machine.AdminStatus adminStatus;
         private final String statusReason;
@@ -58,6 +66,13 @@ public final class MachineDtos {
         private final long version;
 
         public MachineView(UUID id, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean autoDosing, Machine.AdminStatus adminStatus, String statusReason, MachineStatusResolver.DisplayStatus displayStatus, boolean online, String deviceId, Integer remainingSeconds, Instant busyUntil, int displayOrder, List<PackView> timePacks, UUID priceProfileId, String priceProfileName, Machine.DeploymentStatus deploymentStatus, Instant lastSelfTestAt, Boolean lastSelfTestPassed, Instant maintenanceSince, long version) {
+            this(id, code, displayName, type, capacityKg, cycleMinutes, priceVnd, autoDosing, adminStatus, statusReason,
+                    displayStatus, online, deviceId, remainingSeconds, busyUntil, displayOrder, timePacks, priceProfileId,
+                    priceProfileName, deploymentStatus, lastSelfTestAt, lastSelfTestPassed, maintenanceSince, version, priceVnd,
+                    null);
+        }
+
+        public MachineView(UUID id, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, Long priceVnd, boolean autoDosing, Machine.AdminStatus adminStatus, String statusReason, MachineStatusResolver.DisplayStatus displayStatus, boolean online, String deviceId, Integer remainingSeconds, Instant busyUntil, int displayOrder, List<PackView> timePacks, UUID priceProfileId, String priceProfileName, Machine.DeploymentStatus deploymentStatus, Instant lastSelfTestAt, Boolean lastSelfTestPassed, Instant maintenanceSince, long version, Long priceNowVnd, String priceLabel) {
             this.id = id;
             this.code = code;
             this.displayName = displayName;
@@ -82,6 +97,8 @@ public final class MachineDtos {
             this.lastSelfTestPassed = lastSelfTestPassed;
             this.maintenanceSince = maintenanceSince;
             this.version = version;
+            this.priceNowVnd = priceNowVnd;
+            this.priceLabel = priceNowVnd == null ? null : priceLabel;
             this.openFaultReports = 0;
             this.lastFaultReportedAt = null;
         }
@@ -111,6 +128,8 @@ public final class MachineDtos {
             this.lastSelfTestPassed = v.lastSelfTestPassed;
             this.maintenanceSince = v.maintenanceSince;
             this.version = v.version;
+            this.priceNowVnd = v.priceNowVnd;
+            this.priceLabel = v.priceLabel;
             this.openFaultReports = openFaultReports;
             this.lastFaultReportedAt = openFaultReports > 0 ? lastFaultReportedAt : null;
         }
@@ -120,12 +139,15 @@ public final class MachineDtos {
             return new MachineView(this, openFaultReports, lastFaultReportedAt);
         }
 
-        static MachineView of(Machine m, MachineStatusResolver.Live live, List<PackView> packs, String profileName) {
+        /** {@code now}: giá của máy tại thời điểm trả lời (H7), từ {@code PriceProfileService.quote}/{@code Pricer.quote}. */
+        static MachineView of(Machine m, MachineStatusResolver.Live live, List<PackView> packs, String profileName,
+                              TimePricing.Applied now) {
             return new MachineView(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
                     m.getPriceVnd(), m.isAutoDosing(), m.getAdminStatus(), m.getStatusReason(), live.getStatus(),
                     live.isOnline(), live.getDeviceId(), live.getRemainingSeconds(), live.getBusyUntil(), m.getDisplayOrder(),
                     packs, m.getPriceProfileId(), profileName, m.getDeploymentStatus(), m.getLastSelfTestAt(),
-                    m.getLastSelfTestPassed(), m.getMaintenanceSince(), m.getVersion());
+                    m.getLastSelfTestPassed(), m.getMaintenanceSince(), m.getVersion(),
+                    now == null ? m.getPriceVnd() : now.getPriceVnd(), now == null ? null : now.getLabel());
         }
     }
 

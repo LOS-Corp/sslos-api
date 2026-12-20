@@ -134,18 +134,35 @@ public class AvailabilityService {
         private final Long listPriceVnd;
         /** P4: nhãn khung giờ đang áp; null = giá gốc. */
         private final String priceLabel;
+        /**
+         * Hạ-2 (A1): chỉ {@code GET /api/orders/{id}/reschedule-options} đặt; true = đổi đơn sang giờ này sẽ bị từ chối vì
+         * giá khác giá đã chốt (cùng quy tắc với {@link BookingService#priceChanges}). Các API khác luôn false.
+         */
+        private final boolean priceDiffers;
 
         public Start(Instant start, Instant checkInBy, Instant freeUntil) {
             this(start, checkInBy, freeUntil, null, null, null);
         }
 
         public Start(Instant start, Instant checkInBy, Instant freeUntil, Long priceVnd, Long listPriceVnd, String priceLabel) {
+            this(start, checkInBy, freeUntil, priceVnd, listPriceVnd, priceLabel, false);
+        }
+
+        public Start(Instant start, Instant checkInBy, Instant freeUntil, Long priceVnd, Long listPriceVnd, String priceLabel,
+                     boolean priceDiffers) {
             this.start = start;
             this.checkInBy = checkInBy;
             this.freeUntil = freeUntil;
             this.priceVnd = priceVnd;
             this.listPriceVnd = listPriceVnd;
             this.priceLabel = priceLabel;
+            this.priceDiffers = priceDiffers;
+        }
+
+        /** Bản sao với cờ {@link #priceDiffers}. */
+        public Start withPriceDiffers(boolean differs) {
+            return differs == priceDiffers ? this
+                    : new Start(start, checkInBy, freeUntil, priceVnd, listPriceVnd, priceLabel, differs);
         }
     }
 

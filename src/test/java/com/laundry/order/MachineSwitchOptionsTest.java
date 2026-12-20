@@ -104,6 +104,32 @@ class MachineSwitchOptionsTest {
         List<MachineSwitchService.Option> options = switches.options(o.getId(), 1, MachineSwitch.Reason.UPSIZE, who);
         assertThat(codes(options)).containsExactly("W03");
         assertThat(options.get(0).getPriceDiff()).isEqualTo(10_000);
+        // Không khung giờ: giá gốc = giá áp, không nhãn (H7).
+        assertThat(options.get(0).getListPriceVnd()).isEqualTo(40_000L);
+        assertThat(options.get(0).getPriceLabel()).isNull();
+    }
+
+    /** H7: máy mới đang trong khung giờ giảm giá: giá áp, giá gốc và nhãn khung tại giờ bắt đầu mới của chặng. */
+    @Test
+    void optionsCarryTheListPriceAndLabelOfTheTimeSlot() {
+        UUID offPeak = UUID.randomUUID();
+        bigger.setPriceProfileId(offPeak);
+        // Giờ bắt đầu mới = giờ đã giữ, 10:30 giờ Việt Nam.
+        MachineSwitchService priced = new MachineSwitchService(mock(MachineSwitchRepository.class), orders, legs,
+                machines, support, reassignment, devices, mock(PaymentService.class),
+                mock(NotificationService.class), mock(com.laundry.issue.IssueReportRepository.class),
+                mock(OrderEventLog.class), mock(BookingService.class), mock(MachineRunService.class),
+                Clock.fixed(NOW, ZoneOffset.UTC), com.laundry.machine.TestPricing.with(List.of(
+                        com.laundry.machine.TestPricing.slot(offPeak, null, "10:00", "12:00", 50, "Thấp điểm")),
+                        "Asia/Ho_Chi_Minh"));
+
+        List<MachineSwitchService.Option> options = priced.options(o.getId(), 1, MachineSwitch.Reason.UPSIZE, who);
+
+        assertThat(codes(options)).containsExactly("W03");
+        assertThat(options.get(0).getPriceVnd()).isEqualTo(20_000);
+        assertThat(options.get(0).getListPriceVnd()).isEqualTo(40_000L);
+        assertThat(options.get(0).getPriceLabel()).isEqualTo("Thấp điểm");
+        assertThat(options.get(0).getPriceDiff()).isEqualTo(-10_000);
     }
 
     /** Mọi máy cùng loại đều bận hoặc mất kết nối thì không còn máy nào để đổi. */

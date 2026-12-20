@@ -819,15 +819,56 @@ public class BookingService {
     }
 
     /**
+     * Quy tắc dùng chung của {@link #requireSamePrice} và cờ {@code priceDiffers} trong lịch đổi giờ: true = chặng
+     * {@code leg} chuyển sang máy {@code m} bắt đầu lúc {@code newStart} sẽ bị từ chối vì giá khác giá đã chốt. Cùng máy mà
+     * giá ở giờ mới bằng giá ở giờ cũ (chủ chỉ đổi giá gốc sau khi đặt) thì không tính là khác giá (UAT G32).
+     */
+    static boolean priceChanges(OrderLeg leg, Machine m, Instant newStart,
+                                java.util.function.BiFunction<Machine, Instant, Long> priceAt) {
+        long atNew = priceAt.apply(m, newStart);
+        if (atNew == leg.getPriceAmount()) return false;
+        boolean sameMachine = m.getId().equals(leg.getMachineId());
+        return !(sameMachine && atNew == priceAt.apply(m, leg.getPlannedStartAt()));
+    }
+
+    /**
+     * Hạ-2 (A1): đánh dấu {@code priceDiffers} cho từng giờ trong lịch đổi giờ của đơn {@code o}, giữ nguyên máy của đơn.
+     * Đơn giặt + sấy: giờ chặng sấy suy từ {@link Timeline#dryerAfterWash} như lúc đổi giờ; khác giá ở bất kỳ chặng nào thì
+     * đánh dấu. Không ẩn giờ nào.
+     */
+    public AvailabilityService.MachineDay markPriceChanges(Order o, List<OrderLeg> legs, AvailabilityService.MachineDay day) {
+        if (legs.isEmpty() || (day.getNow() == null && day.getStarts().isEmpty())) return day;
+        List<Machine> chosen = new ArrayList<>();
+        for (OrderLeg leg : legs) {
+            Optional<Machine> m = machines.findById(leg.getMachineId());
+            if (!m.isPresent() || m.get().getPriceVnd() == null) return day; // máy chưa có giá: không đánh dấu, đổi giờ tự báo lỗi
+            chosen.add(m.get());
+        }
+        OrderPolicy p = support.policy(o);
+        com.laundry.machine.PriceProfileService.Pricer pricer = pricing.pricer();
+        java.util.function.Function<AvailabilityService.Start, AvailabilityService.Start> mark = st -> {
+            if (st == null) return null;
+            for (int i = 0; i < legs.size(); i++) {
+                if (priceChanges(legs.get(i), chosen.get(i), window(chosen, i, st.getStart(), p).getStart(), pricer::priceAt)) {
+                    return st.withPriceDiffers(true);
+                }
+            }
+            return st;
+        };
+        List<AvailabilityService.Start> starts = new ArrayList<>();
+        for (AvailabilityService.Start st : day.getStarts()) starts.add(mark.apply(st));
+        return new AvailabilityService.MachineDay(day.getMachine(), day.getDate(), day.getHoldMinutes(), day.getMessage(),
+                mark.apply(day.getNow()), starts, day.getFree());
+    }
+
+    /**
      * Đổi giờ giữ nguyên tiền: giá của máy tại giờ mới phải bằng giá đã chốt. Cùng máy mà giá ở giờ mới bằng giá ở giờ cũ
      * (chỉ chủ đổi giá gốc sau khi đặt) thì vẫn giữ giá đã chốt (UAT G32). Giờ mới rơi vào khung giá khác thì từ chối.
      */
     private void requireSamePrice(OrderLeg leg, Machine m, Instant newStart) {
-        long atNew = pricing.priceAt(m, newStart);
-        if (atNew == leg.getPriceAmount()) return;
+        if (!priceChanges(leg, m, newStart, pricing::priceAt)) return;
         boolean sameMachine = m.getId().equals(leg.getMachineId());
         long atOld = pricing.priceAt(m, leg.getPlannedStartAt());
-        if (sameMachine && atNew == atOld) return;
         if (sameMachine || atOld == leg.getPriceAmount()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khung giờ mới có giá khác, hủy đơn và đặt lại");
         }

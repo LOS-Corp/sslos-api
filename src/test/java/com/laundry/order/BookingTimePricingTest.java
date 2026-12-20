@@ -218,4 +218,84 @@ class BookingTimePricingTest {
         assertThat(leg.getPriceAmount()).isEqualTo(30_000);
         verify(support).move(eq(leg), eq(washer.getId()), eq(later), any());
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Hạ-2 (A1): priceChanges dùng chung cho requireSamePrice và cờ priceDiffers của reschedule-options
+    // ---------------------------------------------------------------------------------------------
+
+    private final com.laundry.machine.PriceProfileService pricing = TestPricing.with(slots, "Asia/Ho_Chi_Minh");
+
+    /** Chặng giặt đã chốt 24.000 đ lúc 08:30 (khung "Sáng sớm" 80%). */
+    private OrderLeg lockedWashLeg() {
+        OrderLeg leg = new OrderLeg();
+        leg.setLegNo(1);
+        leg.setMachineType(Machine.Type.WASHER);
+        leg.setMachineId(washer.getId());
+        leg.setPriceAmount(24_000);
+        leg.setPlannedStartAt(vn("2026-12-21T08:30"));
+        return leg;
+    }
+
+    @Test
+    void priceChangesIsFalseWithinTheSamePriceSlot() {
+        assertThat(BookingService.priceChanges(lockedWashLeg(), washer, vn("2026-12-21T08:00"), pricing::priceAt)).isFalse();
+    }
+
+    @Test
+    void priceChangesIsTrueWhenTheNewTimeFallsIntoADifferentPrice() {
+        assertThat(BookingService.priceChanges(lockedWashLeg(), washer, vn("2026-12-21T10:00"), pricing::priceAt)).isTrue();
+    }
+
+    @Test
+    void priceChangesIgnoresAListPriceChangeOnTheSameMachine() {
+        // UAT G32: chốt 30.000 đ lúc 10:00; chủ tăng giá gốc lên 35.000 đ; 11:00 cùng máy vẫn coi là cùng giá.
+        OrderLeg leg = lockedWashLeg();
+        leg.setPriceAmount(30_000);
+        leg.setPlannedStartAt(vn("2026-12-21T10:00"));
+        washer.setPriceVnd(35_000L);
+        assertThat(BookingService.priceChanges(leg, washer, vn("2026-12-21T11:00"), pricing::priceAt)).isFalse();
+        // ... nhưng sang khung "Sáng sớm" (28.000 đ) thì khác giá.
+        assertThat(BookingService.priceChanges(leg, washer, vn("2026-12-21T08:00"), pricing::priceAt)).isTrue();
+    }
+
+    @Test
+    void priceChangesIsTrueForAnotherMachineWithADifferentPrice() {
+        Machine other = machine("W2", Machine.Type.WASHER, 35_000L, null);
+        OrderLeg leg = lockedWashLeg();
+        leg.setPriceAmount(30_000);
+        leg.setPlannedStartAt(vn("2026-12-21T10:00"));
+        assertThat(BookingService.priceChanges(leg, other, vn("2026-12-21T11:00"), pricing::priceAt)).isTrue();
+    }
+
+    @Test
+    void rescheduleOptionsFlagTimesWhoseWashOrDryLegChangesPrice() {
+        // Đơn giặt + sấy chốt lúc 07:30: giặt 24.000 đ (Sáng sớm), sấy bắt đầu 08:13 giá gốc 40.000 đ.
+        Order o = new Order();
+        o.setService(Order.Service.WASH_DRY);
+        OrderLeg wash = lockedWashLeg();
+        wash.setPlannedStartAt(vn("2026-12-21T07:30"));
+        OrderLeg dry = new OrderLeg();
+        dry.setLegNo(2);
+        dry.setMachineType(Machine.Type.DRYER);
+        dry.setMachineId(dryer.getId());
+        dry.setPriceAmount(40_000);
+        dry.setPlannedStartAt(vn("2026-12-21T08:13"));
+        AvailabilityService.Start same = start(vn("2026-12-21T07:00"));   // sấy 07:43: giá gốc -> cùng giá
+        AvailabilityService.Start dryPeak = start(vn("2026-12-21T08:30")); // sấy 09:13: "Cao điểm" -> khác giá
+        AvailabilityService.Start washList = start(vn("2026-12-21T10:00")); // giặt ngoài "Sáng sớm" -> khác giá
+        AvailabilityService.MachineDay day = new AvailabilityService.MachineDay(option(washer), NOW.atZone(VN).toLocalDate(),
+                63, null, same, List.of(dryPeak, washList), List.of());
+
+        AvailabilityService.MachineDay marked = booking.markPriceChanges(o, List.of(wash, dry), day);
+
+        assertThat(marked.getNow().isPriceDiffers()).isFalse();
+        assertThat(marked.getStarts()).extracting(AvailabilityService.Start::isPriceDiffers).containsExactly(true, true);
+        assertThat(marked.getStarts()).extracting(AvailabilityService.Start::getStart)
+                .containsExactly(dryPeak.getStart(), washList.getStart());
+        assertThat(day.getStarts().get(0).isPriceDiffers()).isFalse();
+    }
+
+    private static AvailabilityService.Start start(Instant t) {
+        return new AvailabilityService.Start(t, t.plusSeconds(600), null);
+    }
 }

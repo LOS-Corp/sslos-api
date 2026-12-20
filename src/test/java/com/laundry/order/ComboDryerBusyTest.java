@@ -234,7 +234,37 @@ class ComboDryerBusyTest {
         assertThat(r.getUntil()).isEqualTo(PREVIOUS_FREE);
         assertThat(r.getMessage()).isEqualTo("Máy số D1 đang bận, rảnh lúc 10:12");
         assertThat(r.getAlternatives()).extracting(CheckInService.Alternative::getCode).containsExactly("D2");
+        // Không khung giờ: giá gốc = giá áp, không nhãn (H7).
+        assertThat(r.getAlternatives().get(0).getPriceVnd()).isEqualTo(40_000);
+        assertThat(r.getAlternatives().get(0).getListPriceVnd()).isEqualTo(40_000L);
+        assertThat(r.getAlternatives().get(0).getPriceLabel()).isNull();
         verify(activation, never()).activate(any(), any(), any(), any(), any(), anyInt());
+    }
+
+    /** H7: máy thay thế đang trong khung giờ giảm giá: giá áp lúc này, giá gốc và nhãn khung. */
+    @Test
+    void alternativesCarryTheListPriceAndLabelOfTheTimeSlot() {
+        UUID offPeak = UUID.randomUUID();
+        d2.setPriceProfileId(offPeak);
+        CheckInService priced = new CheckInService(orders, machines, mock(UserRepository.class), support, activation,
+                reassignment, mock(PaymentService.class), commands, mock(AuditService.class), mock(FoundItemRepository.class),
+                mock(FoundItemLocker.class), events, mock(DrumCheckService.class), clock,
+                com.laundry.machine.TestPricing.with(List.of(
+                        com.laundry.machine.TestPricing.slot(offPeak, null, "08:00", "12:00", 50, "Thấp điểm")),
+                        "Asia/Ho_Chi_Minh"));
+        wash.setStatus(OrderLeg.Status.AWAITING_UNLOAD);
+        dryR.setStartsAt(NOW.plus(Duration.ofMinutes(30)));
+        dryR.setEndsAt(NOW.plus(Duration.ofMinutes(95)));
+        dryer.setStartDeadlineAt(NOW.plus(Duration.ofMinutes(35)));
+        when(reassignment.samePriceFree(o, dryer)).thenReturn(List.of(d2));
+
+        CheckInService.Result r = priced.staffActivate(o.getId(), "Kiosk lỗi, khách tới quầy");
+
+        assertThat(r.getAlternatives()).hasSize(1);
+        CheckInService.Alternative a = r.getAlternatives().get(0);
+        assertThat(a.getPriceVnd()).isEqualTo(20_000);
+        assertThat(a.getListPriceVnd()).isEqualTo(40_000L);
+        assertThat(a.getPriceLabel()).isEqualTo("Thấp điểm");
     }
 
     /** Quét vé khi máy sấy đã trống sớm: kéo khoảng giữ lên và mở luôn, đủ giờ chuyển đồ. */

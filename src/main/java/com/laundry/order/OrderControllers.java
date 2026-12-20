@@ -279,14 +279,15 @@ public final class OrderControllers {
         }
 
         @GetMapping("/api/orders/{id}/reschedule-options")
-        @Operation(summary = "Đổi giờ: giờ đặt được trong một ngày của chính máy trong đơn (giặt + sấy: giờ của máy giặt)")
+        @Operation(summary = "Đổi giờ: giờ đặt được trong một ngày của chính máy trong đơn (giặt + sấy: giờ của máy giặt); priceDiffers = giờ có giá khác giá đã chốt, đổi sang sẽ bị từ chối")
         public AvailabilityService.MachineDay rescheduleOptions(@PathVariable UUID id, @RequestParam LocalDate date) {
             Order o = owned(id);
             if (o.getService() == Order.Service.LAUNDRY) throw new BusinessException(ErrorCode.RESCHEDULE_NOT_ALLOWED);
             List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
             UUID washer = firstMachineOfType(ls, com.laundry.machine.Machine.Type.WASHER);
             UUID dryer = firstMachineOfType(ls, com.laundry.machine.Machine.Type.DRYER);
-            return availability.rescheduleDay(o.getService(), date, washer != null ? washer : dryer, dryer, o.getId());
+            return booking.markPriceChanges(o, ls,
+                    availability.rescheduleDay(o.getService(), date, washer != null ? washer : dryer, dryer, o.getId()));
         }
 
         @PostMapping("/api/orders/{id}/reschedule")

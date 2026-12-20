@@ -80,10 +80,19 @@ public class MachineSwitchService {
         private final Machine.Type type;
         private final BigDecimal capacityKg;
         private final int cycleMinutes;
+        /** Giá khách trả trên máy này (đã áp khung giờ tại giờ bắt đầu mới của chặng). */
         private final long priceVnd;
         private final long priceDiff;
+        /** H7: giá gốc của máy trước khung giờ; bằng {@code priceVnd} khi không có khung. */
+        private final Long listPriceVnd;
+        /** H7: nhãn khung giờ đang áp (vd "Thấp điểm"); null khi giá gốc. */
+        private final String priceLabel;
 
         public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, long priceVnd, long priceDiff) {
+            this(machineId, code, displayName, type, capacityKg, cycleMinutes, priceVnd, priceDiff, priceVnd, null);
+        }
+
+        public Option(UUID machineId, String code, String displayName, Machine.Type type, BigDecimal capacityKg, int cycleMinutes, long priceVnd, long priceDiff, Long listPriceVnd, String priceLabel) {
             this.machineId = machineId;
             this.code = code;
             this.displayName = displayName;
@@ -92,6 +101,8 @@ public class MachineSwitchService {
             this.cycleMinutes = cycleMinutes;
             this.priceVnd = priceVnd;
             this.priceDiff = priceDiff;
+            this.listPriceVnd = listPriceVnd;
+            this.priceLabel = priceLabel;
         }
     }
 
@@ -305,7 +316,8 @@ public class MachineSwitchService {
             if (m.getId().equals(leg.getMachineId())) {
                 continue;
             }
-            long price = pricer.priceAt(m, startAt);
+            com.laundry.machine.TimePricing.Applied quote = pricer.quote(m, startAt);
+            long price = quote.getPriceVnd();
             boolean allowed;
             if (reason == MachineSwitch.Reason.BROKEN) {
                 allowed = price <= current;
@@ -319,7 +331,7 @@ public class MachineSwitchService {
                 continue;
             }
             result.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                    m.getCycleMinutes(), price, price - current));
+                    m.getCycleMinutes(), price, price - current, quote.getListPriceVnd(), quote.getLabel()));
         }
         // Máy hư: cùng giá trước. Lớn hơn: rẻ nhất (gần nhất) trước.
         Comparator<Option> order;
@@ -375,8 +387,9 @@ public class MachineSwitchService {
             if (!snap.free(m.getId(), now, end, o.getId())) {
                 continue;
             }
+            com.laundry.machine.TimePricing.Applied quote = pricing.quote(m, now);
             result.add(new Option(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(),
-                    m.getCycleMinutes(), pricing.priceAt(m, now), 0));
+                    m.getCycleMinutes(), quote.getPriceVnd(), 0, quote.getListPriceVnd(), quote.getLabel()));
         }
         // Máy nhỏ trước, cùng tải trọng thì theo mã máy.
         Collections.sort(result, new Comparator<Option>() {

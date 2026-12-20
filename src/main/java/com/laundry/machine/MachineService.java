@@ -48,6 +48,7 @@ public class MachineService {
     private final EquipmentUsage usage;
     private final Clock clock;
     private final NotificationService notifications;
+    private final PriceProfileService pricing;
 
     public Machine get(UUID id) {
         Optional<Machine> found = machines.findById(id);
@@ -89,12 +90,15 @@ public class MachineService {
             for (Machine m : all) ids.add(m.getId());
             faults = issues.openMachineFaults(ids);
         }
+        // H7: giá đang áp lúc trả lời, một bảng giá theo giờ cho cả danh sách.
+        PriceProfileService.Pricer pricer = pricing.pricer();
+        Instant now = clock.instant();
         List<MachineView> result = new ArrayList<>();
         for (Machine m : all) {
             MachineStatusResolver.Live machineLive = live.get(m.getId());
             List<PackView> machinePacks = packViews(m);
             String profileName = names.get(m.getPriceProfileId());
-            result.add(withFaults(MachineView.of(m, machineLive, machinePacks, profileName), faults.get(m.getId())));
+            result.add(withFaults(MachineView.of(m, machineLive, machinePacks, profileName, pricer.quote(m, now)), faults.get(m.getId())));
         }
         return result;
     }
@@ -109,7 +113,8 @@ public class MachineService {
                 profileName = profile.get().getName();
             }
         }
-        return withFaults(MachineView.of(m, statusResolver.resolve(m), packViews(m), profileName),
+        return withFaults(MachineView.of(m, statusResolver.resolve(m), packViews(m), profileName,
+                pricing.quote(m, clock.instant())),
                 issues.openMachineFaults(List.of(id)).get(id));
     }
 

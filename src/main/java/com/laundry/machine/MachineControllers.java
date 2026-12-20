@@ -33,7 +33,9 @@ public final class MachineControllers {
         private final MachineService service;
 
         @GetMapping("/api/public/machines")
-        @Operation(summary = "Máy đang phục vụ: số hiệu, sức chứa, giá, trạng thái hiện tại")
+        @Operation(summary = "Máy đang phục vụ: số hiệu, sức chứa, giá, trạng thái hiện tại",
+                description = "priceVnd: giá gốc; priceNowVnd: giá đang áp lúc trả lời theo khung giờ (null khi máy chưa có giá); "
+                        + "priceLabel: nhãn khung giờ đang áp (null khi giá gốc).")
         public List<MachineView> list() {
             return service.listPublic();
         }

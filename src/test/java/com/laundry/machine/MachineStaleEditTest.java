@@ -30,7 +30,7 @@ class MachineStaleEditTest {
             mock(DryerTimePackRepository.class), mock(MachineReservationRepository.class), resolver, issues,
             mock(AuditService.class), mock(ApplicationEventPublisher.class), mock(JdbcTemplate.class),
             mock(RealtimePublisher.class), mock(EquipmentUsage.class), Clock.systemUTC(),
-            mock(com.laundry.notification.NotificationService.class));
+            mock(com.laundry.notification.NotificationService.class), TestPricing.flat());
     private final Machine m = washer();
 
     MachineStaleEditTest() {

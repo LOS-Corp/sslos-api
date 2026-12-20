@@ -80,12 +80,23 @@ public class CheckInService {
     public static final class Alternative {
         private final UUID machineId;
         private final String code;
+        /** Giá khách trả trên máy này lúc này (đã áp khung giờ). */
         private final long priceVnd;
+        /** H7: giá gốc trước khung giờ; bằng {@code priceVnd} khi không có khung. */
+        private final Long listPriceVnd;
+        /** H7: nhãn khung giờ đang áp (vd "Thấp điểm"); null khi giá gốc. */
+        private final String priceLabel;
 
         public Alternative(UUID machineId, String code, long priceVnd) {
+            this(machineId, code, priceVnd, priceVnd, null);
+        }
+
+        public Alternative(UUID machineId, String code, long priceVnd, Long listPriceVnd, String priceLabel) {
             this.machineId = machineId;
             this.code = code;
             this.priceVnd = priceVnd;
+            this.listPriceVnd = listPriceVnd;
+            this.priceLabel = priceLabel;
         }
     }
 
@@ -449,7 +460,8 @@ public class CheckInService {
         com.laundry.machine.PriceProfileService.Pricer pricer = pricing.pricer();
         for (Machine m : reassignment.samePriceFree(o, leg)) {
             // P4: giá theo khung giờ lúc này.
-            result.add(new Alternative(m.getId(), m.getCode(), pricer.priceAt(m, now)));
+            com.laundry.machine.TimePricing.Applied quote = pricer.quote(m, now);
+            result.add(new Alternative(m.getId(), m.getCode(), quote.getPriceVnd(), quote.getListPriceVnd(), quote.getLabel()));
         }
         return result;
     }
