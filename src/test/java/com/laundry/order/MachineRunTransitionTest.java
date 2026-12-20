@@ -186,4 +186,62 @@ class MachineRunTransitionTest {
         verify(legs, never()).onMachine(any(), any());
         verify(legs, never()).lock(any());
     }
+
+    /** Hạ-3 H2: bo mất kết nối nhưng máy vẫn chạy (firmware không dừng máy khi mất mạng): lượt chờ tới giờ dự kiến xong. */
+    @Test
+    void lostLinkKeepsTheLegRunningUntilTheExpectedEnd() {
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(600));
+        leg.setExpectedEndAt(NOW.plusSeconds(300));
+        when(commands.link(washer.getId())).thenReturn(DeviceCommandService.Link.LOST);
+        runs.linkLost(leg.getId());
+        assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.RUNNING);
+        assertThat(leg.getInterruptionReason()).isNull();
+    }
+
+    /** Vừa quá giờ dự kiến xong: còn trong ân hạn gửi lại tin xong, vẫn chờ. */
+    @Test
+    void lostLinkJustPastTheExpectedEndStillWaits() {
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(1860));
+        leg.setExpectedEndAt(NOW.minusSeconds(MachineRunService.LINK_LOST_END_GRACE.getSeconds() - 1));
+        when(commands.link(washer.getId())).thenReturn(DeviceCommandService.Link.LOST);
+        runs.linkLost(leg.getId());
+        assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.RUNNING);
+    }
+
+    /** Quá giờ dự kiến xong hết ân hạn mà bo vẫn im lặng: gián đoạn với lý do chưa xác nhận được máy đã xong. */
+    @Test
+    void lostLinkPastTheExpectedEndAndTheGraceInterruptsTheLeg() {
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(1920));
+        leg.setExpectedEndAt(NOW.minusSeconds(MachineRunService.LINK_LOST_END_GRACE.getSeconds()));
+        when(commands.link(washer.getId())).thenReturn(DeviceCommandService.Link.LOST);
+        runs.linkLost(leg.getId());
+        assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.INTERRUPTED);
+        assertThat(leg.getInterruptionReason()).isEqualTo(MachineRunService.LINK_LOST);
+        assertThat(leg.getFinishedAt()).isEqualTo(NOW);
+    }
+
+    /** Mới rớt mạng (đang nối lại) thì không đụng tới lượt, kể cả đã quá giờ dự kiến xong. */
+    @Test
+    void reconnectingLinkIsNotLost() {
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(3600));
+        leg.setExpectedEndAt(NOW.minusSeconds(1800));
+        when(commands.link(washer.getId())).thenReturn(DeviceCommandService.Link.RECONNECTING);
+        runs.linkLost(leg.getId());
+        assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.RUNNING);
+    }
+
+    /** Bo nối lại và gửi lại tin xong của lượt vẫn đang chờ: chặng xong bình thường, không gián đoạn. */
+    @Test
+    void completedResentAfterTheLinkReturnsFinishesTheWaitingLeg() {
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(1900));
+        leg.setExpectedEndAt(NOW.minusSeconds(100));
+        runs.onEvent(new DeviceEvents.Event("board-w01", washer.getId(), null, "STATE_CHANGED",
+                json("{\"phase\":\"COMPLETED\",\"runId\":\"" + leg.getId() + "\"}")));
+        assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
+    }
 }

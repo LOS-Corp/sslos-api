@@ -547,17 +547,27 @@ public class MachineRunService {
     // Job
     // ==================================================================================
 
+    /** Lý do gián đoạn khi bo mất kết nối mà quá giờ dự kiến xong vẫn không báo gì. */
+    public static final String LINK_LOST = "Máy mất kết nối, chưa xác nhận được máy đã xong";
+    /** Chờ thêm bấy nhiêu sau giờ dự kiến xong (bo gửi lại tin xong ngay khi có mạng; đồng hồ hai bên lệch chút ít). */
+    static final Duration LINK_LOST_END_GRACE = DeviceCommandService.RECONNECT_GRACE;
+
     /**
-     * Bo mất kết nối hẳn khi máy đang chạy (cháy bo, mất điện lâu, mất mạng): không còn ai báo máy xong. Bo tự dừng máy khi
-     * mất mạng nên lượt coi là gián đoạn, trừ khi lần cuối bo báo đã sắp xong (UAT G5).
+     * Bo mất kết nối hẳn khi máy đang chạy (mất mạng, mất điện lâu, cháy bo). Bo không dừng máy khi mất mạng (firmware
+     * wifi-6.4 / dryer-wifi-4.4): chu trình chạy tiếp và tin xong được gửi lại khi có mạng, nên lượt vẫn RUNNING tới giờ dự
+     * kiến xong. Bo nối lại báo xong thì xong; báo đã tắt rồi bật lại thì {@link #onSnapshot} xử lý như mất điện. Chỉ khi
+     * quá giờ dự kiến xong thêm {@link #LINK_LOST_END_GRACE} mà vẫn im lặng mới ghi gián đoạn: không ai xác nhận được máy
+     * đã xong, nhân viên kiểm lồng, khách chạy lại miễn phí hoặc bỏ lượt (UAT G5, Hạ-3 H2).
      */
     @Transactional
     public void linkLost(UUID legId) {
         OrderLeg leg = lockOrNull(legId);
         if (leg == null || leg.getStatus() != OrderLeg.Status.RUNNING || leg.getStartedAt() == null
                 || commands.link(leg.getMachineId()) != DeviceCommandService.Link.LOST) return;
-        if (DeviceRestart.nearEnd(true, leg.getExpectedEndAt(), leg.getUpdatedAt(), clock.instant())) finish(leg);
-        else interrupted(leg, "Máy mất kết nối khi đang chạy");
+        Instant end = leg.getExpectedEndAt() != null ? leg.getExpectedEndAt()
+                : leg.getStartedAt().plus(Duration.ofMinutes(leg.getCycleMinutes() + leg.getExtraMinutes()));
+        if (end.plus(LINK_LOST_END_GRACE).isAfter(clock.instant())) return;
+        interrupted(leg, LINK_LOST);
     }
 
     /** Hết thời hạn bấm START (chặng đầu): khách quét lại QR được tới hết ân hạn (§8.3). */

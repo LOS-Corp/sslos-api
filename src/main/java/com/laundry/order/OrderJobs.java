@@ -87,7 +87,7 @@ public class OrderJobs {
                 runs.activateDryerIfDue(id);
             }
         });
-        // Trước "offline": máy giặt mất kết nối thì lượt gián đoạn, không mở máy sấy.
+        // Trước "offline": máy giặt mất kết nối quá giờ dự kiến xong mà không báo gì thì lượt gián đoạn, không mở máy sấy.
         List<UUID> running = new ArrayList<>();
         for (OrderLeg l : legs.withStatus(OrderLeg.Status.RUNNING)) {
             running.add(l.getId());
