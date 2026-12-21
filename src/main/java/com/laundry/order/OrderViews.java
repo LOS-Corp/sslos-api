@@ -37,6 +37,7 @@ public class OrderViews {
     private final com.laundry.assisted.LaundryViews laundryViews;
     private final VoucherService vouchers;
     private final UserRepository users;
+    private final com.laundry.device.DeviceCommandService devices;
 
     @Getter
     @EqualsAndHashCode
@@ -66,10 +67,16 @@ public class OrderViews {
         private final boolean drumCheckPending;
         /** Lượt chưa chạy mà lồng máy còn đồ của khách trước: đơn đang chờ nhân viên dọn (hoặc chờ máy khác trống). */
         private final boolean drumBlocked;
+        /**
+         * Lượt chưa chạy mà máy đang mất kết nối (bo rớt hoặc đang chờ nối lại): lượt vẫn được giữ, máy tự mở khi có mạng
+         * lại hoặc lượt được chuyển sang máy khác trống.
+         */
+        private final boolean machineLinkDown;
 
         public LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, String machineName, long priceAmount, int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt, Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, int extraMinutes, String interruptionReason, /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
-                          Instant unloadDeadlineAt, boolean drumCheckPending, boolean drumBlocked) {
+                          Instant unloadDeadlineAt, boolean drumCheckPending, boolean drumBlocked, boolean machineLinkDown) {
             this.drumBlocked = drumBlocked;
+            this.machineLinkDown = machineLinkDown;
             this.drumCheckPending = drumCheckPending;
             this.legNo = legNo;
             this.machineType = machineType;
@@ -340,7 +347,8 @@ public class OrderViews {
                     l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
                     l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
                     l.getInterruptionReason(), unloadDeadline(l, unloadMinutes), drumCheckPending(l),
-                    l.notStarted() && blocked.contains(l.getMachineId())));
+                    l.notStarted() && blocked.contains(l.getMachineId()),
+                    l.notStarted() && com.laundry.device.DeviceCommandService.Link.down(devices.link(l.getMachineId()))));
         }
         IntentView pendingView = IntentView.of(pending);
         List<ReceiptView> receipts = new ArrayList<>();

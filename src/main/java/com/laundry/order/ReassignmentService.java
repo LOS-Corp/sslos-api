@@ -104,6 +104,17 @@ public class ReassignmentService {
         if (moveToFree(o, leg, "Máy " + code + " mất kết nối")) {
             return true;
         }
+        announceOfflineHold(o, leg);
+        return false;
+    }
+
+    /**
+     * Báo khách một lần (theo chặng + máy) rằng lượt vẫn được giữ trong lúc máy mất kết nối; đơn có thêm event
+     * MACHINE_OFFLINE_HOLD nếu chưa có. Gọi lại không báo trùng.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void announceOfflineHold(Order o, OrderLeg leg) {
+        String code = machineCode(leg.getMachineId());
         boolean comboDryer = o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2;
         String body = comboDryer
                 ? "Lượt sấy của đơn " + o.getCode() + " vẫn được giữ. Máy tự mở khi có mạng lại hoặc khi có máy sấy khác trống."
@@ -116,7 +127,6 @@ public class ReassignmentService {
             events.record(o.getId(), "MACHINE_OFFLINE_HOLD", o.getStatus(), o.getStatus(),
                     Map.of("legNo", leg.getLegNo(), "machine", code));
         }
-        return false;
     }
 
     /** Khách đã tới mà lồng còn đồ, không có máy khác: đơn được giữ chờ nhân viên dọn tối đa bấy nhiêu phút. */

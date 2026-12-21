@@ -163,6 +163,21 @@ public class MachineRunService {
         remindEnding(o, leg, now);
         events.record(o.getId(), "LEG_RUNNING", before, o.getStatus(), Map.of("legNo", leg.getLegNo(),
                 "machine", machineCode(leg), "expectedEnd", leg.getExpectedEndAt().toString()));
+        if (o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2) washerEmptiedByDryerStart(o);
+    }
+
+    /**
+     * Giặt + sấy: máy sấy đã chạy nghĩa là khách đã chuyển đồ khỏi máy giặt. Chặng giặt còn chờ lấy đồ thì xong như khách
+     * bấm "Đã lấy hết đồ": nhả máy ngay, không việc kiểm lồng, không nhắc hết giờ lấy đồ.
+     */
+    private void washerEmptiedByDryerStart(Order o) {
+        for (OrderLeg washer : legs.findByOrderIdOrderByLegNo(o.getId())) {
+            if (washer.getLegNo() != 1 || washer.getStatus() != OrderLeg.Status.AWAITING_UNLOAD) continue;
+            notifications.cancelUnloadReminders(o.getId());
+            events.record(o.getId(), "UNLOADED_BY_CUSTOMER", o.getStatus(), o.getStatus(),
+                    Map.of("legNo", washer.getLegNo(), "machine", machineCode(washer), "via", "DRYER_START"));
+            completeUnload(washer.getId(), true);
+        }
     }
 
     /** Hẹn tin "còn 5 phút" theo giờ xong hiện tại; tin đã hẹn theo giờ cũ bị hủy (mua thêm phút sấy, UAT G30). */
@@ -297,9 +312,12 @@ public class MachineRunService {
         runEnded(o, leg);
         notifications.cancelCycleReminders(o.getId());
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
+        // Máy giặt của giặt + sấy: đồ sang máy sấy, hạn là hạn START máy sấy (báo riêng khi máy sấy mở), không phải hạn lấy đồ.
         notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
-                "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.getUnloadMinutes() + " phút."
-                        + (washerOfCombo(o, leg) ? "" : checkoutRewardHint()), null, "DONE:" + leg.getLegNo());
+                washerOfCombo(o, leg)
+                        ? "Máy " + machineCode(leg) + " đã giặt xong. Mời chuyển đồ sang máy sấy; máy sấy sẽ báo khi sẵn sàng."
+                        : "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.getUnloadMinutes() + " phút." + checkoutRewardHint(),
+                null, "DONE:" + leg.getLegNo());
         // Khách thường ra ngoài trong lúc máy chạy: nhắc lần nữa trước khi hết giờ lấy đồ (máy giặt của đơn giặt + sấy
         // thì đã có nhắc chuyển đồ sang máy sấy).
         Instant unloadEnd = now.plus(Duration.ofMinutes(p.getUnloadMinutes()));
@@ -746,7 +764,11 @@ public class MachineRunService {
             Instant needed = Timeline.endAfterStart(deadline.isAfter(shortest) ? deadline : shortest, dryer.getCycleMinutes(), 0, p);
             boolean fits = !needed.isAfter(r.getEndsAt()) || support.snapshot(List.of(dryer.getMachineId()), r.getEndsAt(), needed)
                     .free(dryer.getMachineId(), r.getEndsAt(), needed, o.getId());
-            if (fits && now.isBefore(r.getEndsAt())) return;
+            if (fits && now.isBefore(r.getEndsAt())) {
+                // Giữ lượt chờ máy nối lại: báo khách một lần để khỏi đứng chờ máy sấy không mở (UAT H2 combo ca 4).
+                reassignment.announceOfflineHold(o, dryer);
+                return;
+            }
             reassignment.reassign(o, dryer, "Máy sấy " + machineCode(dryer) + " mất kết nối");
             return;
         }
