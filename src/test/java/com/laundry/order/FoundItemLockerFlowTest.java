@@ -128,6 +128,7 @@ class FoundItemLockerFlowTest extends OrderFlowTestBase {
     private void boardReplies(String type, String extra) {
         DeviceCommandService.Spec spec = lastCommand();
         DeviceCommand cmd = new DeviceCommand();
+        cmd.setDeviceId("ESP-0000000000F1"); // cùng bo với tin trả lời bên dưới (KT-24)
         cmd.setLockerAssignmentId(spec.getLockerAssignmentId());
         cmd.setPayload(mapper.writeValueAsString(spec.getFields()));
         when(devices.find(spec.getId())).thenReturn(cmd);
@@ -493,7 +494,7 @@ class FoundItemLockerFlowTest extends OrderFlowTestBase {
         FoundItemService.StaffView called = found.markCalled(v.getId());
         assertThat(called.getCalledAt()).isNotNull();
         assertThat(called.getCalledByName()).isEqualTo("Khách G1");
-        assertThat(checkIn.find(null, o.getCode(), "4567").getId()).isEqualTo(o.getId());
+        assertThat(checkIn.find(UUID.randomUUID(), null, o.getCode(), "4567").getId()).isEqualTo(o.getId());
     }
 
     @Test

@@ -21,11 +21,15 @@ import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -304,9 +308,30 @@ public class DeviceCommandService {
         hub.send(deviceId, DeviceFrame.NETWORK, mapper.writeValueAsString(Map.of("action", action)));
     }
 
-    /** Lệnh đã gửi mà không thấy trả lời sau 1 phút: TIMEOUT. */
+    /**
+     * Lệnh đã gửi mà không thấy trả lời sau 1 phút: TIMEOUT. Trả về các lệnh STOP thất lạc mà máy có thể vẫn chạy (SC-26);
+     * bo đã báo máy không chạy thì chỉ mất tin ack, không tính.
+     */
     @Transactional
-    public int timeoutStale() {
-        return commands.timeoutOlderThan(clock.instant().minusSeconds(60));
+    public List<DeviceCommand> timeoutStale() {
+        Instant before = clock.instant().minusSeconds(60);
+        List<DeviceCommand> lostStops = new ArrayList<>();
+        for (DeviceCommand c : commands.findByCommandTypeAndStatusAndSentAtBefore("STOP", DeviceCommand.Status.SENT, before)) {
+            if (commands.timeout(c.getId()) == 1 && !reportedStopped(c.getDeviceId())) lostStops.add(c);
+        }
+        commands.timeoutOlderThan(before);
+        return lostStops;
+    }
+
+    /** Bản trạng thái gần nhất của bo nói rõ máy không chạy. */
+    private boolean reportedStopped(String deviceId) {
+        Optional<Device> d = devices.findById(deviceId);
+        if (!d.isPresent() || d.get().getLastStatus() == null) return false;
+        try {
+            JsonNode running = mapper.readTree(d.get().getLastStatus()).path("running");
+            return running.isBoolean() && !running.asBoolean();
+        } catch (JacksonException e) {
+            return false;
+        }
     }
 }

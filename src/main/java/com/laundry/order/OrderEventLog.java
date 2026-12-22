@@ -12,8 +12,10 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** Lịch sử vòng đời đơn (order_events, chỉ thêm). */
@@ -91,7 +93,11 @@ public class OrderEventLog {
         }
     }
 
-    /** Diễn biến cho khách: không lộ tên nhân viên. */
+    /** Sự kiện kỹ thuật của tủ, máy chỉ cho cửa hàng, không hiện trong diễn biến của khách. */
+    private static final Set<String> STAFF_ONLY = Set.of("LOCKER_AUTH_DEVICE_MISMATCH", "LOCKER_DOOR_LEFT_OPEN",
+            "MACHINE_RUNNING_INTO_NEXT_BOOKING");
+
+    /** Diễn biến cho khách: không lộ tên nhân viên, không có sự kiện kỹ thuật {@link #STAFF_ONLY}. */
     public List<EventView> history(UUID orderId) {
         return history(orderId, false);
     }
@@ -122,6 +128,12 @@ public class OrderEventLog {
                 return new EventView(eventType, fromStatus, toStatus, data, actorType, at, rs.getString(7), rs.getString(8));
             }
         };
-        return jdbc.query(sql, eventMapper, orderId);
+        List<EventView> all = jdbc.query(sql, eventMapper, orderId);
+        if (withActors) return all;
+        List<EventView> visible = new ArrayList<>();
+        for (EventView e : all) {
+            if (!STAFF_ONLY.contains(e.getType())) visible.add(e);
+        }
+        return visible;
     }
 }

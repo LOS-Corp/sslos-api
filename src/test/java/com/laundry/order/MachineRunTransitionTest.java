@@ -26,8 +26,10 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -139,6 +141,49 @@ class MachineRunTransitionTest {
         assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.INTERRUPTED);
         assertThat(leg.getInterruptionReason()).contains("Cửa mở khi đang quay");
         assertThat(washer.getAdminStatus()).isEqualTo(Machine.AdminStatus.ERROR);
+    }
+
+    private void stillRunning(boolean running, String status) {
+        when(legs.lockOnMachine(any(), any())).thenReturn(leg.getStatus() == OrderLeg.Status.RUNNING ? List.of(leg) : List.of());
+        runs.onSnapshot(new DeviceEvents.Snapshot("board-w01", washer.getId(), null, "status",
+                json("{\"status\":\"" + status + "\",\"running\":" + running + ",\"runId\":\"" + leg.getId() + "\",\"machineId\":\"W01\"}")));
+    }
+
+    /** SC-26: lượt đã dừng / đã xong mà máy vẫn chạy đúng lượt đó (lệnh STOP thất lạc) thì gửi STOP lại. */
+    @Test
+    void machineStillRunningAnEndedLegIsStoppedAgain() {
+        for (OrderLeg.Status s : List.of(OrderLeg.Status.AWAITING_UNLOAD, OrderLeg.Status.DONE,
+                OrderLeg.Status.INTERRUPTED, OrderLeg.Status.CANCELLED)) {
+            clearInvocations(commands);
+            leg.setStatus(s);
+            stillRunning(true, "RUNNING");
+            verify(commands).trySend(any(), argThat(x -> "STOP".equals(x.getType()) && leg.getId().equals(x.getOrderLegId())));
+            assertThat(leg.getStatus()).isEqualTo(s);
+        }
+    }
+
+    /** SC-26: lượt đang chạy, hoặc vừa có STOP trong 30 giây, thì không gửi; máy đã đứng sau khi xong cũng không. */
+    @Test
+    void runningLegsAndFreshStopsAreLeftAlone() {
+        leg.setStatus(OrderLeg.Status.RUNNING);
+        leg.setStartedAt(NOW.minusSeconds(600));
+        stillRunning(true, "RUNNING");
+        leg.setStatus(OrderLeg.Status.AWAITING_UNLOAD);
+        stillRunning(false, "COMPLETED");
+        stillRunning(false, "ERROR");
+        assertThat(washer.getAdminStatus()).isEqualTo(Machine.AdminStatus.ACTIVE);
+        when(commands.stopSentSince(any(), any())).thenReturn(true);
+        stillRunning(true, "RUNNING");
+        verify(commands, never()).trySend(any(), any());
+    }
+
+    /** SC-26: máy đang khởi động (tin STARTED chưa tới) không bị STOP nhầm; lượt chuyển sang đang chạy như trước. */
+    @Test
+    void aStartingMachineIsNotStopped() {
+        leg.setStatus(OrderLeg.Status.ACTIVATED);
+        stillRunning(true, "RUNNING");
+        verify(commands, never()).trySend(any(), any());
+        assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.RUNNING);
     }
 
     /** KIO-16: máy sấy xong thì báo "lượt kết thúc" để đóng phiếu mua thêm phút đang chờ trả. */

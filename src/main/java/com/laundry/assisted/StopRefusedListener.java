@@ -9,12 +9,15 @@ import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.machine.MachineReservation;
 import com.laundry.machine.MachineReservationRepository;
+import com.laundry.notification.NotificationService;
 import com.laundry.order.BookingSupport;
 import com.laundry.order.Order;
 import com.laundry.order.OrderEventLog;
 import com.laundry.order.OrderLeg;
 import com.laundry.order.OrderLegRepository;
+import com.laundry.order.OrderPolicy;
 import com.laundry.order.OrderRepository;
+import com.laundry.order.Timeline;
 import com.laundry.realtime.RealtimePublisher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.event.EventListener;
@@ -54,6 +57,7 @@ public class StopRefusedListener {
     private final LaundryMachineRunRepository runs;
     private final BookingSupport support;
     private final OrderEventLog events;
+    private final NotificationService notifications;
     private final RealtimePublisher realtime;
     private final JdbcTemplate jdbc;
     private final Clock clock;
@@ -88,7 +92,35 @@ public class StopRefusedListener {
         leg.setStatus(OrderLeg.Status.RUNNING);
         leg.setFinishedAt(null);
         leg.setInterruptionReason(null);
+        notifications.cancelUnloadReminders(o.getId());
+        holdWhileRunning(o, leg);
         return true;
+    }
+
+    /**
+     * Lúc dừng, khoảng giữ máy đã rút về giờ dừng + lấy đồ + dọn; máy còn quay thì giữ lại tới lúc lượt xong thật + lấy đồ +
+     * dọn. Khách sau đã đặt chen vào thì giữ tới sát giờ của họ và ghi vào đơn để nhân viên xử lý.
+     */
+    private void holdWhileRunning(Order o, OrderLeg leg) {
+        OrderPolicy p = support.policy(o);
+        Instant now = clock.instant();
+        Instant wanted = Timeline.endAfterFinish(now, p);
+        if (leg.getStartedAt() != null) {
+            wanted = later(wanted, Timeline.endAfterStart(leg.getStartedAt(), leg.getCycleMinutes(), leg.getExtraMinutes(), p));
+        }
+        // Giờ xong bo báo gần nhất, khi muộn hơn giờ tính theo chu trình.
+        if (leg.getExpectedEndAt() != null) wanted = later(wanted, Timeline.endAfterFinish(leg.getExpectedEndAt(), p));
+        MachineReservation r = support.reservation(leg);
+        if (!wanted.isAfter(r.getEndsAt()) || support.tryResize(leg, r.getStartsAt(), wanted)) return;
+        Instant end = untilNext(r.getMachineId(), r.getId(), now, wanted);
+        if (end != null && end.isAfter(r.getEndsAt())) support.tryResize(leg, r.getStartsAt(), end);
+        events.record(o.getId(), "MACHINE_RUNNING_INTO_NEXT_BOOKING", o.getStatus(), o.getStatus(),
+                Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg.getMachineId()),
+                        "heldUntil", r.getEndsAt().toString(), "neededUntil", wanted.toString()));
+    }
+
+    private static Instant later(Instant a, Instant b) {
+        return a.isAfter(b) ? a : b;
     }
 
     /** Mẻ giặt hộ vừa hủy / hoàn thành (lệnh dừng của giặt hộ không ghi lượt): mở lại mẻ và khoảng giữ máy. */
@@ -151,8 +183,12 @@ public class StopRefusedListener {
     }
 
     private void notice(Order o, UUID machineId) {
-        Optional<Machine> m = machines.findById(machineId);
         events.record(o.getId(), "MACHINE_STOP_REFUSED", o.getStatus(), o.getStatus(),
-                Map.of("machine", m.isPresent() ? m.get().getCode() : "?", "reason", STOP_AT_MACHINE));
+                Map.of("machine", machineCode(machineId), "reason", STOP_AT_MACHINE));
+    }
+
+    private String machineCode(UUID machineId) {
+        Optional<Machine> m = machines.findById(machineId);
+        return m.isPresent() ? m.get().getCode() : "?";
     }
 }

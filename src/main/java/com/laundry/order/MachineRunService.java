@@ -267,7 +267,8 @@ public class MachineRunService {
 
     /**
      * Bo nối lại và báo một lượt ở đây đã ghi gián đoạn, đã bỏ hoặc đã chuyển máy (UAT G5): còn chạy thì dừng hẳn, báo lỗi
-     * thì máy chờ nhân viên kiểm tra. Lượt giữ nguyên kết quả đã ghi.
+     * thì máy chờ nhân viên kiểm tra. Lượt đã dừng / đã xong mà máy vẫn quay (lệnh STOP thất lạc, SC-26) cũng dừng lại. Lượt
+     * giữ nguyên kết quả đã ghi.
      */
     private void strayRun(DeviceEvents.Snapshot e, boolean running, String status, Instant now) {
         UUID runId = uuid(e.getBody().path("runId").asString(null));
@@ -275,14 +276,15 @@ public class MachineRunService {
         Optional<OrderLeg> found = legs.findById(runId);
         if (!found.isPresent()) return;
         OrderLeg leg = found.get();
-        boolean over = leg.getStatus() == OrderLeg.Status.INTERRUPTED || leg.getStatus() == OrderLeg.Status.CANCELLED;
+        boolean over = leg.getStatus() == OrderLeg.Status.INTERRUPTED || leg.getStatus() == OrderLeg.Status.CANCELLED
+                || running && !leg.notStarted() && leg.getStatus() != OrderLeg.Status.RUNNING;
         if (!over && leg.getMachineId().equals(e.getMachineId())) return;
         if (!running) {
             machineFault(e.getMachineId(), e.getBody().path("error").asString("Máy báo lỗi"));
         } else if (!commands.stopSentSince(leg.getId(), now.minusSeconds(30))) {
             commands.trySend(new DeviceCommandService.Target(e.getDeviceId(), e.getBody().path("machineId").asString("")),
                     new DeviceCommandService.Spec("STOP", Map.of(), DeviceCommand.Source.SYSTEM,
-                            "Lượt đã kết thúc khi máy mất kết nối", leg.getId(), null, null));
+                            "Lượt đã kết thúc mà máy vẫn chạy", leg.getId(), null, null));
         }
     }
 

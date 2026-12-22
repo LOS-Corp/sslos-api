@@ -37,6 +37,9 @@ public interface NotificationRepository extends JpaRepository<Notification, UUID
             + "  and n.type in :types\n")
     int cancelPending(UUID orderId, List<Notification.Type> types);
 
+    /** Đã có tin vận hành loại này cho cùng sự việc (đầu khóa chống trùng) sau mốc {@code after}. */
+    boolean existsByTypeAndDedupeKeyStartingWithAndScheduledAtAfter(Notification.Type type, String keyPrefix, Instant after);
+
     @Modifying
     @Query("update Notification n set n.readAt = :at where n.id = :id and n.userId = :userId and n.readAt is null")
     int markRead(UUID id, UUID userId, Instant at);

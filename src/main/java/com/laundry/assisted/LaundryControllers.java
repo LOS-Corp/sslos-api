@@ -195,7 +195,7 @@ public final class LaundryControllers {
             return views.view(o, true);
         }
 
-        /** Kết quả khách tự mở ngăn. {@code compartment} có thể khác ngăn lúc đặt: tủ cũ mất kết nối thì đổi ngăn. */
+        /** Kết quả khách tự mở ngăn. {@code compartment} có thể khác ngăn lúc đặt: ngăn cũ không dùng được thì đổi ngăn. */
         @Getter
         @EqualsAndHashCode
         @ToString

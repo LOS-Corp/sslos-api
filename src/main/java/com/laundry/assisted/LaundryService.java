@@ -575,7 +575,10 @@ public class LaundryService {
         try {
             lookup = findTicket(ticketToken, orderCode, phoneLast4, otp);
         } catch (BusinessException e) {
-            if (typed && e.code() == ErrorCode.NOT_FOUND) codeThrottle.failed(kioskId);
+            if (typed && e.code() == ErrorCode.NOT_FOUND) {
+                if (otp != null && !otp.isBlank()) codeThrottle.failed(kioskId);
+                else codeThrottle.failedAtLocker(kioskId, LockerCodeThrottle.guess(orderCode, phoneLast4));
+            }
             throw e;
         }
         if (typed) codeThrottle.succeeded(kioskId);
@@ -653,12 +656,17 @@ public class LaundryService {
                 return new LockerScan(LockerOutcome.EXPIRED, o, a.getPurpose(), compartment, a.getValidUntil(), null,
                         "Đã hết giờ gửi đồ, mời gặp nhân viên");
             }
-            // Tủ giữ ngăn mất kết nối sau khi đặt: đổi sang ngăn trống ở tủ khác, khách vẫn dùng vé đang cầm.
-            if (allocator.moveToOnlineLocker(a)) {
+            // Ngăn không dùng được sau khi đặt (tủ mất kết nối, ngăn ngừng dùng, tủ bảo trì): đổi sang ngăn trống khác, khách
+            // vẫn dùng vé đang cầm.
+            if (allocator.moveToUsableCompartment(a)) {
                 String from = compartment;
                 compartment = allocator.place(a.getCompartmentId()).label();
                 events.record(o.getId(), "LOCKER_COMPARTMENT_CHANGED", o.getStatus(), o.getStatus(),
                         Map.of("from", from, "to", compartment));
+            } else if (a.getOpenCount() == 0 && allocator.outOfService(a.getCompartmentId())) {
+                // Hết ngăn để đổi: không mời khách bỏ đồ vào ngăn hỏng.
+                return new LockerScan(LockerOutcome.LOCKER_PROBLEM, o, a.getPurpose(), compartment, null, null,
+                        "Ngăn " + compartment + " đang ngừng dùng và tủ đã hết ngăn trống, mời gặp nhân viên");
             }
             return openForScan(o, a, OPEN_DROP_OFF, kioskId, compartment, "Ngăn " + compartment
                     + " đã mở, mời bỏ đồ vào rồi đóng cửa");
@@ -809,6 +817,7 @@ public class LaundryService {
         Optional<LockerAssignment> found = assignments.findById(cmd.getLockerAssignmentId());
         if (!found.isPresent()) return;
         if (found.get().getPurpose() == LockerAssignment.Purpose.FOUND_ITEM) return; // order.FoundItemLocker lo phần này
+        if (fromOtherBoard(cmd, e, found.get().getOrderId(), events)) return;
         // Đơn trước, phiếu ngăn sau: cùng thứ tự với quét vé và xác nhận ở kiosk để hai bên không chờ nhau (UAT G71).
         Order o = orders.lock(found.get().getOrderId()).get();
         LockerAssignment a = assignments.lock(found.get().getId()).get();
@@ -850,6 +859,21 @@ public class LaundryService {
             default:
                 break;
         }
+    }
+
+    /**
+     * KT-24: tin của tủ phải đến từ đúng bo đã nhận lệnh mở. Bo khác (bo giả, bo gắn nhầm tủ) gửi lại accessId thì bỏ qua,
+     * ghi cảnh báo và sự kiện kỹ thuật vào đơn. Trả true khi phải bỏ qua.
+     */
+    public static boolean fromOtherBoard(DeviceCommand cmd, DeviceEvents.Auth e, UUID orderId, OrderEventLog events) {
+        if (java.util.Objects.equals(cmd.getDeviceId(), e.getDeviceId())) return false;
+        log.warn("[LOCKER] {} from {} ignored: command {} was sent to {}", e.getType(), e.getDeviceId(), cmd.getId(),
+                cmd.getDeviceId());
+        if (orderId != null) {
+            events.device(orderId, "LOCKER_AUTH_DEVICE_MISMATCH", e.getDeviceId(),
+                    Map.of("type", String.valueOf(e.getType()), "expectedDevice", cmd.getDeviceId()));
+        }
+        return true;
     }
 
     // ==================================================================================
@@ -1376,7 +1400,10 @@ public class LaundryService {
             throw BusinessException.notFound("ngăn tủ");
         }
         com.laundry.locker.LockerCompartment c = foundCompartment.get();
-        if (!"ACTIVE".equals(c.getAdminStatus())) throw new BusinessException(ErrorCode.ORDER_STATE, "Ngăn đang ngừng dùng");
+        // Ngăn ngừng dùng vẫn mở được để lấy đồ còn trong ngăn hoặc kiểm tra, sửa; chỉ không cất đồ vào (KT-11).
+        if (action == CompartmentAction.RETURN && !"ACTIVE".equals(c.getAdminStatus())) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Ngăn đang ngừng dùng");
+        }
         Optional<LockerAssignment> held = assignments.findFirstByCompartmentIdAndActiveTrue(c.getId());
         switch (action) {
             case COLLECT: {

@@ -128,14 +128,21 @@ public class LockerAllocator {
         return online;
     }
 
+    /** Ngăn đang ngừng dùng, hoặc tủ của ngăn đang bảo trì / ngừng dùng (người đặt, không phải mất kết nối). */
+    public boolean outOfService(UUID compartmentId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select c.admin_status <> 'ACTIVE' or l.admin_status <> 'ACTIVE'\n"
+                + "from locker_compartments c join lockers l on l.id = c.locker_id where c.id = ?\n", Boolean.class, compartmentId));
+    }
+
     /**
-     * Ngăn đang giữ nằm ở tủ mất kết nối: chuyển phiếu sang ngăn trống ở tủ đang kết nối, vé QR giữ nguyên. Chỉ dùng cho
-     * phiếu chưa từng mở ngăn (ngăn cũ chắc chắn chưa có đồ). Trả về false khi tủ đang giữ vẫn kết nối hoặc không còn ngăn
-     * nào để chuyển.
+     * Ngăn đang giữ không dùng được (tủ mất kết nối, ngăn ngừng dùng, tủ bảo trì): chuyển phiếu sang ngăn trống ở tủ đang
+     * kết nối, vé QR giữ nguyên. Chỉ dùng cho phiếu chưa từng mở ngăn (ngăn cũ chắc chắn chưa có đồ). Trả về false khi ngăn
+     * đang giữ vẫn dùng được hoặc không còn ngăn nào để chuyển.
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean moveToOnlineLocker(LockerAssignment a) {
-        if (a.getOpenCount() > 0 || devices.isLockerOnline(place(a.getCompartmentId()).getLockerId())) return false;
+    public boolean moveToUsableCompartment(LockerAssignment a) {
+        if (a.getOpenCount() > 0) return false;
+        if (!outOfService(a.getCompartmentId()) && devices.isLockerOnline(place(a.getCompartmentId()).getLockerId())) return false;
         UUID[] chosen = firstOnline(freePerLocker());
         if (chosen == null) return false;
         UUID old = a.getCompartmentId();

@@ -49,6 +49,19 @@ class OrderHistoryActorTest {
         assertThat(row.view().getActorRole()).isEqualTo("STAFF");
     }
 
+    /** KT-13, KT-24: sự kiện kỹ thuật của tủ chỉ cửa hàng thấy. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void customerHistoryHidesTechnicalLockerEvents() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        OrderEventLog log = new OrderEventLog(jdbc, mock(ObjectMapper.class), mock(RealtimePublisher.class));
+        List<OrderEventLog.EventView> rows = List.of("LOCKER_OPENED", "LOCKER_DOOR_LEFT_OPEN", "LOCKER_AUTH_DEVICE_MISMATCH").stream()
+                .map(t -> new OrderEventLog.EventView(t, null, null, null, "DEVICE", Instant.EPOCH)).toList();
+        when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class))).thenReturn(rows);
+        assertThat(log.history(UUID.randomUUID())).extracting(OrderEventLog.EventView::getType).containsExactly("LOCKER_OPENED");
+        assertThat(log.history(UUID.randomUUID(), true)).hasSize(3);
+    }
+
     @Test
     void customerHistoryHidesNames() throws Exception {
         EventRow row = read(false);

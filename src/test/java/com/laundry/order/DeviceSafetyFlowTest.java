@@ -325,6 +325,38 @@ class DeviceSafetyFlowTest extends OrderFlowTestBase {
         assertThat(after.getFinishedAt()).isNull();
     }
 
+    /** Bản vá SC-26: nhân viên dừng làm khoảng giữ máy rút lại; bo từ chối thì khoảng giữ dài lại đủ cho lượt còn chạy. */
+    @Test
+    void aStoppedLegTheBoardCouldNotStopHoldsTheMachineUntilItReallyEnds() {
+        OrderLeg l = stoppedLeg();
+        ackStop(stopCommand(l.getId()), false);
+        OrderLeg after = legs.findById(l.getId()).get();
+        assertThat(after.getStatus()).isEqualTo(OrderLeg.Status.RUNNING);
+        assertThat(support.reservation(after).getEndsAt()).isEqualTo(Timeline.endAfterStart(after.getStartedAt(),
+                after.getCycleMinutes(), after.getExtraMinutes(), support.policy(orders.findById(after.getOrderId()).get())));
+    }
+
+    @Test
+    void theNextBookingIsKeptWhenAStoppedLegRunsOn() {
+        OrderLeg l = stoppedLeg();
+        MachineReservation next = support.reserve(w1.getId(), in(20), in(80));
+        ackStop(stopCommand(l.getId()), false);
+        OrderLeg after = legs.findById(l.getId()).get();
+        assertThat(after.getStatus()).isEqualTo(OrderLeg.Status.RUNNING);
+        assertThat(support.reservation(after).getEndsAt()).isEqualTo(next.getStartsAt());
+        assertThat(jdbc.queryForObject("select count(*) from order_events where order_id = ?"
+                + " and event_type = 'MACHINE_RUNNING_INTO_NEXT_BOOKING'", Integer.class, l.getOrderId())).isEqualTo(1);
+    }
+
+    /** Lượt vừa bắt đầu 2 phút thì bị dừng: khoảng giữ còn tới 10 phút nữa. */
+    private OrderLeg stoppedLeg() {
+        Order o = order(Order.Service.WASH, in(-10));
+        OrderLeg l = leg(o, 1, w1, OrderLeg.Status.AWAITING_UNLOAD, -10, 10);
+        l.setStartedAt(in(-2));
+        l.setFinishedAt(Instant.now());
+        return l;
+    }
+
     @Test
     void aStoreFaultLegStaysInterruptedButTheMachineStaysHeldAfterTheRerunMoved() {
         Order o = order(Order.Service.WASH, in(-40));

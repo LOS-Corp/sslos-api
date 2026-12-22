@@ -39,6 +39,8 @@ public class LockerCodeThrottle {
     private static final class State {
         private final Deque<Instant> failures = new ArrayDeque<>();
         private Instant lockedUntil;
+        /** Mã đơn + 4 số cuối vừa sai ở màn tủ; xem {@link #failedAtLocker}. */
+        private String lockerGuess;
     }
 
     /** Ném {@link ErrorCode#TOO_MANY_REQUESTS} khi kiosk đang bị khóa nhập mã. */
@@ -73,6 +75,37 @@ public class LockerCodeThrottle {
                 s.failures.clear();
             }
         }
+    }
+
+    /** Khóa so sánh của một lần nhập mã đơn + 4 số cuối. */
+    public static String guess(String orderCode, String phoneLast4) {
+        return orderCode.trim().toUpperCase() + ":" + phoneLast4;
+    }
+
+    /**
+     * Sai mã đơn + 4 số cuối ở màn tủ (/locker/scan). Kiosk tra tiếp cùng mã đó ở /lookup (khách tới lấy đồ để quên), nên nhớ
+     * lại để {@link #failedAtCheckIn} không tính một lần gõ thành hai lần sai.
+     */
+    public void failedAtLocker(UUID kioskId, String guess) {
+        failed(kioskId);
+        State s = kioskId == null ? null : states.get(kioskId);
+        if (s == null) return;
+        synchronized (s) {
+            s.lockerGuess = guess;
+        }
+    }
+
+    /** Sai mã đơn + 4 số cuối ở luồng tự phục vụ; đúng mã vừa bị tính ở màn tủ thì bỏ qua một lần. */
+    public void failedAtCheckIn(UUID kioskId, String guess) {
+        State s = kioskId == null ? null : states.get(kioskId);
+        if (s != null) {
+            synchronized (s) {
+                boolean counted = guess.equals(s.lockerGuess);
+                s.lockerGuess = null;
+                if (counted) return;
+            }
+        }
+        failed(kioskId);
     }
 
     /** Tra đúng: xóa đếm của kiosk. */

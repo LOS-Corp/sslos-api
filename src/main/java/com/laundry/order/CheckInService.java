@@ -1,5 +1,6 @@
 package com.laundry.order;
 
+import com.laundry.assisted.LockerCodeThrottle;
 import com.laundry.audit.AuditService;
 import com.laundry.common.Phones;
 import com.laundry.common.Reasons;
@@ -138,13 +139,36 @@ public class CheckInService {
     private final DrumCheckService drums;
     private final Clock clock;
     private final com.laundry.machine.PriceProfileService pricing;
+    private final LockerCodeThrottle codeThrottle;
 
     /** Đơn đã đóng: vé không còn mở được máy. */
     private static final Set<Order.Status> CLOSED = EnumSet.of(Order.Status.COMPLETED, Order.Status.CANCELLED,
             Order.Status.NO_SHOW, Order.Status.EXPIRED);
 
+    /**
+     * Tìm đơn khách đưa ở kiosk ({@link #lookup}). Mã nhập tay bị chặn đoán theo kiosk, chung bộ đếm với luồng giặt hộ
+     * ({@link LockerCodeThrottle}); quét QR thì không.
+     */
+    public Order find(UUID kioskId, String qrToken, String code, String phoneLast4) {
+        if (qrToken != null && !qrToken.isBlank()) return lookup(qrToken, code, phoneLast4);
+        codeThrottle.check(kioskId);
+        Order o;
+        try {
+            o = lookup(qrToken, code, phoneLast4);
+        } catch (BusinessException e) {
+            if (e.code() == ErrorCode.NOT_FOUND) {
+                codeThrottle.failedAtCheckIn(kioskId, LockerCodeThrottle.guess(code, phoneLast4));
+            } else if (e.code() == ErrorCode.LAUNDRY_ORDER) {
+                codeThrottle.succeeded(kioskId); // đúng mã và số điện thoại, chỉ là đơn giặt hộ
+            }
+            throw e;
+        }
+        codeThrottle.succeeded(kioskId);
+        return o;
+    }
+
     /** Tìm đơn theo QR, hoặc mã đơn + 4 số cuối điện thoại (§8.1, mất điện thoại). */
-    public Order find(String qrToken, String code, String phoneLast4) {
+    private Order lookup(String qrToken, String code, String phoneLast4) {
         if (qrToken != null && !qrToken.isBlank()) {
             Optional<Order> byQr = orders.findByQrTokenHash(QrCodes.hash(qrToken));
             if (!byQr.isPresent()) {
@@ -184,7 +208,7 @@ public class CheckInService {
     @Transactional
     public Result scan(UUID kioskId, String qrToken, String code, String phoneLast4) {
         support.lockSchedule();
-        Order o = orders.lock(find(qrToken, code, phoneLast4).getId()).get();
+        Order o = orders.lock(find(kioskId, qrToken, code, phoneLast4).getId()).get();
         // Khách quay lại nhận đồ bỏ quên thường mang vé của đơn đã xong: cho xem đồ đang giữ thay vì báo vé hết hạn.
         if (CLOSED.contains(o.getStatus()) && foundItems.existsByOrderIdAndStatus(o.getId(), FoundItem.Status.STORED)) {
             FoundItem inLocker = foundItemLocker.ready(o.getId());

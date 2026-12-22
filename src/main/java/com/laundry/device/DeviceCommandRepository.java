@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public interface DeviceCommandRepository extends JpaRepository<DeviceCommand, UUID> {
@@ -26,8 +27,17 @@ public interface DeviceCommandRepository extends JpaRepository<DeviceCommand, UU
     @Query("delete from DeviceCommand c where c.deviceId = :deviceId")
     int deleteByDevice(String deviceId);
 
+    List<DeviceCommand> findByCommandTypeAndStatusAndSentAtBefore(String commandType, DeviceCommand.Status status, Instant before);
+
+    /** Một lệnh hết giờ chờ; 0 khi ack vừa kịp tới. */
     @Modifying
     @Query("update DeviceCommand c set c.status = com.laundry.device.DeviceCommand.Status.TIMEOUT\n"
-            + "where c.status = com.laundry.device.DeviceCommand.Status.SENT and c.sentAt < :before\n")
+            + "where c.id = :id and c.status = com.laundry.device.DeviceCommand.Status.SENT\n")
+    int timeout(UUID id);
+
+    /** Mọi lệnh hết giờ chờ, trừ STOP ({@link #timeout} từng lệnh để còn báo nhân viên). */
+    @Modifying
+    @Query("update DeviceCommand c set c.status = com.laundry.device.DeviceCommand.Status.TIMEOUT\n"
+            + "where c.status = com.laundry.device.DeviceCommand.Status.SENT and c.sentAt < :before and c.commandType <> 'STOP'\n")
     int timeoutOlderThan(Instant before);
 }

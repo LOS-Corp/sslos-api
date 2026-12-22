@@ -3,7 +3,9 @@ package com.laundry.assisted;
 import com.laundry.audit.AuditService;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import com.laundry.device.DeviceCommand;
 import com.laundry.device.DeviceCommandService;
+import com.laundry.device.DeviceEvents;
 import com.laundry.locker.LockerCompartment;
 import com.laundry.locker.LockerCompartmentRepository;
 import com.laundry.notification.NotificationService;
@@ -18,7 +20,7 @@ import com.laundry.user.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
-import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -29,7 +31,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** UAT V2 (KIO-20): xác nhận bỏ / lấy đồ ở kiosk phải khớp công tắc cửa của ngăn khi tủ đang kết nối. */
@@ -44,6 +50,7 @@ class LaundryKioskConfirmDoorTest {
     private final DeviceCommandService devices = mock(DeviceCommandService.class);
     private final LockerCompartmentRepository compartments = mock(LockerCompartmentRepository.class);
     private final StoreService store = mock(StoreService.class);
+    private final OrderEventLog events = mock(OrderEventLog.class);
     private LaundryService service;
 
     private final UUID lockerId = UUID.randomUUID();
@@ -57,8 +64,8 @@ class LaundryKioskConfirmDoorTest {
     void setUp() {
         service = new LaundryService(orders, jobs, mock(LaundryPriceItemRepository.class), mock(LaundryMachineRunRepository.class),
                 assignments, allocator, mock(BookingSupport.class), store, mock(PaymentService.class),
-                mock(NotificationService.class), mock(OrderEventLog.class), mock(AuditService.class), devices, compartments,
-                mock(UserRepository.class), mock(QrCodes.class), mock(JdbcTemplate.class), mock(ObjectMapper.class),
+                mock(NotificationService.class), events, mock(AuditService.class), devices, compartments,
+                mock(UserRepository.class), mock(QrCodes.class), mock(JdbcTemplate.class), JsonMapper.builder().build(),
                 Clock.fixed(NOW, ZoneOffset.UTC), new LockerCodeThrottle(Clock.fixed(NOW, ZoneOffset.UTC)));
         order = new Order();
         order.setId(UUID.randomUUID());
@@ -88,6 +95,53 @@ class LaundryKioskConfirmDoorTest {
         when(allocator.place(assignment.getCompartmentId())).thenReturn(new LockerAllocator.Place(lockerId, "L01", 3));
         when(compartments.findById(assignment.getCompartmentId())).thenReturn(Optional.of(compartment));
         when(devices.isLockerOnline(lockerId)).thenReturn(true);
+    }
+
+    /** Tin COMPARTMENT_CLOSED {opened: true} của {@code board} cho lệnh mở ngăn đã gửi tới bo ESP-TU. */
+    private void closedBy(String board) {
+        DeviceCommand cmd = new DeviceCommand();
+        cmd.setDeviceId("ESP-TU");
+        cmd.setLockerAssignmentId(assignment.getId());
+        cmd.setPayload("{\"purpose\":\"DROP_OFF\"}");
+        when(devices.find(cmd.getId())).thenReturn(cmd);
+        when(assignments.findById(assignment.getId())).thenReturn(Optional.of(assignment));
+        when(assignments.lock(assignment.getId())).thenReturn(Optional.of(assignment));
+        service.onLockerAuth(new DeviceEvents.Auth(board, null, lockerId, "COMPARTMENT_CLOSED", JsonMapper.builder().build()
+                .readTree("{\"accessId\":\"" + cmd.getId() + "\",\"opened\":true}")));
+    }
+
+    /** KT-24: bo khác bo đã nhận lệnh mở (bo giả, gắn nhầm) báo đóng cửa thì bỏ qua, chỉ ghi sự kiện kỹ thuật. */
+    @Test
+    void closedReportFromAnotherBoardIsIgnored() {
+        closedBy("ESP-GIA");
+        assertThat(job.getStage()).isEqualTo(LaundryJob.Stage.AWAITING_DROP_OFF);
+        assertThat(assignment.getLastClosedAt()).isNull();
+        verify(events).device(eq(order.getId()), eq("LOCKER_AUTH_DEVICE_MISMATCH"), eq("ESP-GIA"), any());
+    }
+
+    @Test
+    void closedReportFromTheRightBoardCounts() {
+        closedBy("ESP-TU");
+        assertThat(job.getStage()).isEqualTo(LaundryJob.Stage.DROPPED_OFF);
+        assertThat(assignment.getLastClosedAt()).isEqualTo(NOW);
+        verify(events, never()).device(any(), any(), any(), any());
+    }
+
+    /** KT-11: ngăn ngừng dùng vẫn mở để kiểm tra, sửa hoặc lấy đồ khách gửi; chỉ không cất đồ sạch vào. */
+    @Test
+    void anOutOfServiceCompartmentStillOpensExceptToStoreClothes() {
+        compartment.setAdminStatus("OUT_OF_SERVICE");
+        when(compartments.findByLockerIdAndCompartmentNo(lockerId, 3)).thenReturn(Optional.of(compartment));
+        when(assignments.findFirstByCompartmentIdAndActiveTrue(compartment.getId())).thenReturn(Optional.of(assignment));
+        assertThatThrownBy(() -> service.openCompartment(lockerId, 3, LaundryService.CompartmentAction.RETURN, null))
+                .hasMessage("Ngăn đang ngừng dùng");
+        verify(devices, never()).send(any(), any());
+
+        service.openCompartment(lockerId, 3, LaundryService.CompartmentAction.INSPECT, "Sửa khóa ngăn");
+        job.setStage(LaundryJob.Stage.DROPPED_OFF);
+        job.setAcceptedBy(UUID.randomUUID());
+        service.openCompartment(lockerId, 3, LaundryService.CompartmentAction.COLLECT, null);
+        verify(devices, times(2)).send(any(), any());
     }
 
     private void door(boolean doorClosed, boolean unlocked) {

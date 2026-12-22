@@ -1,6 +1,7 @@
 package com.laundry.locker;
 
 import com.laundry.audit.AuditService;
+import com.laundry.common.Reasons;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -8,6 +9,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.EqualsAndHashCode;
@@ -19,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.laundry.security.Actor;
 import com.laundry.security.Role;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -33,6 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @RestController
 @RequiredArgsConstructor
@@ -43,6 +47,9 @@ public class LockerAdminController {
     private final LockerCompartmentRepository compartments;
     private final AuditService audit;
     private final com.laundry.device.DeviceCommandService devices;
+    private final com.laundry.assisted.LockerAssignmentRepository assignments;
+    private final com.laundry.order.BookingSupport support;
+    private final com.laundry.realtime.RealtimePublisher realtime;
 
     @Getter
     @EqualsAndHashCode
@@ -76,6 +83,38 @@ public class LockerAdminController {
 
         public SyncCompartments(int count, String reason) {
             this.count = count;
+            this.reason = reason;
+        }
+    }
+
+    /** Trạng thái do người đặt, lý do bắt buộc. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CompartmentStatusBody {
+        @NotNull
+        @Pattern(regexp = "^(ACTIVE|OUT_OF_SERVICE)$", message = "Trạng thái ngăn không hợp lệ")
+        private final String status;
+        private final String reason;
+
+        public CompartmentStatusBody(String status, String reason) {
+            this.status = status;
+            this.reason = reason;
+        }
+    }
+
+    /** Như {@link CompartmentStatusBody} cho cả tủ. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LockerStatusBody {
+        @NotNull
+        @Pattern(regexp = "^(ACTIVE|MAINTENANCE|RETIRED)$", message = "Trạng thái tủ không hợp lệ")
+        private final String status;
+        private final String reason;
+
+        public LockerStatusBody(String status, String reason) {
+            this.status = status;
             this.reason = reason;
         }
     }
@@ -194,6 +233,55 @@ public class LockerAdminController {
                     body.getReason() == null || body.getReason().isBlank() ? "Thêm ngăn cho tủ " + l.getCode() : body.getReason().strip(),
                     Map.of("compartments", existing.size()), Map.of("added", added));
         }
+        return view(l);
+    }
+
+    /**
+     * Nhân viên ngừng dùng / dùng lại một ngăn (KT-11). Ngăn đang giữ đồ vẫn đánh dấu được: đồ trong ngăn lấy ra như thường,
+     * chỉ không cấp ngăn cho đơn mới; vé gửi đồ chưa mở ngăn thì tự đổi ngăn khi khách quét.
+     */
+    @PatchMapping("/api/staff/lockers/{id}/compartments/{no}/status")
+    @Transactional
+    public LockerView compartmentStatus(@PathVariable UUID id, @PathVariable int no,
+                                        @Valid @RequestBody CompartmentStatusBody body) {
+        String reason = Reasons.require(body.getReason());
+        Locker l = lockers.findById(id).orElseThrow(() -> BusinessException.notFound("tủ locker"));
+        LockerCompartment c = compartments.findByLockerIdAndCompartmentNo(id, no)
+                .orElseThrow(() -> BusinessException.notFound("ngăn tủ"));
+        String before = c.getAdminStatus();
+        if (before.equals(body.getStatus())) return view(l);
+        c.setAdminStatus(body.getStatus());
+        audit.user("LOCKER_COMPARTMENT_STATUS_CHANGED", "locker", id.toString(), reason,
+                Map.of("compartment", no, "status", before), Map.of("compartment", no, "status", body.getStatus()));
+        realtime.lockerChanged(id, "COMPARTMENT_STATUS");
+        return view(l);
+    }
+
+    /** Chủ cửa hàng đổi trạng thái cả tủ (KT-11). Ngừng dùng hẳn thì mọi ngăn phải trống; bảo trì thì chỉ ngừng cấp ngăn mới. */
+    @PatchMapping("/api/owner/lockers/{id}/status")
+    @Transactional
+    public LockerView lockerStatus(@PathVariable UUID id, @Valid @RequestBody LockerStatusBody body) {
+        String reason = Reasons.require(body.getReason());
+        // Cùng khóa với nơi cấp ngăn: không để một đơn vừa được cấp ngăn trong lúc tủ ngừng dùng.
+        support.lockSchedule();
+        Locker l = lockers.findById(id).orElseThrow(() -> BusinessException.notFound("tủ locker"));
+        String before = l.getAdminStatus();
+        if (before.equals(body.getStatus())) return view(l);
+        if ("RETIRED".equals(body.getStatus())) {
+            List<Integer> held = new ArrayList<>();
+            for (LockerCompartment c : compartments.findByLockerIdOrderByCompartmentNo(id)) {
+                if (assignments.findFirstByCompartmentIdAndActiveTrue(c.getId()).isPresent()) held.add(c.getCompartmentNo());
+            }
+            if (!held.isEmpty()) {
+                throw new BusinessException(ErrorCode.CONFLICT, "Tủ " + l.getCode() + " còn ngăn đang giữ cho khách (ngăn "
+                        + held.stream().map(String::valueOf).collect(Collectors.joining(", "))
+                        + "). Trả hết đồ rồi đổi lại, hoặc chọn Bảo trì để ngừng cấp ngăn mới.");
+            }
+        }
+        l.setAdminStatus(body.getStatus());
+        audit.user("LOCKER_STATUS_CHANGED", "locker", id.toString(), reason, Map.of("status", before),
+                Map.of("status", body.getStatus()));
+        realtime.lockerChanged(id, "LOCKER_STATUS");
         return view(l);
     }
 

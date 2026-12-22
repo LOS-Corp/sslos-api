@@ -395,6 +395,31 @@ class LaundryFlowTest extends OrderFlowTestBase {
         assertThat(compartment(o)).isEqualTo("T99-1");
     }
 
+    /** KT-11: ngăn nhân viên vừa ngừng dùng không cấp cho đơn mới; vé đã cấp mà chưa mở ngăn thì tự đổi khi quét. */
+    @Test
+    void aBrokenCompartmentIsNotGivenAndItsUnopenedTicketMoves() {
+        Order o = paidOrder();
+        assertThat(compartment(o)).isEqualTo("T9-1");
+        jdbc.update("update locker_compartments set admin_status = 'OUT_OF_SERVICE' where locker_id = ? and compartment_no = 1", lockerId);
+
+        LaundryService.LockerScan s = scan(o, LockerAssignment.Purpose.DROP_OFF);
+        assertThat(s.getOutcome()).isEqualTo(LaundryService.LockerOutcome.OPENED);
+        assertThat(s.getCompartment()).isEqualTo("T9-2");
+        assertThat(allocator.freeCount()).as("ngăn 1 trống nhưng đang ngừng dùng").isZero();
+        assertThatThrownBy(() -> laundry.create(customer, false, false, null)).hasMessageContaining("hết ngăn trống");
+    }
+
+    /** KT-11: tủ bảo trì mà không còn ngăn nào để đổi thì không mở ngăn hỏng, mời gặp nhân viên. */
+    @Test
+    void aTicketInALockerUnderMaintenanceIsNotOpenedWhenNothingIsFree() {
+        Order o = paidOrder();
+        jdbc.update("update lockers set admin_status = 'MAINTENANCE' where id = ?", lockerId);
+        LaundryService.LockerScan s = scan(o, LockerAssignment.Purpose.DROP_OFF);
+        assertThat(s.getOutcome()).isEqualTo(LaundryService.LockerOutcome.LOCKER_PROBLEM);
+        assertThat(s.getMessage()).contains("T9-1 đang ngừng dùng");
+        assertThat(ticket(o, LockerAssignment.Purpose.DROP_OFF).getOpenCount()).isZero();
+    }
+
     @Test
     void aCustomerStoppedByALockerFaultIsNotANoShow() {
         Order o = paidOrder();
@@ -565,10 +590,10 @@ class LaundryFlowTest extends OrderFlowTestBase {
         Order o = paidOrder();
         String ticketToken = qr.lockerTicketToken(ticket(o, LockerAssignment.Purpose.DROP_OFF).getId());
         for (String token : new String[] {qr.orderToken(o.getId()), ticketToken}) {
-            assertThatThrownBy(() -> checkIn.find(token, null, null))
+            assertThatThrownBy(() -> checkIn.find(kiosk, token, null, null))
                     .satisfies(e -> assertThat(((BusinessException) e).code()).isEqualTo(ErrorCode.LAUNDRY_ORDER));
         }
-        assertThatThrownBy(() -> checkIn.find("khong-co", null, null))
+        assertThatThrownBy(() -> checkIn.find(kiosk, "khong-co", null, null))
                 .satisfies(e -> assertThat(((BusinessException) e).code()).isEqualTo(ErrorCode.NOT_FOUND));
     }
 }

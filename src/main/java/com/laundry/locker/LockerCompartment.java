@@ -7,11 +7,14 @@ import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
 
+import org.hibernate.annotations.DynamicUpdate;
+
 import java.time.Instant;
 import java.util.UUID;
 
 @Entity
 @Table(name = "locker_compartments")
+@DynamicUpdate // bo ghi trạng thái cửa liên tục: chỉ ghi cột đổi, không đè admin_status nhân viên vừa đặt
 @Getter
 @Setter
 public class LockerCompartment extends AssignedIdEntity<UUID> {

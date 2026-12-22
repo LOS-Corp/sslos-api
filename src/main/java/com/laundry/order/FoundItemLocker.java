@@ -232,6 +232,7 @@ public class FoundItemLocker {
         Optional<LockerAssignment> locked = assignments.lock(cmd.getLockerAssignmentId());
         if (!locked.isPresent() || locked.get().getPurpose() != LockerAssignment.Purpose.FOUND_ITEM) return;
         LockerAssignment a = locked.get();
+        if (LaundryService.fromOtherBoard(cmd, e, a.getOrderId(), events)) return;
         String purpose = purposeOf(cmd);
         boolean closed = "COMPARTMENT_CLOSED".equals(e.getType());
         if (closed && e.getBody().path("opened").asBoolean(false)) {

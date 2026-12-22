@@ -32,7 +32,9 @@ public class Notification extends AssignedIdEntity<UUID> {
         MACHINE_FAULT, BOARD_OFFLINE, CUSTOMER_ISSUE_NEW, PAYMENT_REJECTED_STORE, WITHDRAWAL_REQUESTED,
         MAINTENANCE_DUE, MACHINE_LOCKED_BY_STAFF, LOCKER_OVERDUE_STORE, TICKET_FORWARDED, LAUNDRY_ORDER_NEW,
         /** Cửa hàng cộng tiền hoàn / bồi thường vào ví khách từ phiếu báo lỗi (V51); app khách mở trang Ví. */
-        COMPENSATION_CREDITED
+        COMPENSATION_CREDITED,
+        /** Cửa ngăn tủ mở quá lâu (V52): nhân viên ra đóng cửa. */
+        LOCKER_DOOR_OPEN
     }
 
     /**

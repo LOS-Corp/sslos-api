@@ -401,7 +401,7 @@ public class KioskController {
     @PostMapping("/found-items/open")
     @Operation(summary = "Khách mở ngăn tủ giữ đồ bỏ quên (QR đơn, hoặc mã đơn + 4 số cuối SĐT). Gọi lại để mở lại")
     public FoundItemOpenView openFoundItem(@RequestBody ScanBody body) {
-        Order o = checkIn.find(body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
+        Order o = checkIn.find(Actor.kiosk().getId(), body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
         FoundItemService.CustomerOpen r = foundItems.openForCustomer(Actor.kiosk().getId(), o.getId());
         return new FoundItemOpenView(r.isOpened(), r.getCompartment(), r.getMessage());
     }
@@ -409,7 +409,7 @@ public class KioskController {
     @PostMapping("/found-items/confirm")
     @Operation(summary = "Khách bấm \"Đã lấy hết đồ\": món đã trả, ngăn tủ nhả cho người khác. Trả đơn với đồ còn giữ ở kệ (nếu có)")
     public OrderViews.OrderView confirmFoundItem(@RequestBody ScanBody body) {
-        Order o = checkIn.find(body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
+        Order o = checkIn.find(Actor.kiosk().getId(), body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
         foundItems.confirmTaken(o.getId());
         return views.kiosk(o);
     }
@@ -460,7 +460,7 @@ public class KioskController {
     @PostMapping("/lookup")
     @Operation(summary = "Quét QR để mua thêm phút sấy: trả đơn và các gói của máy sấy đang chạy")
     public LookupView lookup(@RequestBody ScanBody body) {
-        Order o = checkIn.find(body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
+        Order o = checkIn.find(Actor.kiosk().getId(), body.getQrToken(), body.getOrderCode(), body.getPhoneLast4());
         // Máy sấy đang chạy đầu tiên của đơn (nếu có).
         OrderLeg dryer = null;
         for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {

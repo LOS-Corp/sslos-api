@@ -41,7 +41,7 @@ class CheckInWindowTest {
     final CheckInService checkIn = new CheckInService(orders, mock(MachineRepository.class), mock(UserRepository.class), support,
             activation, mock(ReassignmentService.class), mock(PaymentService.class), mock(DeviceCommandService.class),
             mock(AuditService.class), mock(FoundItemRepository.class), mock(FoundItemLocker.class), mock(OrderEventLog.class), mock(DrumCheckService.class), clock,
-            com.laundry.machine.TestPricing.flat());
+            com.laundry.machine.TestPricing.flat(), new com.laundry.assisted.LockerCodeThrottle(clock));
 
     final Order o = new Order();
     final OrderLeg leg = new OrderLeg();

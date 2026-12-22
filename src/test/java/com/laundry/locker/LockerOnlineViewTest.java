@@ -1,7 +1,10 @@
 package com.laundry.locker;
 
+import com.laundry.assisted.LockerAssignmentRepository;
 import com.laundry.audit.AuditService;
 import com.laundry.device.DeviceCommandService;
+import com.laundry.order.BookingSupport;
+import com.laundry.realtime.RealtimePublisher;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -16,7 +19,8 @@ class LockerOnlineViewTest {
     final LockerRepository lockers = mock(LockerRepository.class);
     final LockerCompartmentRepository compartments = mock(LockerCompartmentRepository.class);
     final DeviceCommandService devices = mock(DeviceCommandService.class);
-    final LockerAdminController controller = new LockerAdminController(lockers, compartments, mock(AuditService.class), devices);
+    final LockerAdminController controller = new LockerAdminController(lockers, compartments, mock(AuditService.class), devices,
+            mock(LockerAssignmentRepository.class), mock(BookingSupport.class), mock(RealtimePublisher.class));
 
     static Locker locker(String code) {
         Locker l = new Locker();
