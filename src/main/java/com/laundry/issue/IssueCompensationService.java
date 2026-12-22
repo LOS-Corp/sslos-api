@@ -11,6 +11,7 @@ import com.laundry.notification.NotificationService;
 import com.laundry.payment.PaymentRepository;
 import com.laundry.security.Actor;
 import com.laundry.store.StoreService;
+import com.laundry.user.UserRepository;
 import com.laundry.wallet.WalletService;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -40,10 +41,13 @@ public class IssueCompensationService {
     static final String ALREADY = "Phiếu này đã ghi hoàn tiền / bồi thường";
     static final String KIOSK_NO_WALLET = "Khách gửi từ kiosk không có tài khoản, chọn Chuyển khoản tay";
 
+    static final String DELETED_NO_WALLET = "Khách đã xóa tài khoản, chọn Chuyển khoản tay";
+
     private final IssueReportRepository issues;
     private final IssueCompensationRepository compensations;
     private final PaymentRepository payments;
     private final StoreService store;
+    private final UserRepository users;
     private final WalletService wallets;
     private final AttachmentService attachments;
     private final NotificationService notifications;
@@ -91,6 +95,11 @@ public class IssueCompensationService {
         UUID proof = null;
         if (req.getMethod() == IssueCompensation.Method.WALLET) {
             if (r.getReporterId() == null) throw new BusinessException(ErrorCode.VALIDATION_FAILED, KIOSK_NO_WALLET);
+            // Khóa tài khoản trước khi cộng: khách đang xóa tài khoản cùng lúc thì hoặc họ thấy ví còn tiền, hoặc ở đây thấy đã xóa.
+            users.lockRow(r.getReporterId());
+            if (users.deleted(r.getReporterId())) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, DELETED_NO_WALLET);
+            }
         } else {
             reference = req.getTransferReference() == null ? "" : req.getTransferReference().strip();
             if (reference.isEmpty()) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Nhập mã giao dịch chuyển khoản");

@@ -23,6 +23,7 @@ public class PromotionRedemption extends AssignedIdEntity<UUID> {
     private UUID orderId;
     /** Khách của đơn: tài khoản và / hoặc số điện thoại, để giới hạn số lượt mỗi khách. */
     private UUID customerId;
+    /** Khách đã xóa tài khoản thì là {@link QrCodes#phoneMark}, không còn là số điện thoại. */
     private String phone;
     private long discountAmount;
     private Instant redeemedAt;

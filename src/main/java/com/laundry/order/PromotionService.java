@@ -75,6 +75,7 @@ public class PromotionService {
     private final StoreService store;
     private final AuditService audit;
     private final JdbcTemplate jdbc;
+    private final QrCodes codes;
     private final Clock clock;
 
     /** Trạng thái hiển thị cho chủ cửa hàng. */
@@ -174,7 +175,8 @@ public class PromotionService {
 
     private long usedBy(UUID promotionId, UUID customerId, String phone) {
         Long n = jdbc.queryForObject("select count(*) from promotion_redemptions\n"
-                + "where promotion_id = ? and (customer_id = ? or phone = ?)", Long.class, promotionId, customerId, phone);
+                + "where promotion_id = ? and (customer_id = ? or phone = ? or phone = ?)", Long.class, promotionId, customerId, phone,
+                phone == null ? null : codes.phoneMark(promotionId, phone));
         return n == null ? 0 : n;
     }
 

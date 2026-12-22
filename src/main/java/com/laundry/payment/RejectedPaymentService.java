@@ -55,7 +55,7 @@ public class RejectedPaymentService {
         int p = Math.max(page, 0);
         Long total = jdbc.queryForObject("select count(*) " + where, Long.class);
         List<RejectedRow> rows = jdbc.query("select p.id, p.receipt_no, p.amount, p.method, p.reject_reason, p.received_at,\n"
-                + "  p.order_id, o.code, c.full_name, coalesce(c.phone, o.guest_phone), p.payer_account_name, p.payer_bank_bin,\n"
+                + "  p.order_id, o.code, c.full_name, coalesce(case when c.deleted_at is null then c.phone end, o.guest_phone), p.payer_account_name, p.payer_bank_bin,\n"
                 + "  p.payer_account_number, p.provider_reference, p.settled_at, s.full_name, p.settled_note\n"
                 + where + "order by p.settled_at is not null, p.received_at desc limit ? offset ?",
                 new RowMapper<RejectedRow>() {

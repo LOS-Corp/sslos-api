@@ -96,6 +96,7 @@ public class BookingService {
 
         Instant now = clock.instant();
         Optional<User> customer = users.findById(customerId);
+        if (customer.isPresent() && customer.get().isDeleted()) throw new BusinessException(ErrorCode.ACCOUNT_DELETED);
         if (customer.isPresent() && customer.get().bookingBanned(now)) {
             User banned = customer.get();
             throw new BusinessException(ErrorCode.BOOKING_BANNED, ErrorCode.BOOKING_BANNED.message(),

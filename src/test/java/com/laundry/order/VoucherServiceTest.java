@@ -74,7 +74,7 @@ class VoucherServiceTest {
         when(support.policy(any())).thenReturn(BusinessRulesTest.P);   // tiền giữ chỗ 20%, làm tròn 1.000
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         PromotionService promotions = new PromotionService(promotionRepo, redemptions, mock(UserRepository.class), store,
-                mock(AuditService.class), jdbc, clock);
+                mock(AuditService.class), jdbc, new QrCodes("secret"), clock);
         service = new VoucherService(vouchers, orders, legs, foundItems, mock(UserRepository.class), store, payments,
                 notifications, mock(OrderEventLog.class), support, promotions, jdbc, clock);
     }
@@ -487,9 +487,9 @@ class VoucherServiceTest {
         when(redemptions.countByPromotionId(p.getId())).thenReturn(100L);
         assertRefused("KHAITRUONG", "hết lượt");
         when(redemptions.countByPromotionId(p.getId())).thenReturn(3L);
-        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any())).thenReturn(1L);
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any(), any())).thenReturn(1L);
         assertRefused("KHAITRUONG", "đã dùng mã");
-        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any())).thenReturn(0L);
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any(), any())).thenReturn(0L);
         p.setMinOrderVnd(50_000);
         assertRefused("KHAITRUONG", "đơn từ 50.000");
         assertRefused("KHONGCO", "không đúng");

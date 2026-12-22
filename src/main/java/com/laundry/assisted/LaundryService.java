@@ -212,6 +212,7 @@ public class LaundryService {
         requireNotClosed(store.calendar(), now);
         if (customerId != null) {
             Optional<User> customer = users.findById(customerId);
+            if (customer.isPresent() && customer.get().isDeleted()) throw new BusinessException(ErrorCode.ACCOUNT_DELETED);
             if (customer.isPresent() && customer.get().bookingBanned(now)) {
                 User u = customer.get();
                 throw new BusinessException(ErrorCode.BOOKING_BANNED, ErrorCode.BOOKING_BANNED.message(),

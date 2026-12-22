@@ -25,6 +25,8 @@ public enum ErrorCode {
     PHONE_TAKEN(HttpStatus.CONFLICT, "Số điện thoại đã được sử dụng"),
     WRONG_PASSWORD(HttpStatus.BAD_REQUEST, "Mật khẩu hiện tại không đúng"),
     SAME_PASSWORD(HttpStatus.BAD_REQUEST, "Mật khẩu mới phải khác mật khẩu hiện tại."),
+    ACCOUNT_DELETED(HttpStatus.CONFLICT, "Tài khoản này đã xóa, không sửa hay mở lại được"),
+    ACCOUNT_DELETE_BLOCKED(HttpStatus.CONFLICT, "Chưa xóa được tài khoản"),
     BOOKING_BANNED(HttpStatus.FORBIDDEN, "Tài khoản đang bị tạm khóa quyền đặt lịch do vi phạm"),
 
     // Kiosk

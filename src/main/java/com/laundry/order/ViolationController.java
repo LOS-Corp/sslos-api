@@ -70,8 +70,10 @@ public class ViolationController {
         private final boolean prepayPenalty;
         private final Instant bookingBannedUntil;
         private final String bookingBanReason;
+        /** Khách đã xóa tài khoản: email, phone null, không khóa đặt lịch được nữa. */
+        private final boolean accountDeleted;
 
-        public ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus, long totalCount, long recentCount, long noShowCount, Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil, String bookingBanReason) {
+        public ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus, long totalCount, long recentCount, long noShowCount, Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil, String bookingBanReason, boolean accountDeleted) {
             this.userId = userId;
             this.fullName = fullName;
             this.email = email;
@@ -84,6 +86,7 @@ public class ViolationController {
             this.prepayPenalty = prepayPenalty;
             this.bookingBannedUntil = bookingBannedUntil;
             this.bookingBanReason = bookingBanReason;
+            this.accountDeleted = accountDeleted;
         }
     }
 
@@ -171,9 +174,11 @@ public class ViolationController {
                 + "           count(*) filter (where cancellation_kind = 'NO_SHOW') as no_shows,\n"
                 + "           max(cancelled_at) as last_at\n"
                 + "    from orders where counts_as_violation group by customer_id)\n"
-                + "select u.id, u.full_name, u.email, u.phone, u.status,\n"
+                + "select u.id, u.full_name, case when u.deleted_at is null then u.email end,\n"
+                + "       case when u.deleted_at is null then u.phone end, u.status,\n"
                 + "       coalesce(v.total, 0), coalesce(v.recent, 0), coalesce(v.no_shows, 0),\n"
-                + "       v.last_at, u.booking_banned_until, u.booking_ban_reason\n"
+                + "       v.last_at, u.booking_banned_until, u.booking_ban_reason,\n"
+                + "       u.deleted_at is not null\n"
                 + "from users u left join v on v.customer_id = u.id\n"
                 + "where (v.customer_id is not null or u.booking_banned_until > ?)\n"
                 + "  and (" + Search.sql("u.full_name") + " like ? or lower(u.email) like ? or u.phone like ?)\n"
@@ -204,7 +209,7 @@ public class ViolationController {
                 Instant lastAt = last == null ? null : last.toInstant();
                 String banReason = bannedUntil == null ? null : rs.getString(11);
                 return new ViolatorView(id, fullName, email, phone, accountStatus, total, recent, noShows,
-                        lastAt, penalty, bannedUntil, banReason);
+                        lastAt, penalty, bannedUntil, banReason, rs.getBoolean(12));
             }
         };
         List<ViolatorView> rows = jdbc.query(rowsSql, violatorMapper, Timestamp.from(windowStart), Timestamp.from(now),

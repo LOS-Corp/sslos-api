@@ -65,6 +65,22 @@ public final class EmailTemplates {
         return new EmailContent(BRAND + " - Xác thực email", text, html);
     }
 
+    /** Email báo đã xóa tài khoản, gửi tới địa chỉ cũ ngay sau khi xóa. */
+    public static EmailContent accountDeleted(String name, Instant at, ZoneId zone) {
+        String when = WHEN.withZone(zone).format(at);
+        String done = "Tài khoản LaundryOS của bạn đã được xóa lúc " + when + ".";
+        String kept = "Tên, email và số điện thoại của bạn không còn gắn với tài khoản này. Cửa hàng vẫn giữ đơn và thanh toán"
+                + " để đối soát, gồm cả thông tin chuyển khoản ngân hàng của giao dịch đã thực hiện.";
+        String again = "Muốn dùng lại, bạn đăng ký tài khoản mới bằng email này.";
+        String text = "Chào " + name + ",\n\n" + done + " " + kept + "\n\n" + again;
+        StringBuilder b = new StringBuilder();
+        paragraph(b, "Chào " + esc(name) + ",");
+        paragraph(b, esc(done));
+        paragraph(b, esc(kept));
+        note(b, again);
+        return new EmailContent(BRAND + " - Đã xóa tài khoản", text, layout(done, "Đã xóa tài khoản", b.toString()));
+    }
+
     /**
      * Trang web đơn giản cùng nhận diện với email (vd kết quả bấm liên kết xác thực). {@code actionUrl} null thì không
      * có nút.

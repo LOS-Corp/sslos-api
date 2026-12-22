@@ -75,6 +75,15 @@ public class QrCodes {
         return otp == null || otp.length() != 6 ? otp : otp.substring(0, 3) + " " + otp.substring(3);
     }
 
+    /**
+     * Dấu một chiều thay cho số điện thoại ở lượt dùng mã khuyến mãi khi khách xóa tài khoản: đăng ký lại bằng số cũ vẫn bị
+     * đếm đủ lượt. Có khóa vì số điện thoại ít khả năng, băm trơn thì ai đọc được DB cũng dò ra số. Trộn mã khuyến mãi nên
+     * dấu của cùng một số ở hai mã khác nhau không ghép lại được. Đổi bí mật thì các dấu cũ hết khớp.
+     */
+    public String phoneMark(UUID promotionId, String phone) {
+        return "#" + Tokens.hmacSha256Hex(secret, "promotion-phone|" + promotionId + "|" + phone).substring(0, 15);
+    }
+
     public static String hash(String token) {
         return Tokens.sha256Hex(token.trim());
     }

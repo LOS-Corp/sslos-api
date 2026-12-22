@@ -272,7 +272,7 @@ public class SystemController {
                 + "       count(*) filter (where created_at >= ?),\n"
                 + "       count(*) filter (where last_login_at >= ?),\n"
                 + "       count(*) filter (where booking_banned_until > now())\n"
-                + "from users u\n", new RowMapper<Map<String, Long>>() {
+                + "from users u where u.deleted_at is null\n", new RowMapper<Map<String, Long>>() {
             @Override
             public Map<String, Long> mapRow(ResultSet rs, int rowNum) throws SQLException {
                 return map("total", rs.getLong(1), "customers", rs.getLong(2), "staff", rs.getLong(3),

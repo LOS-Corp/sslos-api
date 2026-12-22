@@ -66,8 +66,10 @@ public final class UserDtos {
         private final String bookingBanReason;
         /** Khách tự đăng ký đã bấm liên kết xác thực email chưa (chưa thì không đăng nhập được). */
         private final boolean emailVerified;
+        /** Khách đã tự xóa tài khoản lúc này (V54): email, phone null, không thao tác gì được nữa. Null = chưa xóa. */
+        private final Instant deletedAt;
 
-        public UserView(UUID id, String fullName, String email, String phone, Set<Role> roles, User.Status status, Instant createdAt, Instant lastLoginAt, Instant bookingBannedUntil, String bookingBanReason, boolean emailVerified) {
+        public UserView(UUID id, String fullName, String email, String phone, Set<Role> roles, User.Status status, Instant createdAt, Instant lastLoginAt, Instant bookingBannedUntil, String bookingBanReason, boolean emailVerified, Instant deletedAt) {
             this.id = id;
             this.fullName = fullName;
             this.email = email;
@@ -79,13 +81,14 @@ public final class UserDtos {
             this.bookingBannedUntil = bookingBannedUntil;
             this.bookingBanReason = bookingBanReason;
             this.emailVerified = emailVerified;
+            this.deletedAt = deletedAt;
         }
 
         public static UserView of(User u) {
             boolean banned = u.bookingBanned(Instant.now());
             return new UserView(u.getId(), u.getFullName(), u.getEmail(), u.getPhone(), u.roleSet(), u.getStatus(),
                     u.getCreatedAt(), u.getLastLoginAt(), banned ? u.getBookingBannedUntil() : null,
-                    banned ? u.getBookingBanReason() : null, u.getEmailVerifiedAt() != null);
+                    banned ? u.getBookingBanReason() : null, u.getEmailVerifiedAt() != null, u.getDeletedAt());
         }
     }
 
@@ -224,6 +227,18 @@ public final class UserDtos {
             this.fullName = fullName;
             this.phone = phone;
             this.reason = reason;
+        }
+    }
+
+    /** Xác nhận xóa tài khoản bằng mật khẩu hiện tại. */
+    @Getter
+    @EqualsAndHashCode
+    public static final class DeleteAccount {
+        @NotBlank
+        private final String password;
+
+        public DeleteAccount(String password) {
+            this.password = password;
         }
     }
 

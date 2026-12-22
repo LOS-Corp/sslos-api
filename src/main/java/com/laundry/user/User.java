@@ -32,6 +32,9 @@ public class User extends AssignedIdEntity<UUID> {
 
     public enum Status { ACTIVE, LOCKED, DISABLED }
 
+    /** Tên hiện thay cho khách đã xóa tài khoản, ở mọi màn của cửa hàng. */
+    public static final String DELETED_NAME = "Tài khoản đã xóa";
+
     @Id
     private UUID id = UUID.randomUUID();
     private String fullName;
@@ -56,6 +59,8 @@ public class User extends AssignedIdEntity<UUID> {
     private long version;
     /** V36: claim ver của access token phải bằng số này; tăng lên thì mọi access token đã cấp bị từ chối. */
     private int tokenVersion;
+    /** V54: khách tự xóa tài khoản lúc này ({@link AccountDeletionService}); null = chưa xóa. Đã xóa thì không mở lại được. */
+    private Instant deletedAt;
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "user_roles", joinColumns = @JoinColumn(name = "user_id"))
@@ -65,6 +70,39 @@ public class User extends AssignedIdEntity<UUID> {
 
     public Set<Role> roleSet() {
         return roles.isEmpty() ? EnumSet.noneOf(Role.class) : EnumSet.copyOf(roles);
+    }
+
+    public boolean isDeleted() {
+        return deletedAt != null;
+    }
+
+    /** Null khi tài khoản đã xóa: cột chỉ còn giá trị giữ chỗ (NOT NULL, duy nhất), không phải địa chỉ liên hệ. */
+    public String getEmail() {
+        return isDeleted() ? null : email;
+    }
+
+    /** Null khi tài khoản đã xóa, như {@link #getEmail()}. */
+    public String getPhone() {
+        return isDeleted() ? null : phone;
+    }
+
+    /**
+     * Xóa dấu vết cá nhân và đánh dấu đã xóa. Email, số điện thoại cũ được nhả ra để đăng ký lại; {@code placeholderPhone}
+     * là số giữ chỗ chưa ai dùng, {@code passwordHash} là mật khẩu không ai biết.
+     */
+    void anonymize(Instant now, String placeholderPhone, String passwordHash) {
+        this.fullName = DELETED_NAME;
+        this.email = "deleted-" + id + "@deleted.invalid";
+        this.phone = placeholderPhone;
+        this.passwordHash = passwordHash;
+        this.status = Status.DISABLED;
+        this.emailVerifiedAt = null;
+        this.lastLoginAt = null;
+        this.passwordChangedAt = null;
+        this.bookingBannedUntil = null;
+        this.bookingBanReason = null;
+        this.bookingBannedBy = null;
+        this.deletedAt = now;
     }
 
     public boolean isActive() {

@@ -11,6 +11,7 @@ import com.laundry.security.Actor;
 import com.laundry.security.Role;
 import com.laundry.store.StoreService;
 import com.laundry.store.StoreSettings;
+import com.laundry.user.UserRepository;
 import com.laundry.wallet.Wallet;
 import com.laundry.wallet.WalletRepository;
 import com.laundry.wallet.WalletService;
@@ -60,12 +61,13 @@ class IssueCompensationServiceTest {
     final IssueCompensationRepository compensations = mock(IssueCompensationRepository.class);
     final PaymentRepository payments = mock(PaymentRepository.class);
     final StoreService store = mock(StoreService.class);
+    final UserRepository users = mock(UserRepository.class);
     final WalletRepository walletRepo = mock(WalletRepository.class);
     final WalletTransactionRepository ledger = mock(WalletTransactionRepository.class);
     final AttachmentService attachments = mock(AttachmentService.class);
     final NotificationService notifications = mock(NotificationService.class);
     final AuditService audit = mock(AuditService.class);
-    final IssueCompensationService service = new IssueCompensationService(issues, compensations, payments, store,
+    final IssueCompensationService service = new IssueCompensationService(issues, compensations, payments, store, users,
             new WalletService(walletRepo, ledger), attachments, notifications, audit, Clock.fixed(NOW, ZoneOffset.UTC));
 
     IssueCompensationServiceTest() {
@@ -179,6 +181,18 @@ class IssueCompensationServiceTest {
         IssueReport admin = ticket(IssueReport.Category.APP, customer, null);
         admin.setTarget(IssueReport.Target.ADMIN);
         assertError(() -> service.compensate(admin.getId(), wallet(10_000)), ErrorCode.NOT_FOUND, "Không tìm thấy báo lỗi");
+    }
+
+    /** TK-21: khách đã xóa tài khoản thì không cộng tiền vào ví không ai mở được; chuyển khoản tay thì được. */
+    @Test
+    void aDeletedAccountMustUseABankTransfer() {
+        IssueReport r = ticket(IssueReport.Category.REFUND, customer, null);
+        when(users.deleted(customer)).thenReturn(true);
+        assertError(() -> service.compensate(r.getId(), wallet(10_000)), ErrorCode.VALIDATION_FAILED,
+                IssueCompensationService.DELETED_NO_WALLET);
+        assertThat(wallet.getBalance()).isZero();
+        service.compensate(r.getId(), transfer(10_000, "FT2612220002"));
+        verify(compensations).saveAndFlush(any(IssueCompensation.class));
     }
 
     /** (c) Khách kiosk không có tài khoản: không cộng ví được, chuyển khoản tay thì được (không báo ai). */

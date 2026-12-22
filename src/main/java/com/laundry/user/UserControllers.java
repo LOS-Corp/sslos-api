@@ -34,6 +34,7 @@ public final class UserControllers {
     @Tag(name = "Tài khoản của tôi")
     public static class MeController {
         private final UserService service;
+        private final AccountDeletionService deletion;
 
         @GetMapping
         public UserView me() {
@@ -43,6 +44,19 @@ public final class UserControllers {
         @PutMapping
         public UserView update(@Valid @RequestBody UserDtos.UpdateProfile body) {
             return service.updateProfile(Actor.userId(), body);
+        }
+
+        @GetMapping("/deletion")
+        @Operation(summary = "Kiểm trước khi xóa tài khoản: các việc còn dở khiến chưa xóa được")
+        public AccountDeletionService.Check deletionCheck() {
+            return deletion.check(Actor.userId());
+        }
+
+        @PostMapping("/deletion")
+        @ResponseStatus(HttpStatus.NO_CONTENT)
+        @Operation(summary = "Khách tự xóa tài khoản (nhập lại mật khẩu). Còn việc dở: 409 ACCOUNT_DELETE_BLOCKED, details.blockers")
+        public void delete(@Valid @RequestBody UserDtos.DeleteAccount body) {
+            deletion.delete(Actor.userId(), body.getPassword());
         }
     }
 

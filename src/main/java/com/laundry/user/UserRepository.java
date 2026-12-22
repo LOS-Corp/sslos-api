@@ -14,7 +14,8 @@ import java.util.UUID;
 
 public interface UserRepository extends JpaRepository<User, UUID> {
 
-    @Query("select u from User u where lower(u.email) = lower(:email)")
+    /** Tài khoản đã xóa không tìm thấy được: đăng nhập, quên mật khẩu coi như email chưa có tài khoản. */
+    @Query("select u from User u where lower(u.email) = lower(:email) and u.deletedAt is null")
     Optional<User> findByEmail(String email);
 
     Optional<User> findByPhone(String phone);
@@ -30,6 +31,9 @@ public interface UserRepository extends JpaRepository<User, UUID> {
      */
     @Query(value = "select cast(id as varchar) from users where id = :id for no key update", nativeQuery = true)
     String lockRow(UUID id);
+
+    @Query(value = "select exists (select 1 from users where id = :id and deleted_at is not null)", nativeQuery = true)
+    boolean deleted(UUID id);
 
     /** Tài khoản đã có đơn hoặc giao dịch ví. */
     @Query(value = "select exists (select 1 from orders where customer_id = :id)\n"

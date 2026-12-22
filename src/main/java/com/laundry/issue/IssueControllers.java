@@ -1010,7 +1010,8 @@ public final class IssueControllers {
             }
             return new IssueView(r.getId(), r.getCategory(), r.getMachineId(), machineCode, r.getOrderId(), orderCode,
                     r.getDescription(), r.getStatus(), r.getResponse(), r.getResolvedAt(), r.getCreatedAt(),
-                    r.getUpdatedAt(), r.getReporterRole(), r.getTarget(), name, contact, orderPaid, r.getReporterId() != null);
+                    r.getUpdatedAt(), r.getReporterRole(), r.getTarget(), name, contact, orderPaid,
+                    r.getReporterId() != null && (reporter == null || !reporter.isDeleted()));
         }
     }
 }

@@ -56,7 +56,7 @@ class PriceGuardTest {
         settings.setTimezone("Asia/Ho_Chi_Minh");
         when(store.settings()).thenReturn(settings);
         return new PromotionService(repo, mock(PromotionRedemptionRepository.class), mock(UserRepository.class), store,
-                mock(AuditService.class), mock(JdbcTemplate.class), Clock.fixed(NOW, ZoneOffset.UTC));
+                mock(AuditService.class), mock(JdbcTemplate.class), new QrCodes("secret"), Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private static PromotionService.CreateBody create(Promotion.DiscountType type, Long amount, Integer percent, Long max) {
