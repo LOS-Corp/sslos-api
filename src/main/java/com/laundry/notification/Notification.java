@@ -30,7 +30,9 @@ public class Notification extends AssignedIdEntity<UUID> {
         PAYMENT_NOT_RECORDED,
         // Tin cho nhân viên / chủ cửa hàng / quản trị viên (V46): chỉ trong app, payload có thêm link và severity.
         MACHINE_FAULT, BOARD_OFFLINE, CUSTOMER_ISSUE_NEW, PAYMENT_REJECTED_STORE, WITHDRAWAL_REQUESTED,
-        MAINTENANCE_DUE, MACHINE_LOCKED_BY_STAFF, LOCKER_OVERDUE_STORE, TICKET_FORWARDED, LAUNDRY_ORDER_NEW
+        MAINTENANCE_DUE, MACHINE_LOCKED_BY_STAFF, LOCKER_OVERDUE_STORE, TICKET_FORWARDED, LAUNDRY_ORDER_NEW,
+        /** Cửa hàng cộng tiền hoàn / bồi thường vào ví khách từ phiếu báo lỗi (V51); app khách mở trang Ví. */
+        COMPENSATION_CREDITED
     }
 
     /**

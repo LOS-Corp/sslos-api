@@ -41,7 +41,7 @@ class IssueRepliesTest {
     private final IssueReportRepository issues = mock(IssueReportRepository.class);
     private final AuditLogRepository logs = mock(AuditLogRepository.class);
     private final IssueControllers.IssueViews views = new IssueControllers.IssueViews(mock(MachineRepository.class),
-            mock(OrderRepository.class), mock(UserRepository.class), mock(KioskRepository.class), logs, new ObjectMapper());
+            mock(OrderRepository.class), mock(UserRepository.class), mock(KioskRepository.class), logs, mock(IssueCompensationRepository.class), new ObjectMapper());
 
     private static void login(UUID id, Role role) {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(

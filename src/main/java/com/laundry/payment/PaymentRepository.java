@@ -22,6 +22,11 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
             + "  and p.payerAccountNumber is not null order by p.receivedAt desc limit 1\n")
     Optional<Payment> lastPayerAccount(UUID orderId);
 
+    /** Tổng tiền thực nhận (CAPTURED) của một đơn: trần hoàn tiền / bồi thường trên phiếu báo lỗi. */
+    @Query("select coalesce(sum(p.amount), 0) from Payment p where p.orderId = :orderId\n"
+            + "  and p.status = com.laundry.payment.Payment.Status.CAPTURED\n")
+    long capturedTotal(UUID orderId);
+
     /** Khóa một khoản để đánh dấu đã trả lại (hai người bấm cùng lúc thì một người nhận 409). */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Payment p where p.id = :id")

@@ -670,6 +670,14 @@ public class BookingService {
             cancelForStoreFault(o, "Máy mất kết nối trong giờ check-in");
             return;
         }
+        // TT-30 (sổ tay phản biện): khách đã quét vé tại kiosk là đã đến; máy không chạy trước hạn (thường do tiền về trễ) không
+        // phải lỗi "không đến". Đơn vẫn đóng ở trạng thái không đến để nhả máy, nhưng loại hủy là lỗi cửa hàng nên không tính vi
+        // phạm (counts_as_violation chỉ đúng với NO_SHOW), như khi chủ cửa hàng miễn vi phạm.
+        if (o.getCheckedInAt() != null) {
+            close(o, Order.CancellationKind.STORE_FAULT, Order.Status.NO_SHOW, "Đã quét vé nhưng máy chưa chạy trước hạn", null,
+                    "Bạn đã quét vé nhưng máy chưa chạy trước hạn; nếu tiền về trễ, cửa hàng sẽ trả lại. Đơn không tính vi phạm");
+            return;
+        }
         close(o, Order.CancellationKind.NO_SHOW, Order.Status.NO_SHOW, "Không đến", null);
     }
 
@@ -730,6 +738,11 @@ public class BookingService {
 
     /** Đóng đơn: nhả máy, hủy phiếu thu. Không hoàn tiền: tiền đã trả cửa hàng giữ. */
     private void close(Order o, Order.CancellationKind kind, Order.Status status, String why, String staffReason) {
+        close(o, kind, status, why, staffReason, why);
+    }
+
+    /** Như trên; {@code notice} là câu báo khách (mặc định trùng lý do lưu ở đơn). */
+    private void close(Order o, Order.CancellationKind kind, Order.Status status, String why, String staffReason, String notice) {
         Order.Status before = o.getStatus();
         Instant now = clock.instant();
         for (OrderLeg leg : support.legs(o.getId())) {
@@ -755,7 +768,7 @@ public class BookingService {
         notifications.cancelReminders(o.getId());
         if (before != Order.Status.HOLD) {
             notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + " đã kết thúc",
-                    why + (o.getPaidAmount() > 0 ? ". " + CancellationRules.MONEY_HELP : "") + ".", null);
+                    notice + (o.getPaidAmount() > 0 ? ". " + CancellationRules.MONEY_HELP : "") + ".", null);
         }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("kind", kind);

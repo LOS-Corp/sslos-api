@@ -41,7 +41,8 @@ import java.util.UUID;
 
 /**
  * Chủ cửa hàng: báo cáo doanh thu, hiệu suất máy; danh sách giao dịch.
- * Doanh thu = tiền thực nhận (payments CAPTURED) − tiền đã hoàn.
+ * Doanh thu gộp = tiền thực nhận (payments CAPTURED, theo received_at). Thực thu = gộp − hoàn tiền / bồi thường chủ cửa
+ * hàng ghi trên phiếu báo lỗi (issue_compensations, theo decided_at, cả cộng ví lẫn chuyển khoản tay).
  */
 @RestController
 @RequiredArgsConstructor
@@ -77,8 +78,12 @@ public class ReportController {
         private final long averageOrderVnd;
         /** Số đơn có ít nhất một khoản tiền về trong kỳ (cùng cách đếm với bảng theo dịch vụ). */
         private final long paidOrders;
+        /** Hoàn tiền / bồi thường ghi trong kỳ (theo ngày quyết định), cả cộng ví lẫn chuyển khoản tay. */
+        private final long compensationVnd;
+        /** Thực thu = {@link #grossVnd} − {@link #compensationVnd}; có thể âm khi kỳ chỉ có khoản hoàn. */
+        private final long netVnd;
 
-        public Totals(long machineRevenueVnd, long grossVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd, long paidOrders) {
+        public Totals(long machineRevenueVnd, long grossVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd, long paidOrders, long compensationVnd) {
             this.machineRevenueVnd = machineRevenueVnd;
             this.grossVnd = grossVnd;
             this.runs = runs;
@@ -90,6 +95,8 @@ public class ReportController {
             this.noShowOrders = noShowOrders;
             this.averageOrderVnd = averageOrderVnd;
             this.paidOrders = paidOrders;
+            this.compensationVnd = compensationVnd;
+            this.netVnd = grossVnd - compensationVnd;
         }
     }
 
@@ -326,7 +333,8 @@ public class ReportController {
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'COMPLETED'),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'CANCELLED'),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'NO_SHOW'),\n"
-                + "       (select count(distinct order_id) from payments where status = 'CAPTURED' and order_id is not null and received_at >= ? and received_at < ?)\n",
+                + "       (select count(distinct order_id) from payments where status = 'CAPTURED' and order_id is not null and received_at >= ? and received_at < ?),\n"
+                + "       (select coalesce(sum(amount), 0) from issue_compensations where decided_at >= ? and decided_at < ?)\n",
                 new RowMapper<Totals>() {
                     @Override
                     public Totals mapRow(ResultSet rs, int rowNum) throws SQLException {
@@ -336,9 +344,10 @@ public class ReportController {
                         long orders = rs.getLong(4);
                         long paidOrders = rs.getLong(8);
                         return new Totals(gross, gross, wash + dry, wash, dry, orders,
-                                rs.getLong(5), rs.getLong(6), rs.getLong(7), averagePerPaidOrder(gross, paidOrders), paidOrders);
+                                rs.getLong(5), rs.getLong(6), rs.getLong(7), averagePerPaidOrder(gross, paidOrders), paidOrders,
+                                rs.getLong(9));
                     }
-                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
+                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
     }
 
     /**

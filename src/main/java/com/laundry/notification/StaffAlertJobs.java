@@ -10,7 +10,10 @@ import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.report.InsightRules;
 import com.laundry.report.InsightService;
+import com.laundry.common.Money;
 import com.laundry.security.Role;
+import com.laundry.wallet.WalletWithdrawal;
+import com.laundry.wallet.WalletWithdrawalRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -30,7 +33,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Tin vận hành không gắn với một thao tác: (2) bo mất kết nối quá ngưỡng, (6) máy chạm ngưỡng bảo trì. Tin trùng sự việc
+ * Tin vận hành không gắn với một thao tác: (2) bo mất kết nối quá ngưỡng, (6) máy chạm ngưỡng bảo trì, (7) yêu cầu rút ví
+ * quá hạn xử lý. Tin trùng sự việc
  * đã có dedupe_key nên chạy lại (khởi động lại máy chủ, nhiều lần trong ngày) không gửi lại.
  */
 @Component
@@ -48,12 +52,15 @@ public class StaffAlertJobs {
     static final Duration OFFLINE_LOOKBACK = Duration.ofHours(24);
     private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm dd/MM").withZone(ZONE);
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM").withZone(ZONE);
+    private static final DateTimeFormatter DATE_KEY = DateTimeFormatter.ISO_LOCAL_DATE.withZone(ZONE);
 
     private final DeviceRepository devices;
     private final DeviceLinkHub hub;
     private final MachineRepository machines;
     private final LockerRepository lockers;
     private final InsightService insights;
+    private final WalletWithdrawalRepository withdrawals;
     private final NotificationService notifications;
     private final Clock clock;
 
@@ -114,6 +121,27 @@ public class StaffAlertJobs {
                         "maintenance-due:" + m.getMachineId() + ":" + week);
             } catch (RuntimeException e) {
                 log.warn("Cannot announce maintenance of {}: {}", m.getCode(), e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * (7) Cùng giờ 7:15: yêu cầu rút ví còn chờ mà đã quá hạn 3 ngày làm việc thì chủ cửa hàng được nhắc, mỗi yêu cầu một lần
+     * mỗi ngày cho tới khi xử lý (khóa chống trùng theo ngày).
+     */
+    @Scheduled(cron = "0 15 7 * * *", zone = "Asia/Ho_Chi_Minh")
+    public void withdrawalOverdue() {
+        Instant now = clock.instant();
+        String day = DATE_KEY.format(now);
+        for (WalletWithdrawal w : withdrawals.findByStatusAndDueAtBeforeOrderByDueAtAsc(WalletWithdrawal.Status.PENDING, now)) {
+            try {
+                notifications.notifyRole(Set.of(Role.OWNER), Notification.Type.WITHDRAWAL_REQUESTED,
+                        "Rút ví " + Money.format(w.getAmount()) + " quá hạn từ " + DAY.format(w.getDueAt()),
+                        "Khách chờ chuyển khoản" + (w.getBankName() == null ? "" : " về " + w.getBankName())
+                                + ". Mở trang duyệt để nhận xử lý và chuyển tiền.",
+                        "/approvals", NotificationService.HIGH, "withdrawal-overdue:" + w.getId() + ":" + day);
+            } catch (RuntimeException e) {
+                log.warn("Cannot announce overdue withdrawal {}: {}", w.getId(), e.getMessage());
             }
         }
     }

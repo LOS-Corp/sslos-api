@@ -114,7 +114,7 @@ class KioskRefundIssueTest {
     void issueViewCarriesTheShortReference() {
         UUID id = UUID.fromString("313b9f7f-0000-0000-0000-000000000000");
         IssueControllers.IssueView view = new IssueControllers.IssueView(id, IssueReport.Category.REFUND, null, null, null, null, "x",
-                IssueReport.Status.OPEN, null, null, null, null, IssueReport.ReporterRole.CUSTOMER, IssueReport.Target.STORE, "Khách", null, 50000L);
+                IssueReport.Status.OPEN, null, null, null, null, IssueReport.ReporterRole.CUSTOMER, IssueReport.Target.STORE, "Khách", null, 50000L, false);
         assertThat(view.getReference()).isEqualTo("313B9F");
         assertThat(view.getOrderPaidAmount()).isEqualTo(50000L);
     }

@@ -93,6 +93,8 @@ public final class IssueControllers {
         private final IssueReport.Target target;
         private final String reporterName;
         private final String reporterContact;
+        /** Người gửi có tài khoản (false: khách gửi tại kiosk): chỉ khi có mới cộng ví hoàn / bồi thường được. */
+        private final boolean reporterHasAccount;
         /** Mã ngắn khách được đưa khi gửi (6 ký tự đầu của id, viết hoa), để cửa hàng tìm khi khách đọc mã (UAT OWN-01). */
         private final String reference;
         /** Số tiền khách đã trả cho đơn gắn với yêu cầu; null khi không gắn đơn (UAT OWN-02). */
@@ -103,9 +105,12 @@ public final class IssueControllers {
         private List<HistoryEntry> history;
         /** Người đang giữ việc; cùng phạm vi với {@link #history}. */
         private String handledByName;
+        /** Khoản hoàn tiền / bồi thường cửa hàng đã ghi (V51); null khi chưa có. */
+        private CompensationView compensation;
 
-        public IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId, String orderCode, String description, IssueReport.Status status, String response, Instant resolvedAt, Instant createdAt, Instant updatedAt, IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName, String reporterContact, Long orderPaidAmount) {
+        public IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId, String orderCode, String description, IssueReport.Status status, String response, Instant resolvedAt, Instant createdAt, Instant updatedAt, IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName, String reporterContact, Long orderPaidAmount, boolean reporterHasAccount) {
             this.id = id;
+            this.reporterHasAccount = reporterHasAccount;
             this.reference = reference(id);
             this.orderPaidAmount = orderPaidAmount;
             this.category = category;
@@ -130,10 +135,51 @@ public final class IssueControllers {
             return this;
         }
 
+        IssueView withCompensation(CompensationView c) {
+            this.compensation = c;
+            return this;
+        }
+
         IssueView withHistory(List<HistoryEntry> all, String handler) {
             this.history = all;
             this.handledByName = handler;
             return this;
+        }
+    }
+
+    /**
+     * Khoản hoàn tiền / bồi thường của một phiếu. Người quyết và chứng từ chỉ có ở màn của cửa hàng; khách thấy số tiền, cách
+     * trả, mã giao dịch và ghi chú (cùng nội dung thông báo đã gửi khách).
+     */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CompensationView {
+        private final long amount;
+        private final IssueCompensation.Method method;
+        private final String note;
+        private final String transferReference;
+        private final Instant decidedAt;
+        private final String decidedByName;
+        private final UUID proofAttachmentId;
+
+        public CompensationView(long amount, IssueCompensation.Method method, String note, String transferReference, Instant decidedAt, String decidedByName, UUID proofAttachmentId) {
+            this.amount = amount;
+            this.method = method;
+            this.note = note;
+            this.transferReference = transferReference;
+            this.decidedAt = decidedAt;
+            this.decidedByName = decidedByName;
+            this.proofAttachmentId = proofAttachmentId;
+        }
+
+        static CompensationView forCustomer(IssueCompensation c) {
+            return new CompensationView(c.getAmount(), c.getMethod(), c.getNote(), c.getTransferReference(), c.getDecidedAt(), null, null);
+        }
+
+        static CompensationView forStore(IssueCompensation c, String decidedByName) {
+            return new CompensationView(c.getAmount(), c.getMethod(), c.getNote(), c.getTransferReference(), c.getDecidedAt(),
+                    decidedByName, c.getProofAttachmentId());
         }
     }
 
@@ -496,6 +542,51 @@ public final class IssueControllers {
         }
     }
 
+    // ==================================================================================
+    // Chủ cửa hàng: hoàn tiền / bồi thường trên phiếu
+    // ==================================================================================
+
+    @RestController
+    @RequiredArgsConstructor
+    @Tag(name = "Chủ cửa hàng · Hoàn tiền / bồi thường")
+    public static class OwnerIssueCompensationController {
+        private final IssueCompensationService service;
+        private final IssueViews views;
+
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class CompensationBody {
+            @NotNull(message = "Nhập số tiền")
+            private final Long amount;
+            @NotNull(message = "Chọn cách trả")
+            private final IssueCompensation.Method method;
+            private final String note;
+            private final String transferReference;
+            private final UUID proofAttachmentId;
+
+            public CompensationBody(Long amount, IssueCompensation.Method method, String note, String transferReference, UUID proofAttachmentId) {
+                this.amount = amount;
+                this.method = method;
+                this.note = note;
+                this.transferReference = transferReference;
+                this.proofAttachmentId = proofAttachmentId;
+            }
+        }
+
+        @PostMapping("/api/owner/issues/{id}/compensation")
+        @Operation(summary = "Chủ cửa hàng ghi MỘT khoản hoàn tiền / bồi thường cho phiếu gửi cửa hàng (chưa từ chối): cộng ví (phiếu có"
+                + " tài khoản người gửi) hoặc chuyển khoản tay (mã giao dịch bắt buộc, chứng từ ownerType ISSUE_COMPENSATION tùy chọn)."
+                + " Ghi chú bắt buộc; phiếu gắn đơn thì không quá tiền đã trả của đơn (giặt hộ nhân hệ số bồi thường). Phiếu chuyển"
+                + " Đã xử lý; lần hai trả 409")
+        @Transactional
+        public IssueView compensate(@PathVariable UUID id, @Valid @RequestBody CompensationBody body) {
+            IssueReport r = service.compensate(id, new IssueCompensationService.Request(body.getAmount(), body.getMethod(),
+                    body.getNote(), body.getTransferReference(), body.getProofAttachmentId()));
+            return views.storeViews(List.of(r)).get(0);
+        }
+    }
+
     /** Hàm đổi {@link IssueReport} thành {@link IssueView} cho {@link PageResponse#of}. */
     private static Function<IssueReport, IssueView> viewer(final IssueViews views) {
         return new Function<IssueReport, IssueView>() {
@@ -811,6 +902,7 @@ public final class IssueControllers {
         private final UserRepository users;
         private final KioskRepository kiosks;
         private final AuditLogRepository auditLogs;
+        private final IssueCompensationRepository compensations;
         private final ObjectMapper mapper;
 
         /** Các câu trả lời theo báo lỗi, cũ trước. issue_reports chỉ giữ câu cuối; nhật ký ISSUE_UPDATED giữ đủ. */
@@ -837,6 +929,11 @@ public final class IssueControllers {
             for (AuditLog log : logs) people.add(log.getActorUserId());
             for (IssueReport r : reports) people.add(r.getHandledBy());
             Map<UUID, String> names = new HashMap<>();
+            Map<UUID, IssueCompensation> paid = new HashMap<>();
+            for (IssueCompensation c : compensations.findByIssueIdIn(reports.stream().map(IssueReport::getId).toList())) {
+                paid.put(c.getIssueId(), c);
+                people.add(c.getDecidedBy());
+            }
             for (User u : users.findAllById(people.stream().filter(Objects::nonNull).distinct().toList())) names.put(u.getId(), u.getFullName());
             Map<UUID, List<HistoryEntry>> byIssue = new HashMap<>();
             for (AuditLog log : logs) {
@@ -853,7 +950,11 @@ public final class IssueControllers {
                 byIssue.computeIfAbsent(UUID.fromString(log.getEntityId()), k -> new ArrayList<>())
                         .add(new HistoryEntry(log.getOccurredAt(), names.get(log.getActorUserId()), note, status, text));
             }
-            return reports.stream().map(r -> view(r).withHistory(byIssue.getOrDefault(r.getId(), List.of()), names.get(r.getHandledBy()))).toList();
+            return reports.stream().map(r -> {
+                IssueCompensation c = paid.get(r.getId());
+                return base(r).withCompensation(c == null ? null : CompensationView.forStore(c, names.get(c.getDecidedBy())))
+                        .withHistory(byIssue.getOrDefault(r.getId(), List.of()), names.get(r.getHandledBy()));
+            }).toList();
         }
 
         /** Họ tên tài khoản; null khi không có. */
@@ -861,7 +962,12 @@ public final class IssueControllers {
             return userId == null ? null : users.findById(userId).map(User::getFullName).orElse(null);
         }
 
+        /** Ticket kèm khoản hoàn / bồi thường ở dạng khách được xem (không tên người quyết, không chứng từ). */
         public IssueView view(IssueReport r) {
+            return base(r).withCompensation(compensations.findByIssueId(r.getId()).map(CompensationView::forCustomer).orElse(null));
+        }
+
+        private IssueView base(IssueReport r) {
             String machineCode = null;
             if (r.getMachineId() != null) {
                 Optional<Machine> machine = machines.findById(r.getMachineId());
@@ -904,7 +1010,7 @@ public final class IssueControllers {
             }
             return new IssueView(r.getId(), r.getCategory(), r.getMachineId(), machineCode, r.getOrderId(), orderCode,
                     r.getDescription(), r.getStatus(), r.getResponse(), r.getResolvedAt(), r.getCreatedAt(),
-                    r.getUpdatedAt(), r.getReporterRole(), r.getTarget(), name, contact, orderPaid);
+                    r.getUpdatedAt(), r.getReporterRole(), r.getTarget(), name, contact, orderPaid, r.getReporterId() != null);
         }
     }
 }

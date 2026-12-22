@@ -211,7 +211,7 @@ class StaffInboxTest {
                 mock(AuditService.class), clock);
         IssueControllers.IssueViews views = new IssueControllers.IssueViews(mock(MachineRepository.class),
                 mock(com.laundry.order.OrderRepository.class), users, mock(com.laundry.kiosk.KioskRepository.class),
-                mock(com.laundry.audit.AuditLogRepository.class), JSON);
+                mock(com.laundry.audit.AuditLogRepository.class), mock(com.laundry.issue.IssueCompensationRepository.class), JSON);
 
         login(Role.OWNER);
         IssueReport up = ticket(IssueReport.ReporterRole.CUSTOMER, IssueReport.Target.STORE, IssueReport.Category.PAYMENT);
@@ -264,7 +264,7 @@ class StaffInboxTest {
         MachineRepository machines = mock(MachineRepository.class);
         DeviceLinkHub hub = mock(DeviceLinkHub.class);
         StaffAlertJobs jobs = new StaffAlertJobs(mock(DeviceRepository.class), hub, machines, mock(LockerRepository.class),
-                mock(InsightService.class), notifications, clock);
+                mock(InsightService.class), mock(WalletWithdrawalRepository.class), notifications, clock);
         Machine m = new Machine();
         m.setCode("W-2");
         m.setAdminStatus(Machine.AdminStatus.ACTIVE);
