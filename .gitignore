@@ -4,6 +4,7 @@ target/
 .env
 .env.*
 tunnel.env
+/backups/
 !.env.example
 !**/src/main/**/target/
 !**/src/test/**/target/

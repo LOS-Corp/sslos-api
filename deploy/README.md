@@ -152,16 +152,36 @@ docker compose -f docker-compose.deploy.yml up -d --build
 
 Backend tự chạy migration Flyway khi khởi động. Dữ liệu nằm trong volume nên không mất khi build lại.
 
-## 9. Sao lưu
+## 9. Sao lưu và khôi phục
+
+Dịch vụ `postgres-backup` tự sao lưu mỗi ngày, không cần thao tác:
+
+- Ghi vào thư mục `backups/` cạnh `docker-compose.deploy.yml` (đổi bằng `BACKUP_DIR` trong `.env`):
+  `sslos-YYYYMMDD-HHMM.dump` (toàn bộ cơ sở dữ liệu) và `uploads-YYYYMMDD-HHMM.tgz` (ảnh tải lên).
+- Giữ 14 bản mới nhất mỗi loại (`BACKUP_KEEP`), mỗi 24 giờ một bản (`BACKUP_EVERY_HOURS`).
+- Máy chủ tắt qua đêm: bật lên là có bản mới trong 10 phút.
+- `docker compose -f docker-compose.deploy.yml ps` hiện `unhealthy` khi 26 giờ không có bản nào;
+  xem lý do bằng `docker compose -f docker-compose.deploy.yml logs postgres-backup`.
+
+**Đồng bộ thư mục `backups/` ra ngoài máy chủ** (ổ mạng, Google Drive...). Hỏng máy chủ thì bản sao lưu nằm cùng máy cũng mất.
 
 ```bash
-# Cơ sở dữ liệu
-docker compose -f docker-compose.deploy.yml exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > sslos-$(date +%F).sql
+# Khôi phục thử bản mới nhất vào cơ sở dữ liệu tạm rồi so số bảng, số dòng (không chạm dữ liệu đang chạy)
+docker compose -f docker-compose.deploy.yml exec postgres-backup sh /usr/local/bin/restore-check.sh
 
-# Ảnh tải lên (STORAGE_TYPE=local) và chứng chỉ broker
-docker run --rm -v sslos_backend_uploads:/data -v "$PWD":/backup alpine tar czf /backup/uploads-$(date +%F).tgz -C /data .
+# Khôi phục thật: dừng backend, nạp lại từ một bản, bật lại. Dữ liệu sau thời điểm sao lưu sẽ mất.
+docker compose -f docker-compose.deploy.yml stop backend
+docker compose -f docker-compose.deploy.yml exec -e CONFIRM=yes postgres-backup sh /usr/local/bin/restore.sh sslos-20261222-0240.dump
+docker compose -f docker-compose.deploy.yml start backend
+
+# Ảnh tải lên: giải nén một bản uploads-*.tgz vào volume
+docker run --rm -v sslos_backend_uploads:/data -v "$PWD/backups":/backup alpine tar xzf /backup/uploads-20261222-0240.tgz -C /data
+
+# Chứng chỉ broker (sao lưu tay một lần, không đổi theo thời gian)
 docker run --rm -v sslos_emqx_certs:/data -v "$PWD":/backup alpine tar czf /backup/emqx-certs.tgz -C /data .
 ```
+
+Trên Windows chạy các lệnh `exec` trong PowerShell (Git Bash đổi đường dẫn `/usr/local/bin/...` thành đường dẫn Windows).
 
 Giữ bản sao `emqx_certs`: mất chứng chỉ này thì mọi bo mạch phải cài lại Wi-Fi.
 **Không** chạy `docker compose ... down -v`, lệnh này xóa toàn bộ volume.

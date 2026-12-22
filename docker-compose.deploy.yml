@@ -36,12 +36,43 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
-    # Không mở cổng ra ngoài; sao lưu bằng: docker compose -f docker-compose.deploy.yml exec postgres pg_dump ...
+    # Không mở cổng ra ngoài; sao lưu do dịch vụ postgres-backup bên dưới làm mỗi ngày.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 20
+
+  # Sao lưu tự động (deploy/README.md mục 9): mỗi ngày một bản pg_dump và một bản nén ảnh tải lên, ghi ra thư mục
+  # BACKUP_DIR trên máy chủ (mặc định ./backups cạnh file này), giữ BACKUP_KEEP bản mới nhất. Thư mục này nên được
+  # đồng bộ ra ngoài máy chủ (ổ mạng, Google Drive...): hỏng máy chủ thì bản sao lưu nằm cùng máy cũng mất.
+  postgres-backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      BACKUP_EVERY_HOURS: ${BACKUP_EVERY_HOURS:-24}
+      TZ: Asia/Ho_Chi_Minh
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup.sh"]
+    volumes:
+      - ./docker/postgres/backup/backup.sh:/usr/local/bin/backup.sh:ro
+      - ./docker/postgres/backup/restore-check.sh:/usr/local/bin/restore-check.sh:ro
+      - ./docker/postgres/backup/restore.sh:/usr/local/bin/restore.sh:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+      - backend_uploads:/uploads:ro
+    healthcheck:
+      # Không còn bản nào trong 26 giờ gần đây là có vấn đề (docker compose ps hiện unhealthy).
+      test: ["CMD-SHELL", "find /backups -maxdepth 1 -name 'sslos-*.dump' -mmin -1560 | grep -q ."]
+      interval: 10m
+      timeout: 10s
+      start_period: 15m
 
   # Chứng chỉ TLS tự ký của broker, sinh một lần. Bo mạch ghim SHA-256 của chứng chỉ này:
   # mất volume emqx_certs thì mọi bo phải cài lại Wi-Fi.
