@@ -63,8 +63,9 @@ class TightStartFlowTest extends OrderFlowTestBase {
         }
     }
 
+    /** Mỗi lượt một khách: một khách chỉ giữ được một đơn chờ thanh toán ({@link HoldLimits}). */
     private Order wash(Instant start) {
-        return booking.createAdvance(customer, Order.Service.WASH, start, w1.getId(), null);
+        return booking.createAdvance(anotherCustomer(), Order.Service.WASH, start, w1.getId(), null);
     }
 
     private MachineReservation held(Order o, int legNo) {
@@ -138,7 +139,7 @@ class TightStartFlowTest extends OrderFlowTestBase {
         assertThat(held(first, 2).getStartsAt()).isEqualTo(plus(noon, 14));
         assertThat(held(first, 2).getEndsAt()).isEqualTo(plus(noon, 22));
 
-        Order second = booking.createAdvance(customer, Order.Service.WASH_DRY, plus(noon, 19), w1.getId(), d1.getId());
+        Order second = booking.createAdvance(anotherCustomer(), Order.Service.WASH_DRY, plus(noon, 19), w1.getId(), d1.getId());
         assertThat(held(second, 2).getStartsAt()).isEqualTo(plus(noon, 33));
     }
 
@@ -172,7 +173,7 @@ class TightStartFlowTest extends OrderFlowTestBase {
     void reschedulingOpensCheckInAtTheNewStart() {
         Order o = wash(noon);
         o.setStatus(Order.Status.CONFIRMED);
-        booking.reschedule(customer, o.getId(), plus(noon, 7), null, null);
+        booking.reschedule(o.getCustomerId(), o.getId(), plus(noon, 7), null, null);
         assertThat(o.getScheduledStartAt()).isEqualTo(plus(noon, 7));
         assertThat(o.getCheckinOpensAt()).isEqualTo(plus(noon, 7));
     }

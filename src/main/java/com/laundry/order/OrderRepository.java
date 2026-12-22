@@ -51,4 +51,22 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     @Query("select o.cancelledAt from Order o where o.customerId = :customerId and o.countsAsViolation = true\n"
             + "  and o.cancelledAt >= :since order by o.cancelledAt\n")
     List<Instant> violationTimes(UUID customerId, Instant since);
+
+    /** Đơn khách tự đặt (kênh APP) đang chờ thanh toán, còn trong hạn giữ chỗ; mới nhất trước ({@link HoldLimits}). */
+    @Query("select o from Order o where o.customerId = :customerId and o.channel = com.laundry.order.Order.Channel.APP\n"
+            + "  and o.status = com.laundry.order.Order.Status.HOLD and o.holdExpiresAt >= :now order by o.createdAt desc\n")
+    List<Order> pendingAppHolds(UUID customerId, Instant now);
+
+    /** Số đơn sắp tới của khách: đã xác nhận, chưa dùng, chưa quá hạn check-in (giặt hộ không có hạn này). */
+    @Query("select count(o) from Order o where o.customerId = :customerId\n"
+            + "  and o.channel = com.laundry.order.Order.Channel.APP and o.status = com.laundry.order.Order.Status.CONFIRMED\n"
+            + "  and (o.checkinDeadlineAt is null or o.checkinDeadlineAt >= :now)\n")
+    long countUpcomingAppOrders(UUID customerId, Instant now);
+
+    /** Lúc đóng các đơn khách tự đặt mà không trả đồng nào (hết giờ giữ chỗ hoặc tự hủy) từ {@code since}, mới nhất trước. */
+    @Query("select o.cancelledAt from Order o where o.customerId = :customerId\n"
+            + "  and o.channel = com.laundry.order.Order.Channel.APP and o.paidAmount = 0\n"
+            + "  and o.cancellationKind = com.laundry.order.Order.CancellationKind.UNPAID\n"
+            + "  and o.cancelledAt >= :since order by o.cancelledAt desc\n")
+    List<Instant> unpaidAppClosings(UUID customerId, Instant since);
 }

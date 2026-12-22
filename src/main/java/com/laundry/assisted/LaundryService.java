@@ -15,6 +15,7 @@ import com.laundry.notification.Notification;
 import com.laundry.notification.NotificationService;
 import com.laundry.security.Role;
 import com.laundry.order.BookingSupport;
+import com.laundry.order.HoldLimits;
 import com.laundry.order.CancellationRules;
 import com.laundry.order.Order;
 import com.laundry.order.OrderEventLog;
@@ -216,6 +217,7 @@ public class LaundryService {
                 throw new BusinessException(ErrorCode.BOOKING_BANNED, ErrorCode.BOOKING_BANNED.message(),
                         Map.of("until", u.getBookingBannedUntil().toString()));
             }
+            HoldLimits.require(orders, customerId, now, s.zone());
         }
         LaundryPriceItem perKg = basePrice();
         if (perKg == null) {

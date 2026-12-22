@@ -54,6 +54,9 @@ public enum ErrorCode {
     TOO_EARLY(HttpStatus.CONFLICT, "Chưa đến giờ"),
     CHECKIN_CLOSED(HttpStatus.CONFLICT, "Đã hết thời gian check-in"),
     RESCHEDULE_NOT_ALLOWED(HttpStatus.CONFLICT, "Không thể đổi giờ đơn này"),
+    HOLD_PENDING(HttpStatus.CONFLICT, "Bạn đang có đơn chờ thanh toán"),
+    UPCOMING_LIMIT(HttpStatus.CONFLICT, "Bạn đã có đủ số đơn sắp tới được phép"),
+    HOLD_COOLDOWN(HttpStatus.TOO_MANY_REQUESTS, "Bạn giữ chỗ nhiều lần mà chưa trả tiền, vui lòng thử lại sau"),
     ADVANCE_LIMIT(HttpStatus.BAD_REQUEST, "Giờ đặt vượt quá giới hạn đặt trước"),
 
     // Tiền

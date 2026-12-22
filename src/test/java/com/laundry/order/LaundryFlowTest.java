@@ -492,6 +492,16 @@ class LaundryFlowTest extends OrderFlowTestBase {
         assertThat(job(o).getStage()).isEqualTo(LaundryJob.Stage.DROPPED_OFF);
     }
 
+    /** TG-10: giặt hộ trên app cũng chỉ một đơn chờ thanh toán; đơn gửi tại kiosk không bị chặn. */
+    @Test
+    void aSecondUnpaidLaundryHoldIsRefusedOnTheAppOnly() {
+        Order first = laundry.create(customer, false, false, null);
+        assertCode(() -> laundry.create(customer, false, false, null), ErrorCode.HOLD_PENDING);
+        booking.cancelByCustomer(customer, first.getId());
+        assertThat(laundry.create(customer, false, false, null).getStatus()).isEqualTo(Order.Status.HOLD);
+        assertThat(laundry.createAtKiosk(kiosk, "0901234567", false, false, null).getOrder().getStatus()).isEqualTo(Order.Status.HOLD);
+    }
+
     @Test
     void onlyTheOwnerOpensTheCompartment() {
         Order o = paidOrder();

@@ -300,7 +300,7 @@ class LiveFlowTest {
         long washers = 0;
         for (JsonNode w : avail.path("washers")) if (w.path("available").asBoolean()) washers++;
         assertThat(washers).isGreaterThanOrEqualTo(1);
-        api.post("/api/orders", Api.bearer(customer), Map.of("service", "WASH", "startAt", start.toString(),
+        JsonNode held = api.post("/api/orders", Api.bearer(customer), Map.of("service", "WASH", "startAt", start.toString(),
                 "washerId", washer));
         JsonNode after = api.get("/api/public/availability?service=WASH&start=" + start, null);
         // Cửa hàng có nhiều máy giặt từ các lần chạy trước; chỉ kiểm máy còn lại của lần chạy này có lý do rõ ràng.
@@ -309,6 +309,8 @@ class LiveFlowTest {
                 assertThat(w.path("available").asBoolean()).isFalse();
             }
         }
+        // Một khách chỉ có một đơn chờ thanh toán (HoldLimits): hủy để bài sau của cùng khách đặt được.
+        api.post("/api/orders/" + held.path("id").asString() + "/cancel", Api.bearer(customer), null);
     }
 
     /**

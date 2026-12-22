@@ -101,6 +101,7 @@ public class BookingService {
             throw new BusinessException(ErrorCode.BOOKING_BANNED, ErrorCode.BOOKING_BANNED.message(),
                     Map.of("until", banned.getBookingBannedUntil().toString()));
         }
+        HoldLimits.require(orders, customerId, now, s.zone());
         boolean penalty = mustPrepay(customerId, s, now);
         OrderPolicy p = OrderPolicy.from(s, penalty ? 100 : s.getDepositPercent());
 

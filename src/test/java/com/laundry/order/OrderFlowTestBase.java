@@ -69,16 +69,20 @@ abstract class OrderFlowTestBase {
         when(devices.isOnline(any())).thenReturn(true);
         when(devices.link(any())).thenReturn(DeviceCommandService.Link.ONLINE);
         when(devices.trySend(any(), any())).thenReturn(true);
+        customer = anotherCustomer();
+        who = new MachineSwitchService.Requester(customer, null);
+        w1 = machine("G1W1", Machine.Type.WASHER, 30);
+        w2 = machine("G1W2", Machine.Type.WASHER, 30);
+        d1 = machine("G1D1", Machine.Type.DRYER, 40);
+    }
+
+    UUID anotherCustomer() {
         User u = new User();
         u.setEmail("g1-" + UUID.randomUUID() + "@test.local");
         u.setFullName("Khách G1");
         u.setPhone("+8490" + (1_000_000 + new java.util.Random().nextInt(8_999_999)));
         u.setPasswordHash("x");
-        customer = users.saveAndFlush(u).getId();
-        who = new MachineSwitchService.Requester(customer, null);
-        w1 = machine("G1W1", Machine.Type.WASHER, 30);
-        w2 = machine("G1W2", Machine.Type.WASHER, 30);
-        d1 = machine("G1D1", Machine.Type.DRYER, 40);
+        return users.saveAndFlush(u).getId();
     }
 
     Machine machine(String code, Machine.Type type, int cycle) {
