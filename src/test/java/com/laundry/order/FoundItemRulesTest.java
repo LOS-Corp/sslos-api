@@ -60,11 +60,21 @@ class FoundItemRulesTest {
         // UAT A3a: máy xong 01:04:44, lấy đồ 2 phút → khách còn tới 01:06:44; ghi nhận lúc 01:05:50 phải chờ.
         Instant done = Instant.parse("2026-12-09T18:04:44Z");
         Instant ends = done.plus(Duration.ofMinutes(2));
-        assertThat(FoundItemService.pickupEndsAt(OrderLeg.Status.AWAITING_UNLOAD, done, 2, Instant.parse("2026-12-09T18:05:50Z")))
+        assertThat(FoundItemService.pickupEndsAt(ends, Instant.parse("2026-12-09T18:05:50Z")))
                 .isEqualTo(ends);
-        assertThat(FoundItemService.pickupEndsAt(OrderLeg.Status.AWAITING_UNLOAD, done, 2, ends)).isNull();
-        // Khách đã check-out (lượt DONE): ghi nhận được ngay.
-        assertThat(FoundItemService.pickupEndsAt(OrderLeg.Status.DONE, done, 2, Instant.parse("2026-12-09T18:05:00Z"))).isNull();
+        assertThat(FoundItemService.pickupEndsAt(ends, ends)).isNull();
+        // Khách đã check-out (lượt DONE, không còn hạn lấy đồ): ghi nhận được ngay.
+        assertThat(FoundItemService.pickupEndsAt(null, Instant.parse("2026-12-09T18:05:00Z"))).isNull();
+    }
+
+    @Test
+    void theWasherOfAComboWaitsForTheTransferDeadlineButNotIntoTheNextBooking() {
+        Instant done = Instant.parse("2026-12-09T18:00:00Z");
+        Instant own = done.plus(Duration.ofMinutes(10));
+        assertThat(Timeline.unloadEnd(done, 10, null, null)).isEqualTo(own);
+        assertThat(Timeline.unloadEnd(done, 10, done.plusSeconds(300), done.plusSeconds(900))).isEqualTo(own);
+        assertThat(Timeline.unloadEnd(done, 10, done.plusSeconds(1500), done.plusSeconds(1800))).isEqualTo(done.plusSeconds(1500));
+        assertThat(Timeline.unloadEnd(done, 10, done.plusSeconds(1500), done.plusSeconds(1200))).isEqualTo(done.plusSeconds(1200));
     }
 
     @Test

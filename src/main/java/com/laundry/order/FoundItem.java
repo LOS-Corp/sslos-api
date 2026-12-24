@@ -28,6 +28,16 @@ public class FoundItem extends AssignedIdEntity<UUID> {
 
     public enum DisposalMethod { SOLD, DONATED, DISCARDED }
 
+    /** Nhân viên đối chiếu người nhận bằng gì trước khi trả đồ (HT5-14). */
+    public enum ReturnCheck {
+        /** 4 số cuối điện thoại khách đọc. */
+        PHONE,
+        /** Mã đơn khách đưa. */
+        ORDER_CODE,
+        /** Khách đã tự mở ngăn tủ lấy, nhân viên xem ngăn thấy trống. */
+        LOCKER_EMPTY
+    }
+
     /** Loại đồ nhân viên chọn nhanh khi ghi nhận; mô tả được ghép từ các loại + số lượng + ghi chú. */
     public enum Category {
         CLOTHES("Quần áo"), TOWEL("Khăn"), UNDERWEAR("Đồ lót, tất"), BEDDING("Chăn, gối"), LAUNDRY_BAG("Túi giặt"),
@@ -45,7 +55,10 @@ public class FoundItem extends AssignedIdEntity<UUID> {
     private UUID id = UUID.randomUUID();
     /** Đơn của khách để quên; null khi nhân viên không xác định được chủ đồ. */
     private UUID orderId;
+    /** Máy lấy đồ ra; null khi tìm thấy ở chỗ khác trong cửa hàng ({@link #foundPlace}). */
     private UUID machineId;
+    /** Chỗ tìm thấy khi không phải trong máy (vd. "Ngăn 3 của tủ T1", "Ghế chờ"); chỉ nhân viên thấy. */
+    private String foundPlace;
     private String description;
     /** Có vật dụng cá nhân (ví, điện thoại, chìa khóa...): cất riêng, nhân viên thấy nổi bật (V26). */
     private boolean valuables;
@@ -75,6 +88,8 @@ public class FoundItem extends AssignedIdEntity<UUID> {
     private long storageFeeAmount;
     private Instant returnedAt;
     private UUID returnedBy;
+    @Enumerated(EnumType.STRING)
+    private ReturnCheck returnCheck;
     private Instant disposedAt;
     @Enumerated(EnumType.STRING)
     private DisposalMethod disposalMethod;

@@ -68,7 +68,8 @@ public class MachineService {
     static List<MachineView> publicOnly(List<MachineView> all) {
         List<MachineView> out = new ArrayList<>();
         for (MachineView v : all) {
-            if (MachineStatusResolver.opened(v.getDeploymentStatus())) out.add(v);
+            // Lý do khóa là ghi chú nội bộ của nhân viên: khách chỉ biết máy tạm ngừng (HT6-14).
+            if (MachineStatusResolver.opened(v.getDeploymentStatus())) out.add(v.withoutStaffNote());
         }
         return out;
     }
@@ -100,7 +101,31 @@ public class MachineService {
             String profileName = names.get(m.getPriceProfileId());
             result.add(withFaults(MachineView.of(m, machineLive, machinePacks, profileName, pricer.quote(m, now)), faults.get(m.getId())));
         }
-        return result;
+        return withFaults ? withStarts(result) : result;
+    }
+
+    /** Máy đang chờ bấm START: kèm mã đơn và hạn, để nhân viên biết đang chờ ai (HT3-16). */
+    private List<MachineView> withStarts(List<MachineView> views) {
+        boolean waiting = false;
+        for (MachineView v : views) {
+            if (v.getDisplayStatus() == MachineStatusResolver.DisplayStatus.AWAITING_START) waiting = true;
+        }
+        if (!waiting) return views;
+        Map<UUID, Object[]> starts = new java.util.HashMap<>();
+        jdbc.query("select l.machine_id, o.code, l.activation_expires_at from order_legs l join orders o on o.id = l.order_id\n"
+                + "where l.status = 'ACTIVATED'\n"
+                + "union all\n"
+                + "select r.machine_id, o.code, r.authorized_until from laundry_machine_runs r join orders o on o.id = r.order_id\n"
+                + "where r.status = 'AUTHORIZED'", (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+            Timestamp by = rs.getTimestamp(3);
+            starts.put(rs.getObject(1, UUID.class), new Object[]{rs.getString(2), by == null ? null : by.toInstant()});
+        });
+        List<MachineView> out = new ArrayList<>();
+        for (MachineView v : views) {
+            Object[] start = v.getDisplayStatus() == MachineStatusResolver.DisplayStatus.AWAITING_START ? starts.get(v.getId()) : null;
+            out.add(start == null ? v : v.withStart((String) start[0], (Instant) start[1]));
+        }
+        return out;
     }
 
     @Transactional(readOnly = true)
@@ -238,9 +263,15 @@ public class MachineService {
         m.setStatusChangedBy(Actor.userId());
         audit.user("MACHINE_STATUS_CHANGED", "machine", id.toString(), reason, Map.of("status", before),
                 Map.of("status", status));
-        events.publishEvent(new MachineAvailabilityChanged(id, status == Machine.AdminStatus.ACTIVE, reason));
+        // Lý do này tới khách khi đơn bị chuyển / hủy: câu cố định, ghi chú của nhân viên chỉ ở máy và nhật ký (HT6-14).
+        events.publishEvent(new MachineAvailabilityChanged(id, status == Machine.AdminStatus.ACTIVE, pausedReason(m.getCode())));
         lockedByStaff(m, reason);
         return view(id);
+    }
+
+    /** Câu cho khách khi cửa hàng cho máy ngừng nhận khách. */
+    public static String pausedReason(String code) {
+        return "Máy " + code + " tạm ngừng để kiểm tra";
     }
 
     /** (7) Nhân viên (không phải chủ cửa hàng) cho máy ngừng nhận khách: chủ cửa hàng được báo kèm lý do. */

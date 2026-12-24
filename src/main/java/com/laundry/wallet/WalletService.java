@@ -63,6 +63,12 @@ public class WalletService {
         });
     }
 
+    /** Số dư khả dụng lúc này, đã khóa ví tới hết giao dịch; chưa có ví thì 0. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long lockedBalance(UUID userId) {
+        return wallets.lock(userId).map(Wallet::getBalance).orElse(0L);
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public WalletTransaction holdForWithdrawal(UUID userId, long amount, UUID withdrawalId) {
         return apply(userId, Type.WITHDRAWAL_HOLD, -amount, amount, "withdraw-hold:" + withdrawalId, null,

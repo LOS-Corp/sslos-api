@@ -60,6 +60,17 @@ public final class Timeline {
     }
 
     /**
+     * Hạn lấy đồ của máy đã xong. Máy giặt của giặt + sấy chờ chuyển đồ: tới hạn chuyển đồ {@code transferBy} nếu muộn hơn,
+     * trong phần máy còn được giữ ({@code heldUntil}, không lấn khách đặt sau) (HT5-21).
+     */
+    public static Instant unloadEnd(Instant finishedAt, int unloadMinutes, Instant transferBy, Instant heldUntil) {
+        Instant own = finishedAt.plus(minutes(unloadMinutes));
+        if (transferBy == null || heldUntil == null) return own;
+        Instant end = transferBy.isBefore(heldUntil) ? transferBy : heldUntil;
+        return end.isAfter(own) ? end : own;
+    }
+
+    /**
      * Hạn check-in / bấm START sau khi đổi máy: khách đã check-in mà máy hỏng sát hạn thì được ít nhất một lần bấm START
      * nữa. Khách chưa đến thì giữ nguyên hạn cũ. null = lượt chưa có hạn (máy sấy chờ máy giặt).
      */

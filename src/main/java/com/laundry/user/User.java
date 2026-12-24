@@ -47,6 +47,8 @@ public class User extends AssignedIdEntity<UUID> {
     private Instant lastLoginAt;
     /** V50: lần đặt lại / đổi mật khẩu gần nhất; lần sai mật khẩu trước mốc này không tính vào khóa đăng nhập (LoginThrottle). */
     private Instant passwordChangedAt;
+    /** V58: mật khẩu do người khác đặt, chủ tài khoản chưa đổi ({@link #storeAccount()}); còn bật thì AuthFilter chặn mọi việc khác. */
+    private boolean mustChangePassword;
     /** V5: Quản trị viên khóa quyền đặt trước tới mốc này (vi phạm); null = không khóa. */
     private Instant bookingBannedUntil;
     private String bookingBanReason;
@@ -70,6 +72,11 @@ public class User extends AssignedIdEntity<UUID> {
 
     public Set<Role> roleSet() {
         return roles.isEmpty() ? EnumSet.noneOf(Role.class) : EnumSet.copyOf(roles);
+    }
+
+    /** Tài khoản của cửa hàng (nhân viên, chủ, quản trị); còn lại là tài khoản khách. */
+    public boolean storeAccount() {
+        return roles.contains(Role.STAFF) || roles.contains(Role.OWNER) || roles.contains(Role.ADMIN);
     }
 
     public boolean isDeleted() {
@@ -99,6 +106,7 @@ public class User extends AssignedIdEntity<UUID> {
         this.emailVerifiedAt = null;
         this.lastLoginAt = null;
         this.passwordChangedAt = null;
+        this.mustChangePassword = false;
         this.bookingBannedUntil = null;
         this.bookingBanReason = null;
         this.bookingBannedBy = null;

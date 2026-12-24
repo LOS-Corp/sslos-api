@@ -60,7 +60,7 @@ class LaundryPricingTest {
         assertThat(types).containsExactly(LaundryPricing.LineType.WEIGHT, LaundryPricing.LineType.WEIGHT,
                 LaundryPricing.LineType.SPECIAL_ITEM, LaundryPricing.LineType.SPECIAL_ITEM,
                 LaundryPricing.LineType.REJECTED_ITEM, LaundryPricing.LineType.EXPRESS_SURCHARGE);
-        assertThat(q.getLines().get(0).getDescription()).isEqualTo("Quần áo thường 3.5 kg");
+        assertThat(q.getLines().get(0).getDescription()).isEqualTo("Quần áo thường 3,5 kg");
         assertThat(q.getLines().get(4).getAmount()).isZero();
         assertThat(q.getLines().get(5).getAmount()).isEqualTo(20_000);
     }

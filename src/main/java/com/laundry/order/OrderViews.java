@@ -38,6 +38,8 @@ public class OrderViews {
     private final VoucherService vouchers;
     private final UserRepository users;
     private final com.laundry.device.DeviceCommandService devices;
+    private final com.laundry.issue.RefundTickets refunds;
+    private final DryerExtensionRepository extensions;
 
     @Getter
     @EqualsAndHashCode
@@ -72,9 +74,38 @@ public class OrderViews {
          * lại hoặc lượt được chuyển sang máy khác trống.
          */
         private final boolean machineLinkDown;
+        /** Các lần mua thêm phút sấy đã thu tiền, theo thứ tự mua (HT3-01, HT3-08). */
+        private final List<ExtraMinutesView> extras;
+        /**
+         * Máy giặt của giặt + sấy đang chờ chuyển đồ mà không giữ được tới hạn chuyển: khách kế tiếp bắt đầu lúc này, đồ phải ra
+         * trước giờ đó (HT5-21); null = không vướng.
+         */
+        private final Instant nextCustomerAt;
+        /** Máy xong thì khách có bấy nhiêu phút để lấy đồ (hoặc chuyển sang máy sấy), theo cài đặt lúc đặt đơn (HT2-03, HT2-11). */
+        private final int minutesAfterEnd;
+        /** Khách bấm "Không sấy nữa" (HT3-03): lượt bị bỏ theo ý khách, tiền vẫn tính trong đơn. */
+        private final boolean skipped;
+        /** Máy sấy đang chạy: chỉ mua thêm phút được khi còn hơn chừng này giây (HT3-12); lượt khác thì null. */
+        private final Integer extensionMinSeconds;
+        /** Lượt sấy bị hủy khi máy giặt đã chạy: vì sao và tiền thế nào ({@link CancellationRules#dryerNote}); không có thì null. */
+        private final String cancelNote;
+        /** Máy đã khóa lại vì khách chưa bấm START: quét lại vé ở kiosk trước {@code startDeadlineAt} để mở lại (L5-17). */
+        private final boolean relocked;
+        /** Lượt đang được giữ vì máy tự báo lỗi (L4-07): mốc chót chờ máy hoạt động lại và câu cho khách; null = không giữ. */
+        private final Instant faultHoldUntil;
+        private final String faultHoldNote;
 
         public LegView(int legNo, Machine.Type machineType, UUID machineId, String machineCode, String machineName, long priceAmount, int cycleMinutes, BigDecimal capacityKg, OrderLeg.Status status, Instant plannedStartAt, Instant startDeadlineAt, Instant activationExpiresAt, Instant startedAt, Instant expectedEndAt, Instant finishedAt, int extraMinutes, String interruptionReason, /** Máy xong, đang chờ lấy đồ: hạn lấy đồ (sau đó máy nhận khách sau). */
-                          Instant unloadDeadlineAt, boolean drumCheckPending, boolean drumBlocked, boolean machineLinkDown) {
+                          Instant unloadDeadlineAt, boolean drumCheckPending, boolean drumBlocked, boolean machineLinkDown, List<ExtraMinutesView> extras, Instant nextCustomerAt, int minutesAfterEnd, boolean skipped, Integer extensionMinSeconds, String cancelNote, boolean relocked, Instant faultHoldUntil, String faultHoldNote) {
+            this.faultHoldUntil = faultHoldUntil;
+            this.faultHoldNote = faultHoldNote;
+            this.relocked = relocked;
+            this.cancelNote = cancelNote;
+            this.skipped = skipped;
+            this.extensionMinSeconds = extensionMinSeconds;
+            this.minutesAfterEnd = minutesAfterEnd;
+            this.extras = extras;
+            this.nextCustomerAt = nextCustomerAt;
             this.drumBlocked = drumBlocked;
             this.machineLinkDown = machineLinkDown;
             this.drumCheckPending = drumCheckPending;
@@ -96,6 +127,25 @@ public class OrderViews {
             this.extraMinutes = extraMinutes;
             this.interruptionReason = interruptionReason;
             this.unloadDeadlineAt = unloadDeadlineAt;
+        }
+    }
+
+    /**
+     * Một lần mua thêm phút sấy đã thu tiền; {@code priceAmount} đã nằm trong tổng tiền đơn. {@code applied} false: máy chưa
+     * cộng phút (đang chờ máy xác nhận, hoặc không cộng được).
+     */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class ExtraMinutesView {
+        private final int minutes;
+        private final long priceAmount;
+        private final boolean applied;
+
+        public ExtraMinutesView(int minutes, long priceAmount, boolean applied) {
+            this.minutes = minutes;
+            this.priceAmount = priceAmount;
+            this.applied = applied;
         }
     }
 
@@ -217,11 +267,22 @@ public class OrderViews {
         private final String voucherCode;
         private final /** Khách của đơn; chỉ có ở màn nhân viên / chủ cửa hàng, nơi khác là null. */
                             CustomerView customer;
+        /** Đã thu, đã hoàn, yêu cầu hoàn tiền của đơn; null khi đơn chưa thu đồng nào. */
+        private final com.laundry.issue.RefundTickets.RefundView refund;
+        /** Check-out lần cuối ở kiosk thì được mã giảm giá ({@link VoucherService#rewardable}). */
+        private final boolean checkoutRewardable;
+
+        /** Vì sao cửa hàng hủy đơn, câu cho khách ở kiosk (L1B-02); không lộ lời nhân viên ghi trong {@code cancelReason}. */
+        public String getCloseHint() {
+            return CancellationRules.closeHint(cancellationKind, cancelReason);
+        }
 
         public OrderView(UUID id, String code, String qrToken, Order.Channel channel, Order.Service service, Order.Status status, Instant scheduledStartAt, Instant holdExpiresAt, Instant checkinOpensAt, Instant checkinDeadlineAt, long totalAmount, long depositAmount, long paidAmount, long remainingAmount, int rescheduleCount, Order.CancellationKind cancellationKind, String cancelReason, Instant createdAt, Instant completedAt, Instant cancelledAt, List<LegView> legs, IntentView pendingPayment, List<ReceiptView> receipts, com.laundry.assisted.LaundryViews.LaundryView laundry, /** Mã trang theo dõi đơn trên điện thoại (cùng điều kiện với qrToken). */
                             String trackToken, /** Đồ khách để quên trong máy, nhân viên đang giữ hoặc đã trả (không gồm đồ đã thanh lý). */
                             List<FoundItemService.CustomerView> foundItems, /** Tiền giảm nhờ mã giảm giá (totalAmount đã trừ) và mã đã dùng (null nếu không dùng). */
-                            long discountAmount, String voucherCode, CustomerView customer) {
+                            long discountAmount, String voucherCode, CustomerView customer, com.laundry.issue.RefundTickets.RefundView refund, boolean checkoutRewardable) {
+            this.checkoutRewardable = checkoutRewardable;
+            this.refund = refund;
             this.id = id;
             this.code = code;
             this.qrToken = qrToken;
@@ -329,7 +390,6 @@ public class OrderViews {
             codes.put(m.getId(), m.getCode());
             names.put(m.getId(), m.getDisplayName());
         }
-        int unloadMinutes = support.policy(o).getUnloadMinutes();
         // Phiếu thu đang chờ trả: lấy phiếu cuối cùng trong danh sách.
         PaymentIntent pending = null;
         for (PaymentIntent i : payments.intentsOf(o.getId())) {
@@ -346,13 +406,20 @@ public class OrderViews {
                     codes.get(l.getMachineId()), names.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
                     l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
                     l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
-                    l.getInterruptionReason(), unloadDeadline(l, unloadMinutes), drumCheckPending(l),
+                    com.laundry.device.BoardErrors.reason(l.getInterruptionReason()), support.unloadDeadline(o, l, ls), drumCheckPending(l),
                     l.notStarted() && blocked.contains(l.getMachineId()),
-                    l.notStarted() && com.laundry.device.DeviceCommandService.Link.down(devices.link(l.getMachineId()))));
+                    l.notStarted() && com.laundry.device.DeviceCommandService.Link.down(devices.link(l.getMachineId())),
+                    extrasOf(l), support.nextCustomerAt(o, l, ls), support.minutesAfterEnd(o, l, ls), l.skipped(),
+                    l.getMachineType() == Machine.Type.DRYER && l.getStatus() == OrderLeg.Status.RUNNING
+                            ? DryerExtensionService.EXTENSION_MIN_REMAINING_SECONDS : null,
+                    CancellationRules.dryerNote(o, l, codes.get(l.getMachineId())), l.relocked(o.getService()),
+                    support.faultHoldUntil(l), support.faultHoldNote(o, l, codes.get(l.getMachineId()))));
         }
         IntentView pendingView = IntentView.of(pending);
         List<ReceiptView> receipts = new ArrayList<>();
+        long captured = 0;
         for (Payment p : payments.paymentsOf(o.getId())) {
+            if (p.getStatus() == Payment.Status.CAPTURED) captured += p.getAmount();
             receipts.add(new ReceiptView(p.getReceiptNo(), p.getMethod(), p.getAmount(), p.getStatus(),
                     p.getRejectReason(), p.getReceivedAt(), p.getSettledAt()));
         }
@@ -360,12 +427,8 @@ public class OrderViews {
         com.laundry.assisted.LaundryViews.LaundryView laundryView = laundry ? laundryViews.view(o.getId(), withQr, false)
                 : null;
         String trackToken = withTrack ? qr.trackToken(o.getId()) : null;
-        List<FoundItemService.CustomerView> found;
-        if (laundry) {
-            found = List.of();
-        } else {
-            found = foundItems.ofOrder(o.getId());
-        }
+        // Đơn giặt hộ cũng có thể có đồ để quên (vd. sót trong ngăn tủ sau khi nhận đồ, HT5-22).
+        List<FoundItemService.CustomerView> found = foundItems.ofOrder(o.getId());
         String voucherCode = vouchers.codeOf(o);
         return new OrderView(o.getId(), o.getCode(), qrToken, o.getChannel(),
                 o.getService(), o.getStatus(), o.getScheduledStartAt(), o.getHoldExpiresAt(), o.getCheckinOpensAt(),
@@ -373,7 +436,7 @@ public class OrderViews {
                 o.remainingAmount(), o.getRescheduleCount(),
                 o.getCancellationKind(), o.getCancelReason(), o.getCreatedAt(), o.getCompletedAt(), o.getCancelledAt(),
                 legViews, pendingView, receipts, laundryView, trackToken, found,
-                o.getDiscountAmount(), voucherCode, customer);
+                o.getDiscountAmount(), voucherCode, customer, refunds.view(o.getId(), captured), vouchers.rewardable(o));
     }
 
     /** Lượt đã hết giờ lấy đồ mà nhân viên chưa xem lồng ({@link DrumCheckService}). */
@@ -381,9 +444,15 @@ public class OrderViews {
         return l.getDrumCheckDueAt() != null && l.getDrumCheckedAt() == null;
     }
 
-    static Instant unloadDeadline(OrderLeg l, int unloadMinutes) {
-        return l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD && l.getFinishedAt() != null
-                ? l.getFinishedAt().plusSeconds(unloadMinutes * 60L) : null;
+    private List<ExtraMinutesView> extrasOf(OrderLeg l) {
+        List<ExtraMinutesView> result = new ArrayList<>();
+        if (l.getMachineType() != Machine.Type.DRYER || l.getStartedAt() == null) return result;
+        for (DryerExtension e : extensions.findByOrderLegIdOrderByCreatedAt(l.getId())) {
+            // FAILED: tiền đã thu và đã cộng vào tổng đơn, chỉ là máy không cộng được phút.
+            if (e.getStatus() == DryerExtension.Status.PENDING_PAYMENT || e.getStatus() == DryerExtension.Status.EXPIRED) continue;
+            result.add(new ExtraMinutesView(e.getMinutes(), e.getPriceAmount(), e.getStatus() == DryerExtension.Status.APPLIED));
+        }
+        return result;
     }
 
     public List<OrderEventLog.EventView> history(UUID orderId) {

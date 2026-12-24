@@ -227,7 +227,8 @@ public class MachineDeploymentService {
         m.setMaintenanceSince(clock.instant());
         audit.user("MACHINE_MAINTENANCE_STARTED", "machine", m.getId().toString(), reason,
                 Map.of("deploymentStatus", DeploymentStatus.ACTIVE), Map.of("deploymentStatus", DeploymentStatus.MAINTENANCE));
-        events.publishEvent(new MachineAvailabilityChanged(m.getId(), false, reason));
+        events.publishEvent(new MachineAvailabilityChanged(m.getId(), false,
+                com.laundry.machine.MachineService.pausedReason(m.getCode())));
         return view(m);
     }
 

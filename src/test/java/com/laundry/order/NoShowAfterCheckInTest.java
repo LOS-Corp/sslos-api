@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -33,13 +34,15 @@ class NoShowAfterCheckInTest {
     final OrderRepository orders = mock(OrderRepository.class);
     final BookingSupport support = mock(BookingSupport.class);
     final NotificationService notifications = mock(NotificationService.class);
+    final com.laundry.issue.RefundTickets refunds = com.laundry.issue.TestRefunds.saying("");
+    final com.laundry.store.StoreService store = storeWithDefaults();
     final BookingService booking = new BookingService(orders, mock(OrderLegRepository.class), mock(MachineRepository.class),
-            support, mock(AvailabilityService.class), mock(ActivationService.class), mock(com.laundry.store.StoreService.class),
+            support, mock(AvailabilityService.class), mock(ActivationService.class), store,
             mock(PaymentService.class), notifications, mock(OrderEventLog.class), mock(AuditService.class), mock(QrCodes.class),
             mock(com.laundry.user.UserRepository.class), mock(com.laundry.assisted.LaundryService.class),
             mock(com.laundry.assisted.LockerAllocator.class), mock(VoucherService.class),
             mock(com.laundry.device.DeviceCommandService.class), Clock.fixed(NOW, ZoneOffset.UTC),
-            com.laundry.machine.TestPricing.flat());
+            com.laundry.machine.TestPricing.flat(), refunds, mock(DrumCheckService.class));
 
     private Order lateOrder(Instant checkedInAt) {
         Order o = new Order();
@@ -69,7 +72,23 @@ class NoShowAfterCheckInTest {
         assertThat(o.getStatus()).isEqualTo(Order.Status.NO_SHOW);
         assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.STORE_FAULT);
         verify(notifications).order(eq(o), eq(Notification.Type.ORDER_CANCELLED), eq("Đơn NOSHOW đã kết thúc"),
-                contains("Bạn đã quét vé nhưng máy chưa chạy trước hạn; nếu tiền về trễ, cửa hàng sẽ trả lại"), isNull());
+                contains("Bạn đã quét vé nhưng chưa trả đủ tiền trước hạn nên đơn đã đóng. Đơn không tính vi phạm. "
+                        + "Nếu bạn vừa chuyển khoản mà tiền đến sau khi đơn đóng, cửa hàng sẽ trả lại khoản đó"), isNull());
+        verify(refunds).openForOrder(o, "Đã quét vé nhưng máy chưa chạy trước hạn");
+    }
+
+    /** L6-02: đơn đã trả đủ thì không nói tới tiền về trễ, chỉ nói đơn đóng, không vi phạm và yêu cầu hoàn tiền. */
+    @Test
+    void aFullyPaidOrderIsNotToldAboutLateMoney() {
+        Order o = lateOrder(NOW.minusSeconds(900));
+        o.setPaidAmount(30_000);
+        when(refunds.moneyNote(o)).thenReturn("Cửa hàng đã ghi nhận yêu cầu hoàn tiền cho đơn này, mã phiếu ABC123");
+
+        booking.noShow(o.getId());
+
+        verify(notifications).order(eq(o), eq(Notification.Type.ORDER_CANCELLED), eq("Đơn NOSHOW đã kết thúc"),
+                eq("Bạn đã quét vé nhưng máy chưa chạy trước hạn nên đơn đã đóng. Đơn không tính vi phạm. "
+                        + "Cửa hàng đã ghi nhận yêu cầu hoàn tiền cho đơn này, mã phiếu ABC123."), isNull());
     }
 
     @Test
@@ -81,6 +100,14 @@ class NoShowAfterCheckInTest {
         assertThat(o.getStatus()).isEqualTo(Order.Status.NO_SHOW);
         assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.NO_SHOW);
         verify(notifications).order(eq(o), eq(Notification.Type.ORDER_CANCELLED), eq("Đơn NOSHOW đã kết thúc"),
-                contains("Không đến"), isNull());
+                contains("Đơn này đã tính 1 lần vi phạm"), isNull());
+        verify(refunds, org.mockito.Mockito.never()).openForOrder(any(), any());
+    }
+
+    /** Câu báo không đến đọc số lần và số ngày vi phạm từ cấu hình cửa hàng. */
+    private static com.laundry.store.StoreService storeWithDefaults() {
+        com.laundry.store.StoreService store = mock(com.laundry.store.StoreService.class);
+        org.mockito.Mockito.when(store.settings()).thenReturn(new com.laundry.store.StoreSettings());
+        return store;
     }
 }

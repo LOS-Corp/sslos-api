@@ -476,6 +476,75 @@ public class MachineSwitchService {
         return o;
     }
 
+    /**
+     * "Không sấy nữa" (HT3-03): máy giặt đã chạy, máy sấy chưa chạy. Bấm đúng lúc máy sấy vừa chạy hoặc lượt sấy đã hết hạn thì
+     * báo lỗi, không đổi gì.
+     */
+    @Transactional
+    public Order skipDryer(UUID orderId, int legNo, Requester who) {
+        support.lockSchedule();
+        Order o = lockOwnedOrder(orderId, who);
+        // Khóa thẳng, không đọc thường trước: bo có thể vừa báo máy sấy chạy.
+        OrderLeg dryer = legs.lockByOrderAndLegNo(orderId, legNo).orElseThrow(() -> BusinessException.notFound("lượt"));
+        if (!o.isOpen()) throw new BusinessException(ErrorCode.ORDER_STATE, "Đơn đã kết thúc");
+        if (!BookingSupport.comboDryer(o, dryer)) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ bỏ được lượt sấy của đơn giặt + sấy");
+        }
+        String code = machineCode(dryer.getMachineId());
+        if (dryer.getStatus() == OrderLeg.Status.CANCELLED) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt sấy này đã kết thúc rồi, không cần bỏ nữa");
+        }
+        if (!dryer.notStarted()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Máy sấy " + code + " đã chạy nên không bỏ lượt sấy được nữa");
+        }
+        if (dryer.awaitingRerun()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt sấy đang chờ chạy lại sau sự cố. Bấm START để sấy tiếp, hoặc chờ"
+                    + " hết giờ rồi chọn bỏ lượt");
+        }
+        OrderLeg washer = null;
+        for (OrderLeg l : support.legs(orderId)) {
+            if (l.getLegNo() == 1) washer = l;
+        }
+        if (washer == null || washer.notStarted()) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Máy giặt chưa chạy. Không muốn dùng nữa thì hủy cả đơn");
+        }
+        if (washer.getStatus() == OrderLeg.Status.INTERRUPTED || washer.getStatus() == OrderLeg.Status.CANCELLED) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Lượt giặt đang gặp sự cố nên chưa bỏ lượt sấy được");
+        }
+        reassignment.cancelUpgrades(dryer);
+        // Máy sấy đang lỗi mà khách không chờ nữa: lỗi cửa hàng, có yêu cầu hoàn tiền lượt sấy (L4-07).
+        if (support.faultHoldUntil(dryer) != null) {
+            booking.cancelDryerForStoreFault(o, dryer, "Máy sấy " + code + " đang gặp sự cố, khách bỏ lượt sấy");
+        } else {
+            booking.skipDryer(o, dryer, code);
+        }
+        runs.dryerSkipped(o, washer, dryer, code);
+        return o;
+    }
+
+    /** Khóa lịch rồi khóa đơn: người gọi khóa trước mọi dòng khác, cùng thứ tự với các luồng của đơn. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void lockOrder(UUID orderId) {
+        support.lockSchedule();
+        orders.lock(orderId);
+    }
+
+    /**
+     * Chủ cửa hàng đã ghi khoản hoàn cho đơn: bỏ mọi lượt đang bị gián đoạn, để khách không vừa nhận tiền vừa chạy lại miễn phí
+     * (HT6-12). Người gọi đã khóa đơn ({@link #lockOrder}).
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void dropInterruptedAfterRefund(UUID orderId) {
+        Order o = orders.lock(orderId).orElseThrow(() -> BusinessException.notFound("đơn"));
+        if (!o.isOpen()) return;
+        for (OrderLeg leg : support.legs(orderId)) {
+            if (leg.getStatus() != OrderLeg.Status.INTERRUPTED) continue;
+            String from = machineCode(leg.getMachineId());
+            booking.cancelLeg(o, leg, "Lượt ở máy " + from + " gặp sự cố, cửa hàng đã hoàn tiền", true);
+            runs.openDryerAfterDroppedWash(o, leg);
+        }
+    }
+
     private boolean available(Order o, OrderLeg leg, Machine m) {
         UUID machineId = m.getId();
         if (m.drumBlocked() || !devices.isOnline(machineId)) {

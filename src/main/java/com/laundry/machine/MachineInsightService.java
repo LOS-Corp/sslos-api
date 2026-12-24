@@ -1,12 +1,13 @@
 package com.laundry.machine;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
 import com.laundry.machine.MachineDtos.MachineView;
 import com.laundry.machine.MachineDtos.MaintenanceView;
+import com.laundry.report.ReportSql;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -17,7 +18,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -30,9 +30,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Số liệu và lịch sử của một máy cho màn Chi tiết máy (chỉ đọc). Một "lượt chạy" là một chặng đơn (order_legs) mà máy
- * đã thật sự chạy (started_at có giá trị, không bị hủy); doanh thu tính theo giá chặng lúc đặt. Ngày tính theo múi giờ
- * cửa hàng (store_settings.timezone).
+ * Số liệu và lịch sử của một máy cho màn Chi tiết máy (chỉ đọc). Lượt, tiền, phút chạy đếm như báo cáo ({@link ReportSql},
+ * HT7-06) để hai trang khớp số. Ngày tính theo múi giờ cửa hàng (store_settings.timezone).
  */
 @Service
 @RequiredArgsConstructor
@@ -69,7 +68,7 @@ public class MachineInsightService {
         }
     }
 
-    /** runMinutes: tổng phút máy thật sự chạy; interrupted: lượt bị ngắt giữa chừng (máy hỏng, mất điện). */
+    /** runMinutes: tổng phút máy thật sự chạy; interrupted: lượt bị gián đoạn hoặc bỏ dở; assistedRuns: mẻ giặt hộ. Cả hai đã nằm trong runs. */
     @Getter
     @EqualsAndHashCode
     @ToString
@@ -78,8 +77,10 @@ public class MachineInsightService {
         private final long revenueVnd;
         private final int runMinutes;
         private final int interrupted;
+        private final int assistedRuns;
 
-        public Kpi(int runs, long revenueVnd, int runMinutes, int interrupted) {
+        public Kpi(int runs, long revenueVnd, int runMinutes, int interrupted, int assistedRuns) {
+            this.assistedRuns = assistedRuns;
             this.runs = runs;
             this.revenueVnd = revenueVnd;
             this.runMinutes = runMinutes;
@@ -181,22 +182,24 @@ public class MachineInsightService {
         }
     }
 
-    @Getter
-    @EqualsAndHashCode
-    @ToString
-    private static final class Leg {
-        private final Instant startedAt;
-        private final Instant endedAt;
-        private final long price;
-        private final String status;
+    /** Cộng dồn các lượt của một khoảng. */
+    private static final class Tally {
+        private int runs;
+        private long revenue;
+        private double seconds;
+        private int interrupted;
+        private int assisted;
 
-        /** Jackson đọc JSON qua constructor này (như record trước đây). */
-        @JsonCreator
-        private Leg(Instant startedAt, Instant endedAt, long price, String status) {
-            this.startedAt = startedAt;
-            this.endedAt = endedAt;
-            this.price = price;
-            this.status = status;
+        private void add(ResultSet rs) throws SQLException {
+            runs++;
+            seconds += rs.getDouble(2);
+            revenue += rs.getLong(3);
+            if (rs.getBoolean(4)) interrupted++;
+            if (rs.getBoolean(5)) assisted++;
+        }
+
+        private Kpi kpi() {
+            return new Kpi(runs, revenue, (int) Math.round(seconds / 60), interrupted, assisted);
         }
     }
 
@@ -210,52 +213,20 @@ public class MachineInsightService {
         LocalDate first = today.minusDays(days - 1L);
         Instant periodStart = first.atStartOfDay(zone).toInstant();
 
-        List<Leg> legs = jdbc.query("select started_at, coalesce(finished_at, done_at, expected_end_at) as ended_at,"
-                        + " price_amount, status\n"
-                        + "from order_legs\n"
-                        + "where machine_id = :id and started_at is not null and status <> 'CANCELLED'"
-                        + " and started_at >= :from\n",
+        Map<LocalDate, Tally> byDay = new LinkedHashMap<>();
+        for (LocalDate d = first; !d.isAfter(today); d = d.plusDays(1)) byDay.put(d, new Tally());
+        Tally period = new Tally();
+        jdbc.query("select runs.started_at, " + ReportSql.RUN_SECONDS + ", " + ReportSql.RUN_VALUE + ", "
+                        + ReportSql.STOPPED_EARLY + ", runs.assisted\n"
+                        + "from " + ReportSql.RUNS + " where runs.machine_id = :id and runs.started_at >= :from\n",
                 new MapSqlParameterSource("id", machineId).addValue("from", Timestamp.from(periodStart)),
-                new RowMapper<Leg>() {
-                    @Override
-                    public Leg mapRow(ResultSet rs, int i) throws SQLException {
-                        Instant startedAt = rs.getTimestamp(1).toInstant();
-                        Instant endedAt = rs.getTimestamp(2) == null ? null : rs.getTimestamp(2).toInstant();
-                        return new Leg(startedAt, endedAt, rs.getLong(3), rs.getString(4));
-                    }
+                (RowCallbackHandler) rs -> {
+                    period.add(rs);
+                    Tally day = byDay.get(LocalDate.ofInstant(rs.getTimestamp(1).toInstant(), zone));
+                    if (day != null) day.add(rs);
                 });
-
-        Map<LocalDate, long[]> byDay = new LinkedHashMap<>();
-        for (LocalDate d = first; !d.isAfter(today); d = d.plusDays(1)) byDay.put(d, new long[2]);
-        int[] periodTotals = new int[3];
-        long periodRevenue = 0;
-        int[] todayTotals = new int[3];
-        long todayRevenue = 0;
-        for (Leg leg : legs) {
-            LocalDate day = LocalDate.ofInstant(leg.getStartedAt(), zone);
-            int minutes = runMinutes(leg, now);
-            boolean interrupted = "INTERRUPTED".equals(leg.getStatus());
-            long[] bucket = byDay.get(day);
-            if (bucket != null) {
-                bucket[0]++;
-                bucket[1] += leg.getPrice();
-            }
-            periodTotals[0]++;
-            periodTotals[1] += minutes;
-            if (interrupted) periodTotals[2]++;
-            periodRevenue += leg.getPrice();
-            if (day.equals(today)) {
-                todayTotals[0]++;
-                todayTotals[1] += minutes;
-                if (interrupted) todayTotals[2]++;
-                todayRevenue += leg.getPrice();
-            }
-        }
         List<DayStat> daily = new ArrayList<>();
-        for (Map.Entry<LocalDate, long[]> e : byDay.entrySet()) {
-            long[] totals = e.getValue();
-            daily.add(new DayStat(e.getKey(), (int) totals[0], totals[1]));
-        }
+        byDay.forEach((date, t) -> daily.add(new DayStat(date, t.runs, t.revenue)));
 
         List<Upcoming> upcoming = jdbc.query("select o.code, o.service, l.leg_no, l.status, r.starts_at, r.ends_at\n"
                         + "from order_legs l\n"
@@ -275,8 +246,7 @@ public class MachineInsightService {
                 });
 
         return new Insight(machine, device(machineId), zone.getId(), days,
-                new Kpi(todayTotals[0], todayRevenue, todayTotals[1], todayTotals[2]),
-                new Kpi(periodTotals[0], periodRevenue, periodTotals[1], periodTotals[2]),
+                byDay.get(today).kpi(), period.kpi(),
                 daily, upcoming, machines.maintenance(machineId));
     }
 
@@ -370,11 +340,5 @@ public class MachineInsightService {
         } catch (RuntimeException e) {
             return ZoneId.of("Asia/Ho_Chi_Minh");
         }
-    }
-
-    /** Phút máy đã chạy: tới lúc kết thúc, hoặc tới bây giờ nếu đang chạy. */
-    private static int runMinutes(Leg leg, Instant now) {
-        Instant end = leg.getEndedAt() == null || leg.getEndedAt().isAfter(now) ? now : leg.getEndedAt();
-        return (int) Math.max(0, Duration.between(leg.getStartedAt(), end).toMinutes());
     }
 }

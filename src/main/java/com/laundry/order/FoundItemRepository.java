@@ -31,6 +31,15 @@ public interface FoundItemRepository extends JpaRepository<FoundItem, UUID> {
 
     Page<FoundItem> findByStatusInOrderByFoundAtDesc(Collection<FoundItem.Status> statuses, Pageable pageable);
 
+    /**
+     * Như {@link #findByStatusInOrderByFoundAtDesc} nhưng chỉ món của đơn có mã bắt đầu bằng {@code codePrefix}, hoặc số điện
+     * thoại kết thúc bằng {@code phoneSuffix} (chuỗi không khớp số nào khi khách tìm bằng mã).
+     */
+    @Query("select f from FoundItem f where f.status in :statuses and exists (select o.id from Order o left join User u"
+            + " on u.id = o.customerId where o.id = f.orderId and (o.code like concat(:codePrefix, '%')"
+            + " or coalesce(u.phone, o.guestPhone) like concat('%', :phoneSuffix))) order by f.foundAt desc")
+    Page<FoundItem> search(Collection<FoundItem.Status> statuses, String codePrefix, String phoneSuffix, Pageable pageable);
+
     List<FoundItem> findByOrderIdOrderByFoundAt(UUID orderId);
 
     List<FoundItem> findByStatus(FoundItem.Status status);

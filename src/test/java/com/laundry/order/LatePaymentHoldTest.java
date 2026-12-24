@@ -48,12 +48,14 @@ class LatePaymentHoldTest {
     final PaymentService payments = mock(PaymentService.class);
     final NotificationService notifications = mock(NotificationService.class);
     final OrderEventLog events = mock(OrderEventLog.class);
+    final com.laundry.issue.RefundTickets refunds = com.laundry.issue.TestRefunds.saying("Đã ghi nhận, mã phiếu ABC123");
     final BookingService booking = new BookingService(orders, mock(OrderLegRepository.class), mock(MachineRepository.class),
             support, mock(AvailabilityService.class), mock(ActivationService.class), mock(com.laundry.store.StoreService.class),
             payments, notifications, events, mock(AuditService.class), mock(QrCodes.class),
             mock(com.laundry.user.UserRepository.class), mock(com.laundry.assisted.LaundryService.class),
             mock(com.laundry.assisted.LockerAllocator.class), mock(VoucherService.class),
-            mock(com.laundry.device.DeviceCommandService.class), clock, com.laundry.machine.TestPricing.flat());
+            mock(com.laundry.device.DeviceCommandService.class), clock, com.laundry.machine.TestPricing.flat(), refunds,
+            mock(DrumCheckService.class));
 
     final Order a = new Order();
     final OrderLeg leg = new OrderLeg();
@@ -85,7 +87,8 @@ class LatePaymentHoldTest {
         assertThat(a.getCancellationKind()).isEqualTo(Order.CancellationKind.STORE_FAULT);
         verify(notifications, never()).confirmed(any(Order.class));
         verify(notifications).order(eq(a), eq(Notification.Type.ORDER_CANCELLED), anyString(),
-                org.mockito.ArgumentMatchers.contains("Hoàn tiền"), isNull());
+                org.mockito.ArgumentMatchers.contains("Đơn đã hủy. Đã ghi nhận, mã phiếu ABC123."), isNull());
+        verify(refunds).openForOrder(eq(a), anyString());
         verify(events).record(eq(a.getId()), eq("PAID_AFTER_HOLD_LOST"), any(), any(), any());
     }
 

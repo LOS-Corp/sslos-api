@@ -46,14 +46,15 @@ class InterruptedMachineFlowTest extends OrderFlowTestBase {
                 + " and payload->>'title' = ?", Long.class, o.getId(), title);
     }
 
+    /** Khách được mời chạy lại trên máy này. Nhân viên thấy cùng các máy, thêm chính máy cũ khi nó dùng được (HT6-02). */
     private boolean offered(Order o, Machine m) {
         boolean customerSees = false;
         for (MachineSwitchService.Option x : switches.options(o.getId(), 1, com.laundry.order.MachineSwitch.Reason.BROKEN, who)) {
             customerSees |= x.getMachineId().equals(m.getId());
         }
         boolean staffSees = false;
-        for (StaffOrderService.SwitchOption x : staff.rerunOptions(o.getId(), 1)) staffSees |= x.getMachineId().equals(m.getId());
-        assertThat(staffSees).isEqualTo(customerSees);
+        for (StaffOrderService.SwitchOption x : staff.rerunOptions(o.getId(), 1)) staffSees |= x.getMachineId().equals(m.getId()) && x.getBlockedReason() == null;
+        if (!m.getId().equals(w1.getId())) assertThat(staffSees).isEqualTo(customerSees);
         return customerSees;
     }
 

@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -58,6 +59,8 @@ public class KioskController {
     private final KioskReceiptService receipts;
     private final FoundItemService foundItems;
     private final DrumCheckService drums;
+    private final com.laundry.assisted.KioskPayWatch payWatch;
+    private final com.laundry.issue.RefundTickets refunds;
 
     /** Khách xem lồng rồi trả lời: {@code empty} true = trống, false = còn đồ của khách trước. */
     @Getter
@@ -99,8 +102,12 @@ public class KioskController {
         @NotBlank(message = "Nhập số điện thoại để đặt máy")
         @Size(max = 20) // như bước giặt hộ: số nước ngoài gõ 00 + tối đa 15 số trên bàn phím kiosk (UAT B8a)
         private final String phone;
+        /** Các máy (có needsDrumCheck) khách vừa mở cửa xem và báo lồng trống; dùng khi tiền về. Có thể bỏ trống. */
+        @Size(max = 2)
+        private final List<UUID> drumsSeenEmpty;
 
-        public WalkInBody(Order.Service service, UUID washerId, UUID dryerId, String phone) {
+        public WalkInBody(Order.Service service, UUID washerId, UUID dryerId, String phone, List<UUID> drumsSeenEmpty) {
+            this.drumsSeenEmpty = drumsSeenEmpty;
             this.service = service;
             this.washerId = washerId;
             this.dryerId = dryerId;
@@ -321,10 +328,17 @@ public class KioskController {
         return views.kiosk(switcher.cancelInterrupted(id, legNo, new MachineSwitchService.Requester(null, Actor.kiosk().getId())));
     }
 
+    @PostMapping("/orders/{id}/legs/{legNo}/skip")
+    @Operation(summary = "Giặt + sấy: khách không sấy nữa khi máy giặt đã chạy, máy sấy chưa chạy; nhả máy sấy ngay, không hoàn tiền."
+            + " Đã check-out máy giặt thì đơn hoàn tất và trả luôn mã giảm giá")
+    public CheckoutView skipDryer(@PathVariable UUID id, @PathVariable int legNo) {
+        return checkoutView(checkout.skipDryer(id, legNo, new MachineSwitchService.Requester(null, Actor.kiosk().getId())));
+    }
+
     @PostMapping("/machines/{id}/drum-check")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    @Operation(summary = "Khách xem lồng máy vừa chọn, trước khi trả tiền (máy có needsDrumCheck): trống thì bỏ nhắc, còn đồ"
-            + " thì khóa máy chờ nhân viên")
+    @Operation(summary = "Khách xem lồng máy vừa chọn, trước khi trả tiền (máy có needsDrumCheck): còn đồ thì khóa máy chờ nhân"
+            + " viên; trống thì chỉ kiểm máy còn chọn được, câu trả lời gửi kèm drumsSeenEmpty của /walk-in")
     public void drumCheck(@PathVariable UUID id, @Valid @RequestBody DrumAnswerBody body) {
         drums.checkedAtKiosk(id, body.getEmpty());
     }
@@ -348,14 +362,49 @@ public class KioskController {
     @Operation(summary = "Đặt ngay: giữ máy 5 phút, trả 100% qua QR payOS. Tiền về thì kích hoạt máy (rảnh ngay)")
     public WalkInView walkIn(@Valid @RequestBody WalkInBody body) {
         BookingService.WalkIn w = booking.createWalkIn(Actor.kiosk().getId(), body.getService(), body.getWasherId(),
-                body.getDryerId(), body.getPhone());
+                body.getDryerId(), body.getPhone(), body.getDrumsSeenEmpty() == null ? List.of() : body.getDrumsSeenEmpty());
         return new WalkInView(views.view(w.getOrder(), true), OrderViews.IntentView.of(w.getIntent()));
+    }
+
+    /** Tài khoản nhận tiền hoàn, cùng quy tắc với lệnh rút ví. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class RefundAccountBody {
+        @NotBlank(message = "Chọn ngân hàng")
+        @Size(max = 10)
+        private final String bankBin;
+        @Size(max = 120)
+        private final String bankName;
+        @NotBlank(message = "Nhập số tài khoản")
+        @Size(max = 30)
+        private final String accountNumber;
+        @NotBlank(message = "Nhập tên chủ tài khoản")
+        @Size(max = 120)
+        private final String accountName;
+
+        public RefundAccountBody(String bankBin, String bankName, String accountNumber, String accountName) {
+            this.bankBin = bankBin;
+            this.bankName = bankName;
+            this.accountNumber = accountNumber;
+            this.accountName = accountName;
+        }
+    }
+
+    @PutMapping("/orders/{id}/refund-account")
+    @Operation(summary = "Khách không có tài khoản điền / sửa tài khoản nhận tiền cho yêu cầu hoàn tiền hệ thống tự tạo, tới khi"
+            + " cửa hàng ghi khoản hoàn")
+    public OrderViews.OrderView refundAccount(@PathVariable UUID id, @Valid @RequestBody RefundAccountBody body) {
+        refunds.savePayout(id, body.getBankBin(), body.getBankName(), body.getAccountNumber(), body.getAccountName());
+        return views.kiosk(find(id));
     }
 
     @GetMapping("/orders/{id}")
     @Operation(summary = "Kiosk hỏi lại trạng thái (sau khi hiện QR thanh toán / kích hoạt)")
     public OrderViews.OrderView get(@PathVariable UUID id) {
-        return views.kiosk(find(id));
+        Order o = find(id);
+        if (o.getService() == Order.Service.LAUNDRY) payWatch.waiting(id);
+        return views.kiosk(o);
     }
 
     @PostMapping("/orders/{id}/cancel")
@@ -431,7 +480,10 @@ public class KioskController {
     @Operation(summary = "Check-out: khách xác nhận đã lấy hết đồ, lồng máy đã sạch; máy nhường ngay cho khách sau và khách"
             + " nhận mã giảm giá cho lần sau")
     public CheckoutView checkout(@PathVariable UUID id, @RequestBody CheckoutBody body) {
-        CheckoutService.Result r = checkout.checkout(id, body.isItemsTaken(), body.isDrumClean());
+        return checkoutView(checkout.checkout(id, body.isItemsTaken(), body.isDrumClean()));
+    }
+
+    private CheckoutView checkoutView(CheckoutService.Result r) {
         return new CheckoutView(views.kiosk(r.getOrder()), r.getVoucher() == null ? null : vouchers.viewOf(r.getVoucher()),
                 r.getNoRewardReason(), r.isPrinted());
     }

@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -19,7 +20,11 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -86,7 +91,7 @@ public class LoginEventService {
         try {
             jdbc.update("insert into login_events (user_id, email, success, failure_reason, ip_address, user_agent, occurred_at)\n"
                     + "values (?, ?, ?, ?, ?, ?, ?)\n",
-                    userId, truncate(email.trim().toLowerCase(), 254), failure == null,
+                    userId, normalize(email), failure == null,
                     failure == null ? null : failure.name(), truncate(ip, 45), truncate(userAgent, 255),
                     Timestamp.from(clock.instant()));
         } catch (RuntimeException e) {
@@ -110,6 +115,34 @@ public class LoginEventService {
                         return rs.getTimestamp(1).toInstant();
                     }
                 }, userId, Timestamp.from(since));
+    }
+
+    /** Các lần đăng nhập bằng một email không có tài khoản từ {@code since}, đếm như {@link #recentFailures} (HT8-01). */
+    @Transactional(readOnly = true)
+    public List<Instant> recentUnknownEmailFailures(String email, Instant since) {
+        return jdbc.query("select occurred_at from login_events\n"
+                        + "where email = ? and occurred_at >= ? and failure_reason = 'UNKNOWN_EMAIL'\n"
+                        + "order by occurred_at desc limit 100\n",
+                (rs, n) -> rs.getTimestamp(1).toInstant(), normalize(email), Timestamp.from(since));
+    }
+
+    /** Lúc hết khóa đăng nhập tạm của từng tài khoản đang bị khóa ({@link LoginThrottle}); tài khoản không khóa thì không có. */
+    @Transactional(readOnly = true)
+    public Map<UUID, Instant> lockedUntil(Collection<UUID> userIds) {
+        Map<UUID, Instant> locked = new HashMap<>();
+        if (userIds.isEmpty()) return locked;
+        Instant now = clock.instant();
+        Map<UUID, List<Instant>> failures = new HashMap<>();
+        List<Object> args = new ArrayList<>(userIds);
+        args.add(Timestamp.from(now.minus(LoginThrottle.LOOKBACK)));
+        jdbc.query("select e.user_id, e.occurred_at from login_events e join users u on u.id = e.user_id\n"
+                        + "where e.user_id in (" + String.join(",", Collections.nCopies(userIds.size(), "?")) + ")\n"
+                        + "  and e.occurred_at >= ? and e.failure_reason = 'WRONG_PASSWORD'\n"
+                        + "  and (u.password_changed_at is null or e.occurred_at >= u.password_changed_at)\n",
+                (RowCallbackHandler) rs -> failures.computeIfAbsent(rs.getObject(1, UUID.class), id -> new ArrayList<>())
+                        .add(rs.getTimestamp(2).toInstant()), args.toArray());
+        failures.forEach((id, times) -> LoginThrottle.lockedUntil(times, now).ifPresent(until -> locked.put(id, until)));
+        return locked;
     }
 
     @Transactional(readOnly = true)
@@ -168,6 +201,11 @@ public class LoginEventService {
                 return new LoginStats(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4));
             }
         }, since, since);
+    }
+
+    /** Email như lưu trong nhật ký. */
+    private static String normalize(String email) {
+        return truncate(email.trim().toLowerCase(), 254);
     }
 
     private static String truncate(String value, int max) {

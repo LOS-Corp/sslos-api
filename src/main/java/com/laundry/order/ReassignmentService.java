@@ -7,7 +7,10 @@ import com.laundry.machine.MachineReservation;
 import com.laundry.machine.MachineRepository;
 import com.laundry.notification.Notification;
 import com.laundry.notification.NotificationService;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
+import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -25,7 +28,8 @@ import java.util.UUID;
 /**
  * Sự cố từ phía cửa hàng (§12): không tính vi phạm.
  * Máy được gán bị lỗi / mất kết nối / bảo trì trước giờ khách dùng: tự chuyển sang máy cùng loại, sức chứa không
- * nhỏ hơn, đang rảnh trong khoảng giữ máy; giá lượt giữ nguyên; không có máy thì hủy (không hoàn tiền).
+ * nhỏ hơn, đang rảnh trong khoảng giữ máy; giá lượt giữ nguyên; không có máy thì hủy, đơn đã thu tiền có yêu cầu hoàn tiền tự tạo.
+ * Riêng khi bo của máy tự báo lỗi, đơn còn xa giờ được giữ chờ sửa máy ({@link FaultHold}).
  */
 @Service
 @RequiredArgsConstructor
@@ -48,23 +52,107 @@ public class ReassignmentService {
     private final com.laundry.payment.PaymentService payments;
     private final Clock clock;
     private final com.laundry.machine.PriceProfileService pricing;
+    private final com.laundry.issue.RefundTickets refunds;
 
     @EventListener
     @Transactional
     public void onMachineUnavailable(MachineAvailabilityChanged e) {
+        support.lockSchedule();
         if (e.isAvailable()) {
+            faultOver(e.getMachineId());
             return;
         }
-        support.lockSchedule();
-        List<OrderLeg> affected = legs.onMachine(e.getMachineId(),
-                List.of(OrderLeg.Status.SCHEDULED, OrderLeg.Status.ACTIVATED));
-        for (OrderLeg leg : affected) {
+        for (OrderLeg leg : affectedBy(e.getMachineId())) {
             Order o = orders.lock(leg.getOrderId()).get();
             if (!o.isOpen()) {
                 continue;
             }
+            if (e.isBoardFault() && moveOrHoldForFault(o, leg, e.getReason())) {
+                continue;
+            }
             reassign(o, leg, e.getReason());
         }
+    }
+
+    /**
+     * Bo báo lỗi (L4-07): có máy thay thì chuyển ngay; không có mà lượt còn cách giờ hơn {@link FaultHold#MINUTES} phút thì giữ đơn, báo
+     * khách một lần cho mỗi lần máy lỗi. Đơn mới giữ chỗ, chưa trả tiền thì không giữ: hủy ngay và báo khách (L7-02). false = phải xử lý ngay (sát giờ, hoặc khách đã được mở máy).
+     */
+    private boolean moveOrHoldForFault(Order o, OrderLeg leg, String reason) {
+        if (o.getStatus() == Order.Status.HOLD) {
+            String code = machineCode(leg.getMachineId());
+            if (!reassign(o, leg, reason)) {
+                notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đã hủy lượt giữ chỗ", FaultHold.unpaidNotice(o, code), null);
+            }
+            return true;
+        }
+        Instant now = clock.instant();
+        Instant until = FaultHold.until(support.reservation(leg).getStartsAt());
+        if (leg.getStatus() != OrderLeg.Status.SCHEDULED || !until.isAfter(now)) return false;
+        if (moveToFree(o, leg, reason)) return true;
+        Machine m = machines.findById(leg.getMachineId()).get();
+        boolean dryer = BookingSupport.comboDryer(o, leg);
+        notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + m.getCode() + " đang gặp sự cố",
+                FaultHold.notice(o, dryer, dryer && support.washRan(o), until, now), null, "FAULT_HOLD:" + leg.getLegNo() + ":" + m.getId()
+                        + ":" + (m.getStatusChangedAt() == null ? 0 : m.getStatusChangedAt().getEpochSecond()));
+        if (!support.faultHeld(leg)) {
+            events.record(o.getId(), FaultHold.HELD, o.getStatus(), o.getStatus(), Map.of("legNo", leg.getLegNo(), "machine", m.getCode(),
+                    "machineId", m.getId().toString(), "until", until.toString()));
+        }
+        return true;
+    }
+
+    /** Máy hoạt động lại: các đơn đang giữ vì máy này lỗi giữ nguyên giờ, khách được báo. */
+    private void faultOver(UUID machineId) {
+        Machine m = machines.findById(machineId).orElse(null);
+        // Nhân viên chuyển máy về "đang dùng" mà chưa self-test thì máy vẫn chưa nhận khách.
+        if (m == null || !m.inService()) return;
+        for (OrderLeg leg : affectedBy(machineId)) {
+            Order o = orders.lock(leg.getOrderId()).get();
+            if (!o.isOpen() || !support.faultHeld(leg)) continue;
+            events.record(o.getId(), FaultHold.OVER, o.getStatus(), o.getStatus(),
+                    Map.of("legNo", leg.getLegNo(), "machine", m.getCode(), "machineId", m.getId().toString()));
+            notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + m.getCode() + " đã hoạt động lại", "Máy " + m.getCode()
+                    + " đã hoạt động lại, đơn " + o.getCode() + " giữ nguyên giờ đã đặt.", null,
+                    "FAULT_OVER:" + leg.getLegNo() + ":" + m.getId() + ":" + clock.instant().getEpochSecond());
+        }
+    }
+
+    /**
+     * Lượt đang giữ vì máy lỗi đã tới mốc mà máy chưa hoạt động lại: chuyển máy, không có thì hủy và gửi yêu cầu hoàn tiền. Gọi lặp lại
+     * không đổi gì thêm. Quá hạn check-in mà chưa lượt nào chạy thì để {@link BookingService#noShow} đóng.
+     */
+    @Transactional
+    public void faultHoldDue(UUID legId) {
+        support.lockSchedule();
+        Optional<UUID> orderId = legs.orderIdOf(legId);
+        if (!orderId.isPresent()) return;
+        Order o = orders.lock(orderId.get()).get();
+        OrderLeg leg = legs.lock(legId).get();
+        if (!o.isOpen() || leg.getStatus() != OrderLeg.Status.SCHEDULED) return;
+        Instant until = support.faultHoldUntil(leg);
+        Instant now = clock.instant();
+        if (until == null || until.isAfter(now)) return;
+        boolean untouched = true;
+        for (OrderLeg l : support.legs(o.getId())) {
+            if (!l.notStarted()) untouched = false;
+        }
+        if (untouched && now.isAfter(o.getCheckinDeadlineAt())) return;
+        reassign(o, leg, "Máy " + machineCode(leg.getMachineId()) + " báo lỗi");
+    }
+
+    /** " Còn N đơn đặt trước đang được giữ…" nối vào tin máy lỗi cho nhân viên; rỗng khi không giữ đơn nào. */
+    @Transactional(readOnly = true)
+    public String faultHoldSummary(UUID machineId) {
+        int held = 0;
+        Instant nearest = null;
+        for (LockImpact i : lockImpact(machineId)) {
+            Instant until = i.getFaultHoldUntil();
+            if (until == null) continue;
+            held++;
+            if (nearest == null || until.isBefore(nearest)) nearest = until;
+        }
+        return held == 0 ? "" : " " + FaultHold.staffNote(held, nearest, clock.instant());
     }
 
     /**
@@ -77,20 +165,79 @@ public class ReassignmentService {
         }
         log.warn("[REASSIGN] {} leg {}: no replacement for {}; leg cancelled", o.getCode(), leg.getLegNo(),
                 machineCode(leg.getMachineId()));
-        boolean otherLegUsed = false;
-        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
-            if (!l.getId().equals(leg.getId()) && !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED) {
-                otherLegUsed = true;
-                break;
-            }
-        }
-        if (otherLegUsed) {
-            // Combo: đã giặt xong, máy sấy hỏng -> hủy chặng sấy (không hoàn; khách cần thì gửi báo lỗi).
-            booking.cancelLeg(o, leg, reason + "; không có máy thay thế");
+        if (losesOnlyThisLeg(o, leg)) {
+            // Combo: đã giặt xong, máy sấy hỏng -> hủy chặng sấy, tạo yêu cầu hoàn tiền chặng sấy.
+            booking.cancelDryerForStoreFault(o, leg, reason + CancellationRules.NO_REPLACEMENT);
         } else {
-            booking.cancelForStoreFault(o, reason + "; không có máy thay thế");
+            booking.cancelForLostMachine(o, leg, reason + CancellationRules.NO_REPLACEMENT);
         }
         return false;
+    }
+
+    /**
+     * Hết máy cho chặng {@code leg} thì đơn mất riêng chặng này (true: chặng khác đã dùng máy) hay mất cả đơn (false). Nơi duy
+     * nhất giữ luật này: {@link #reassign} hủy theo nó, {@link #lockImpact} báo trước theo nó.
+     */
+    private boolean losesOnlyThisLeg(Order o, OrderLeg leg) {
+        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+            if (!l.getId().equals(leg.getId()) && !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED) return true;
+        }
+        return false;
+    }
+
+    /** Phần của đơn bị mất nếu khóa máy mà không có máy thay thế. */
+    public enum LostPart {
+        /** Cả đơn. */
+        ORDER,
+        /** Chỉ lượt sấy của đơn giặt + sấy. */
+        DRY_LEG
+    }
+
+    /** Một đơn còn lượt chưa chạy trên máy: khóa máy thì đơn được chuyển sang máy khác, hết máy thì mất {@code lost}. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LockImpact {
+        private final UUID id;
+        private final String code;
+        private final LostPart lost;
+        /** Tiền của phần bị mất, đúng số phiếu hoàn tiền sẽ đề nghị; 0 khi chưa thu hoặc đã hoàn hết. */
+        private final long lostAmount;
+        /** Đơn đang được giữ vì máy báo lỗi: máy phải hoạt động lại trước lúc này; null = không phải (L4-07). */
+        private final Instant faultHoldUntil;
+
+        public LockImpact(UUID id, String code, LostPart lost, long lostAmount, Instant faultHoldUntil) {
+            this.faultHoldUntil = faultHoldUntil;
+            this.id = id;
+            this.code = code;
+            this.lost = lost;
+            this.lostAmount = lostAmount;
+        }
+    }
+
+    /** Các đơn {@link #onMachineUnavailable} sẽ xử lý nếu khóa máy lúc này (HT6-09), sớm trước. */
+    @Transactional(readOnly = true)
+    public List<LockImpact> lockImpact(UUID machineId) {
+        List<LockImpact> out = new ArrayList<>();
+        for (OrderLeg leg : affectedBy(machineId)) {
+            Order o = orders.findById(leg.getOrderId()).get();
+            if (!o.isOpen()) continue;
+            boolean dryOnly = losesOnlyThisLeg(o, leg);
+            out.add(new LockImpact(o.getId(), o.getCode(), dryOnly ? LostPart.DRY_LEG : LostPart.ORDER,
+                    dryOnly ? refunds.refundableForDryer(o, leg.getPriceAmount()) : refunds.refundableForOrder(o),
+                    support.faultHoldUntil(leg)));
+        }
+        return out;
+    }
+
+    private List<OrderLeg> affectedBy(UUID machineId) {
+        return legs.onMachine(machineId, List.of(OrderLeg.Status.SCHEDULED, OrderLeg.Status.ACTIVATED));
+    }
+
+    /** Lượt chưa chạy mà cửa hàng phải chịu nếu hết hạn, vì lồng máy còn đồ của khách trước ({@link BookingService#heldForDrum}). */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean heldForDrum(Order o, OrderLeg leg) {
+        return booking.heldForDrum(o, leg);
     }
 
     /**
@@ -120,7 +267,7 @@ public class ReassignmentService {
                 ? "Lượt sấy của đơn " + o.getCode() + " vẫn được giữ. Máy tự mở khi có mạng lại hoặc khi có máy sấy khác trống."
                 : "Đơn " + o.getCode() + " vẫn được giữ tới " + HHMM.format(o.getCheckinDeadlineAt()) + ". Bạn cứ đến đúng giờ:"
                         + " máy có mạng lại hoặc có máy khác trống là dùng được. Nếu tới hết giờ máy vẫn mất kết nối, đơn không"
-                        + " tính vi phạm và bạn có thể gửi yêu cầu hoàn tiền.";
+                        + " tính vi phạm và hệ thống tự gửi yêu cầu hoàn tiền cho cửa hàng.";
         notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " đang mất kết nối", body, null,
                 "OFFLINE:" + leg.getLegNo() + ":" + leg.getMachineId());
         if (!events.has(o.getId(), "MACHINE_OFFLINE_HOLD")) {
@@ -181,7 +328,7 @@ public class ReassignmentService {
             notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " đang chờ dọn lồng",
                     "Lồng máy " + code + " còn đồ của khách trước và chưa có máy khác trống. Đơn " + o.getCode()
                             + " được giữ tới " + HHMM.format(leg.getStartDeadlineAt()) + "; có máy là bạn nhận được tin. Nếu tới"
-                            + " hết giờ vẫn chưa có máy, đơn không tính vi phạm và bạn có thể gửi yêu cầu hoàn tiền.", null,
+                            + " hết giờ vẫn chưa có máy, đơn không tính vi phạm và hệ thống tự gửi yêu cầu hoàn tiền cho cửa hàng.", null,
                     "DRUM_HOLD:" + leg.getLegNo());
         } else if (!waiting) {
             notifications.order(o, Notification.Type.MACHINE_REASSIGNED, "Máy " + code + " đang chờ dọn lồng",

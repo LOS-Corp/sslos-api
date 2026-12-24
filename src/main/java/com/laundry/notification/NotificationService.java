@@ -2,6 +2,7 @@ package com.laundry.notification;
 
 import com.laundry.common.Money;
 import com.laundry.machine.Machine;
+import com.laundry.order.BookingSupport;
 import com.laundry.order.Order;
 import com.laundry.order.QrCodes;
 import com.laundry.realtime.RealtimePublisher;
@@ -61,11 +62,16 @@ public class NotificationService {
     private final QrCodes qr;
     private final UserRepository users;
     private final RealtimePublisher realtime;
+    private final BookingSupport booking;
 
     /** Mức độ của tin vận hành (payload.severity): web tô màu theo mức. */
     public static final String HIGH = "HIGH";
     public static final String MEDIUM = "MEDIUM";
     public static final String INFO = "INFO";
+
+    /** Nhắc khách tới check-in; lúc gửi còn xét lại đơn ({@link #heldBack}). */
+    private static final List<Notification.Type> REMINDERS = List.of(Notification.Type.REMIND_BEFORE_START,
+            Notification.Type.REMIND_AT_START, Notification.Type.GRACE_ENDING);
 
     /** Thứ tự chọn đường dẫn khi một tài khoản có nhiều vai: vai quản lý rộng hơn trước. */
     private static final List<Role> LINK_PRIORITY = List.of(Role.ADMIN, Role.OWNER, Role.STAFF);
@@ -165,7 +171,7 @@ public class NotificationService {
     public void machineFault(Machine m, String error, String extra) {
         Instant at = m.getStatusChangedAt() == null ? clock.instant() : m.getStatusChangedAt();
         notifyRoles(machineLinks(m.getCode()), Notification.Type.MACHINE_FAULT, "Máy " + m.getCode() + " báo lỗi",
-                "Bo mạch báo lỗi" + (error == null || error.isBlank() ? "" : " " + error) + " lúc " + TIME.format(at) + "."
+                "Bo mạch báo lỗi" + (error == null || error.isBlank() ? "" : ": " + error) + ", lúc " + TIME.format(at) + "."
                         + (extra == null || extra.isBlank() ? "" : " " + extra),
                 HIGH, "machine-fault:" + m.getId() + ":" + at.getEpochSecond());
     }
@@ -257,8 +263,18 @@ public class NotificationService {
     /** Đơn đã check-in / hủy: bỏ các nhắc lịch chưa gửi. */
     @Transactional
     public void cancelReminders(UUID orderId) {
-        repository.cancelPending(orderId, List.of(Notification.Type.REMIND_BEFORE_START,
-                Notification.Type.REMIND_AT_START, Notification.Type.GRACE_ENDING));
+        repository.cancelPending(orderId, REMINDERS);
+    }
+
+    /**
+     * Nhắc lịch không gửi lúc này (L7-01): đơn đã đóng thì hủy tin; đơn đang giữ vì máy lỗi thì để tin chờ, nên việc xử lý đơn ở mốc luôn
+     * xong trước việc nhắc dù tác vụ nào chạy trước.
+     */
+    private boolean heldBack(Notification n) {
+        if (n.getOrderId() == null || !REMINDERS.contains(n.getType())) return false;
+        BookingSupport.Reminder next = booking.reminder(n.getOrderId());
+        if (next == BookingSupport.Reminder.DROP) n.setStatus(Notification.Status.CANCELLED);
+        return next == BookingSupport.Reminder.WAIT || next == BookingSupport.Reminder.DROP;
     }
 
     /** Máy dừng giữa chừng: bỏ nhắc "máy sắp xong" chưa gửi. */
@@ -303,12 +319,15 @@ public class NotificationService {
     public int deliverInApp() {
         List<Notification> due = repository.due(Notification.Channel.IN_APP, clock.instant());
         Instant now = clock.instant();
+        int sent = 0;
         for (Notification n : due) {
+            if (heldBack(n)) continue;
             n.setAttempts(n.getAttempts() + 1);
             n.setStatus(Notification.Status.SENT);
             n.setSentAt(now);
+            sent++;
         }
-        return due.size();
+        return sent;
     }
 
     /** Các email đến hạn, cũ trước. */
@@ -326,6 +345,7 @@ public class NotificationService {
         Optional<Notification> found = repository.findById(id);
         if (!found.isPresent() || found.get().getStatus() != Notification.Status.PENDING) return; // vừa bị hủy
         Notification n = found.get();
+        if (heldBack(n)) return;
         n.setAttempts(n.getAttempts() + 1);
         sendEmail(n, clock.instant());
     }

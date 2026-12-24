@@ -49,9 +49,31 @@ public class OrderEventLog {
         realtime.orderChanged(orderId, type);
     }
 
+    /** Khách đã check-out máy của lượt {@code legNo} ở kiosk (xác nhận lấy hết đồ, lồng sạch), không phải bấm trên điện thoại. */
+    public boolean checkedOutAtKiosk(UUID orderId, int legNo) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists (select 1 from order_events where order_id = ?"
+                + " and event_type = 'UNLOADED_BY_CUSTOMER' and actor_type = 'KIOSK' and data->>'legNo' = ? and data->>'via' is null)",
+                Boolean.class, orderId, String.valueOf(legNo)));
+    }
+
     public boolean has(UUID orderId, String type) {
         return Boolean.TRUE.equals(jdbc.queryForObject("select exists (select 1 from order_events where order_id = ? and event_type = ?)",
                 Boolean.class, orderId, type));
+    }
+
+    /** Lần chạy hiện tại của lượt kết thúc vì nhân viên dừng máy, chưa chạy hết chu trình (HT1-14). */
+    public boolean stoppedByStaff(OrderLeg leg) {
+        if (leg.getInterruptionReason() == null || leg.getStartedAt() == null) return false;
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists (select 1 from order_events where order_id = ?"
+                        + " and event_type = 'LEG_STOPPED_BY_STAFF' and data->>'legNo' = ? and created_at >= ?)", Boolean.class,
+                leg.getOrderId(), String.valueOf(leg.getLegNo()), java.sql.Timestamp.from(leg.getStartedAt())));
+    }
+
+    /** Lúc khách của đơn báo lồng máy này trống trước khi trả tiền ({@link DrumCheckService#rememberSeenEmpty}); null = không có. */
+    public java.time.Instant seenEmptyAt(UUID orderId, UUID machineId) {
+        String at = jdbc.queryForObject("select max(data->>'seenAt') from order_events where order_id = ? and event_type = ?"
+                + " and data->>'machineId' = ?", String.class, orderId, DrumCheckService.SEEN_EMPTY, machineId.toString());
+        return at == null ? null : java.time.Instant.parse(at);
     }
 
     public void device(UUID orderId, String type, String deviceId, Map<String, ?> data) {
@@ -95,7 +117,7 @@ public class OrderEventLog {
 
     /** Sự kiện kỹ thuật của tủ, máy chỉ cho cửa hàng, không hiện trong diễn biến của khách. */
     private static final Set<String> STAFF_ONLY = Set.of("LOCKER_AUTH_DEVICE_MISMATCH", "LOCKER_DOOR_LEFT_OPEN",
-            "MACHINE_RUNNING_INTO_NEXT_BOOKING");
+            "MACHINE_RUNNING_INTO_NEXT_BOOKING", "LAUNDRY_STAND_IN", DrumCheckService.SEEN_EMPTY);
 
     /** Diễn biến cho khách: không lộ tên nhân viên, không có sự kiện kỹ thuật {@link #STAFF_ONLY}. */
     public List<EventView> history(UUID orderId) {
@@ -124,16 +146,48 @@ public class OrderEventLog {
                 String data = rs.getString(4);
                 String actorType = rs.getString(5);
                 java.time.Instant at = rs.getTimestamp(6).toInstant();
-                if (!withActors) return new EventView(eventType, fromStatus, toStatus, data, actorType, at);
                 return new EventView(eventType, fromStatus, toStatus, data, actorType, at, rs.getString(7), rs.getString(8));
             }
         };
         List<EventView> all = jdbc.query(sql, eventMapper, orderId);
         if (withActors) return all;
         List<EventView> visible = new ArrayList<>();
+        // Khách không thấy tên và vai trò người làm.
+        java.util.Set<EventView> refused = refusedStaffOpens(all);
         for (EventView e : all) {
-            if (!STAFF_ONLY.contains(e.getType())) visible.add(e);
+            if (!STAFF_ONLY.contains(e.getType()) && !staffOpenFailed(e) && !refused.contains(e)) visible.add(new EventView(e.getType(), e.getFromStatus(), e.getToStatus(),
+                    e.getData(), e.getActorType(), e.getAt()));
         }
         return visible;
+    }
+
+    /**
+     * Lần nhân viên mở ngăn mà tủ báo không mở được: dòng "nhân viên mở ngăn" ghi lúc gửi lệnh nên không đúng với khách (L4-08). Tủ
+     * trả lời ngay, nên lần hỏng là của lệnh mở gần nhất cùng mục đích.
+     */
+    private java.util.Set<EventView> refusedStaffOpens(List<EventView> all) {
+        java.util.Set<EventView> refused = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (int i = 0; i < all.size(); i++) {
+            String purpose = "LOCKER_OPEN_FAILED".equals(all.get(i).getType()) ? purposeOf(all.get(i)) : "";
+            if (!purpose.startsWith("STAFF_")) continue;
+            for (int k = i - 1; k >= 0; k--) {
+                EventView opened = all.get(k);
+                if (!"LOCKER_OPENED".equals(opened.getType()) || refused.contains(opened) || !purpose.equals(purposeOf(opened))) continue;
+                refused.add(opened);
+                break;
+            }
+        }
+        return refused;
+    }
+
+    private String purposeOf(EventView e) {
+        return e.getData() == null ? "" : mapper.readTree(e.getData()).path("purpose").asString("");
+    }
+
+    /** Ngăn tủ không mở được khi nhân viên đang cất / lấy đồ: việc của cửa hàng, khách không cần thấy (L3-04). */
+    private boolean staffOpenFailed(EventView e) {
+        if (!"LOCKER_OPEN_FAILED".equals(e.getType())) return false;
+        if ("STAFF".equals(e.getActorRole())) return true;
+        return purposeOf(e).startsWith("STAFF_");
     }
 }

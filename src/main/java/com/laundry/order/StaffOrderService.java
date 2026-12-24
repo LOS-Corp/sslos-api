@@ -66,7 +66,7 @@ public class StaffOrderService {
             leg.setFinishedAt(clock.instant());
         } else {
             // Lượt coi như đã dùng xong: báo khách lấy đồ, giặt + sấy thì mở máy sấy (UAT G6).
-            runs.finish(leg);
+            runs.stoppedByStaff(leg, reason);
         }
         leg.setInterruptionReason(reason);
         if (online) {
@@ -76,14 +76,17 @@ public class StaffOrderService {
         if (storeFault) runs.noticeInterrupted(o, leg);
         audit.user("ORDER_LEG_STOPPED", "order", orderId.toString(), reason, null,
                 Map.of("legNo", legNo, "storeFault", storeFault, "online", online));
-        events.record(o.getId(), "LEG_STOPPED_BY_STAFF", o.getStatus(), o.getStatus(),
-                Map.of("legNo", legNo, "storeFault", storeFault, "reason", reason));
+        if (storeFault) {
+            events.record(o.getId(), "LEG_STOPPED_BY_STAFF", o.getStatus(), o.getStatus(),
+                    Map.of("legNo", legNo, "storeFault", true, "reason", reason));
+        }
         return o;
     }
 
     /**
-     * Máy chạy lại được cho lượt bị gián đoạn: cùng loại, đang bán, có kết nối, khác máy vừa hỏng, rảnh từ bây giờ tới
-     * hết khung rerun (chờ START + chu trình + lấy đồ + dọn), đúng như {@link #rerun} kiểm tra.
+     * Máy chạy lại được cho lượt bị gián đoạn: cùng loại, đang bán, có kết nối, rảnh từ bây giờ tới hết khung rerun (chờ START +
+     * chu trình + lấy đồ + dọn), đúng như {@link #rerun} kiểm tra. Chính máy cũ luôn nằm trong danh sách ({@code sameMachine}); chưa
+     * chạy lại được thì {@code blockedReason} nói đúng một lý do đang xảy ra (HT6-02).
      */
     @Transactional(readOnly = true)
     public java.util.List<SwitchOption> rerunOptions(UUID orderId, int legNo) {
@@ -94,24 +97,38 @@ public class StaffOrderService {
         }
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
-        java.util.List<Machine> candidates = onlineAlternatives(leg);
         java.util.List<SwitchOption> result = new ArrayList<>();
-        for (Machine m : candidates) {
+        Machine own = machines.findById(leg.getMachineId()).orElse(null);
+        String ownProblem = own == null ? null : sameMachineProblem(own);
+        if (ownProblem != null) result.add(rerunOption(own, true, ownProblem));
+        for (Machine m : onlineAlternatives(leg)) {
+            boolean same = m.getId().equals(leg.getMachineId());
+            if (same && ownProblem != null) continue;
             Instant end = now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + leg.getExtraMinutes()
                     + p.getUnloadMinutes() + p.getCleanupMinutes()));
             ScheduleSnapshot snap = support.snapshot(java.util.List.of(m.getId()), now, end);
-            if (!snap.free(m.getId(), now, end, o.getId())) {
-                continue;
-            }
-            result.add(new SwitchOption(m.getId(), m.getCode(), m.getDisplayName(), m.getCapacityKg(), m.getCycleMinutes(),
-                    m.getPriceVnd()));
+            boolean free = snap.free(m.getId(), now, end, o.getId());
+            if (free) result.add(rerunOption(m, same, null));
+            else if (same) result.add(rerunOption(m, true, bookedProblem(m)));
         }
         return result;
     }
 
-    /** Máy hỏng giữa chừng: chạy lại miễn phí trên máy khác cùng loại, ngay bây giờ (§12). */
+    private static SwitchOption rerunOption(Machine m, boolean same, String blockedReason) {
+        return new SwitchOption(m.getId(), m.getCode(), m.getDisplayName(), m.getCapacityKg(), m.getCycleMinutes(), m.getPriceVnd(),
+                same, blockedReason);
+    }
+
+    private static String bookedProblem(Machine m) {
+        return "Máy " + m.getCode() + " có khách khác giữ giờ, không đủ thời gian chạy lại. Chọn máy khác";
+    }
+
+    /**
+     * Máy hỏng giữa chừng: chạy lại miễn phí ngay bây giờ (§12), trên máy khác cùng loại hoặc trên chính máy cũ. Chính máy cũ thì
+     * nhân viên phải xác nhận đã kiểm tra máy ({@code machineChecked}) (HT6-02).
+     */
     @Transactional
-    public Order rerun(UUID orderId, int legNo, UUID machineId, String rawReason) {
+    public Order rerun(UUID orderId, int legNo, UUID machineId, boolean machineChecked, String rawReason) {
         String reason = Reasons.require(rawReason);
         support.lockSchedule();
         Order o = lockOrder(orderId);
@@ -119,12 +136,15 @@ public class StaffOrderService {
         if (leg.getStatus() != OrderLeg.Status.INTERRUPTED) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Chỉ chạy lại lượt bị gián đoạn do sự cố");
         }
+        boolean sameMachine = leg.getMachineId().equals(machineId);
+        if (sameMachine) requireReadyAgain(machineId, machineChecked);
         Machine m = sameTypeSellable(machineId, leg);
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
         Instant end = now.plus(Duration.ofMinutes(p.getStartWindowMinutes() + m.getCycleMinutes() + leg.getExtraMinutes()
                 + p.getUnloadMinutes() + p.getCleanupMinutes()));
         if (!support.snapshot(java.util.List.of(machineId), now, end).free(machineId, now, end, o.getId())) {
+            if (sameMachine) throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, bookedProblem(m));
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE);
         }
         support.moveReleased(leg, machineId, now, end);
@@ -135,11 +155,41 @@ public class StaffOrderService {
         legs.flush();
         ActivationService.Result r = booking.activateCurrentLeg(o, DeviceCommand.Source.STAFF, null, reason);
         audit.user("ORDER_LEG_RERUN", "order", orderId.toString(), reason, null,
-                Map.of("legNo", legNo, "machine", m.getCode(), "activated", r.isOk()));
+                Map.of("legNo", legNo, "machine", m.getCode(), "activated", r.isOk(), "sameMachine", sameMachine,
+                        "machineChecked", machineChecked));
         if (!r.isOk()) {
             throw new BusinessException(ErrorCode.DEVICE_NOT_CONNECTED, r.getProblem());
         }
         return o;
+    }
+
+    /** Vì sao chính máy vừa dừng chưa dùng lại được, một lý do cần xử lý trước nhất; null khi dùng được. */
+    private String sameMachineProblem(Machine m) {
+        if (m.getAdminStatus() == Machine.AdminStatus.ERROR) {
+            return "Máy " + m.getCode() + " đang báo lỗi. Hoàn tất bảo trì máy trước, hoặc chọn máy khác";
+        }
+        if (m.drumBlocked()) {
+            return "Lồng máy " + m.getCode() + " còn đồ của khách trước. Xử lý lồng trước, hoặc chọn máy khác";
+        }
+        if (!m.usableNow()) {
+            return "Máy " + m.getCode() + " đang bảo trì hoặc ngừng dùng. Đưa máy vào hoạt động lại trước, hoặc chọn máy khác";
+        }
+        if (!commands.isOnline(m.getId())) {
+            return "Máy " + m.getCode() + " đang mất kết nối. Chờ máy có mạng lại, hoặc chọn máy khác";
+        }
+        return null;
+    }
+
+    private void requireReadyAgain(UUID machineId, boolean machineChecked) {
+        Machine m = machines.findById(machineId).orElseThrow(() -> BusinessException.notFound("máy"));
+        String problem = sameMachineProblem(m);
+        if (problem != null) {
+            throw new BusinessException(m.usableNow() ? ErrorCode.DEVICE_NOT_CONNECTED : ErrorCode.MACHINE_UNAVAILABLE, problem);
+        }
+        if (!machineChecked) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Xác nhận đã kiểm tra máy " + m.getCode()
+                    + " hoạt động bình thường trước khi chạy lại trên chính máy này");
+        }
     }
 
     /** Hủy một lượt bị gián đoạn hoặc chưa chạy (sự cố cửa hàng...). Không hoàn tiền; khách cần thì gửi báo lỗi. */
@@ -172,8 +222,14 @@ public class StaffOrderService {
         private final java.math.BigDecimal capacityKg;
         private final int cycleMinutes;
         private final long priceVnd;
+        /** Chạy lại trên chính máy vừa dừng: nhân viên phải xác nhận đã kiểm tra máy (HT6-02). Đổi máy thì luôn false. */
+        private final boolean sameMachine;
+        /** Chính máy vừa dừng mà chưa chạy lại được: lý do, câu cho nhân viên; null = chọn được. */
+        private final String blockedReason;
 
-        public SwitchOption(UUID machineId, String code, String displayName, java.math.BigDecimal capacityKg, int cycleMinutes, long priceVnd) {
+        public SwitchOption(UUID machineId, String code, String displayName, java.math.BigDecimal capacityKg, int cycleMinutes, long priceVnd, boolean sameMachine, String blockedReason) {
+            this.blockedReason = blockedReason;
+            this.sameMachine = sameMachine;
             this.machineId = machineId;
             this.code = code;
             this.displayName = displayName;
@@ -211,7 +267,7 @@ public class StaffOrderService {
                 continue;
             }
             result.add(new SwitchOption(m.getId(), m.getCode(), m.getDisplayName(), m.getCapacityKg(),
-                    m.getCycleMinutes(), m.getPriceVnd()));
+                    m.getCycleMinutes(), m.getPriceVnd(), false, null));
         }
         return result;
     }
@@ -307,7 +363,7 @@ public class StaffOrderService {
         return m;
     }
 
-    /** Máy cùng loại, đang bán, có kết nối, khác máy hiện tại của chặng (theo thứ tự hiển thị). */
+    /** Máy cùng loại, đang bán, có kết nối (theo thứ tự hiển thị); lượt bị gián đoạn thì gồm cả chính máy đang gán. */
     private java.util.List<Machine> onlineAlternatives(OrderLeg leg) {
         java.util.List<Machine> sameType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(leg.getMachineType());
         java.util.List<Machine> result = new ArrayList<>();
@@ -315,9 +371,8 @@ public class StaffOrderService {
             if (!m.usableNow()) {
                 continue;
             }
-            // Máy chỉ mất điện, hoặc lượt chạy lại lỡ bấm START ở đó, thì chọn lại được đúng máy này.
-            boolean same = leg.getStatus() == OrderLeg.Status.INTERRUPTED && leg.canRerunOnSameMachine();
-            if (m.getId().equals(leg.getMachineId()) && !same) {
+            // Lượt gián đoạn chạy lại được trên chính máy này khi nhân viên đã kiểm tra máy; đổi máy thì bỏ máy đang gán.
+            if (m.getId().equals(leg.getMachineId()) && leg.getStatus() != OrderLeg.Status.INTERRUPTED) {
                 continue;
             }
             if (!commands.isOnline(m.getId())) {

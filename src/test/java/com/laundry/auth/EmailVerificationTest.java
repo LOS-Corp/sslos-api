@@ -53,7 +53,7 @@ class EmailVerificationTest {
             mock(WalletService.class), mock(AuditService.class), clock, mock(ApplicationEventPublisher.class));
     final AuthService auth = new AuthService(users, userService, mock(RefreshTokenRepository.class), resetTokens,
             encoder, new JwtService("0123456789abcdef0123456789abcdef-test", "laundry", 900, clock), email, loginEvents,
-            verification, clock);
+            verification, mock(com.laundry.audit.AuditService.class), clock);
     final List<EmailVerificationToken> saved = new ArrayList<>();
     User registered;
 

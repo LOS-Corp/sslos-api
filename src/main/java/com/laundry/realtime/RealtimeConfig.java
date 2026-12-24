@@ -172,7 +172,7 @@ public class RealtimeConfig implements WebSocketMessageBrokerConfigurer {
             return kioskPrincipal(openKiosk);
         }
         Actor.User user = jwt.parse(header.substring(7).trim());
-        if (user == null || !tokenGate.accepts(user)) {
+        if (user == null || !tokenGate.accepts(user) || tokenGate.mustChangePassword(user)) {
             throw new MessageDeliveryException("Token không hợp lệ hoặc đã hết hạn");
         }
         boolean operator = false;

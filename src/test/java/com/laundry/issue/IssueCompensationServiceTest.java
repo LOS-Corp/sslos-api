@@ -67,8 +67,9 @@ class IssueCompensationServiceTest {
     final AttachmentService attachments = mock(AttachmentService.class);
     final NotificationService notifications = mock(NotificationService.class);
     final AuditService audit = mock(AuditService.class);
+    final com.laundry.order.MachineSwitchService runs = mock(com.laundry.order.MachineSwitchService.class);
     final IssueCompensationService service = new IssueCompensationService(issues, compensations, payments, store, users,
-            new WalletService(walletRepo, ledger), attachments, notifications, audit, Clock.fixed(NOW, ZoneOffset.UTC));
+            new WalletService(walletRepo, ledger), attachments, notifications, audit, Clock.fixed(NOW, ZoneOffset.UTC), runs);
 
     IssueCompensationServiceTest() {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(

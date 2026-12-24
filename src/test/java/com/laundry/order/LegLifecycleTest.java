@@ -80,6 +80,27 @@ class LegLifecycleTest {
         assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.SCHEDULED);
     }
 
+    /** L5-17: máy khóa lại vì chưa bấm START thì lượt mang dấu "đã khóa lại" tới khi mở lại; lượt chưa từng mở thì không. */
+    @Test
+    void aLegWhoseStartWindowPassedIsMarkedRelocked() {
+        leg.setStatus(OrderLeg.Status.SCHEDULED);
+        assertThat(leg.relocked(Order.Service.WASH)).isFalse();
+
+        leg.setStatus(OrderLeg.Status.ACTIVATED);
+        leg.setActivationExpiresAt(NOW.minusSeconds(16));
+        assertThat(leg.relocked(Order.Service.WASH)).isFalse();
+        runs.expireActivation(leg.getId());
+        assertThat(leg.relocked(Order.Service.WASH)).isTrue();
+        assertThat(leg.relocked(Order.Service.DRY)).isTrue();
+
+        // Máy sấy của giặt + sấy tự mở lại; lượt chờ chạy lại sau sự cố có câu riêng.
+        leg.setLegNo(2);
+        assertThat(leg.relocked(Order.Service.WASH_DRY)).isFalse();
+        leg.setLegNo(1);
+        leg.setInterruptionReason("Máy lỗi");
+        assertThat(leg.relocked(Order.Service.WASH)).isFalse();
+    }
+
     /** TR-16: hết giờ lấy đồ thì chặng DONE, máy giữ phần dọn và nhân viên được nhắc kiểm tra lồng; đơn được xét hoàn tất. */
     @Test
     void unloadTimeoutFinishesTheLegAndAsksStaffToCheckTheDrum() {

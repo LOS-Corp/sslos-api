@@ -6,6 +6,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
@@ -47,6 +48,33 @@ public final class StoreCalendar {
             this.endsAt = endsAt;
         }
     }
+
+    /**
+     * Giờ hết nghỉ thật: 23:59 là hết ngày, như giờ đóng cửa của khung (HT7-03); không thì phút cuối ngày vẫn nhận đặt chỗ.
+     */
+    public static Instant closureEnd(Instant endsAt, ZoneId zone) {
+        ZonedDateTime local = endsAt.atZone(zone);
+        return local.toLocalTime().isBefore(MIDNIGHT_CLOSE) ? endsAt : local.toLocalDate().plusDays(1).atStartOfDay(zone).toInstant();
+    }
+
+    /**
+     * "cả ngày 25/12", "từ ngày 25/12 đến hết ngày 27/12", hoặc "từ 08:00 25/12 đến 12:00 25/12". Hết đúng nửa đêm thì ghi 23:59 của
+     * ngày trước đó, như chủ cửa hàng đã nhập (L5-08).
+     */
+    public static String describe(Closure c, ZoneId zone) {
+        ZonedDateTime from = c.getStartsAt().atZone(zone);
+        ZonedDateTime to = c.getEndsAt().atZone(zone);
+        if (!from.toLocalTime().equals(LocalTime.MIDNIGHT) || !to.toLocalTime().equals(LocalTime.MIDNIGHT)) {
+            boolean midnight = to.toLocalTime().equals(LocalTime.MIDNIGHT);
+            return "từ " + CLOSURE_TIME.format(from) + " đến " + CLOSURE_TIME.format(midnight ? to.minusMinutes(1) : to);
+        }
+        ZonedDateTime last = to.minusDays(1);
+        return from.toLocalDate().equals(last.toLocalDate()) ? "cả ngày " + DAY.format(from)
+                : "từ ngày " + DAY.format(from) + " đến hết ngày " + DAY.format(last);
+    }
+
+    private static final DateTimeFormatter CLOSURE_TIME = DateTimeFormatter.ofPattern("HH:mm dd/MM");
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("dd/MM");
 
     /** Khung đóng từ giờ này trở đi được hiểu là đóng lúc nửa đêm (24:00). */
     static final LocalTime MIDNIGHT_CLOSE = LocalTime.of(23, 59);

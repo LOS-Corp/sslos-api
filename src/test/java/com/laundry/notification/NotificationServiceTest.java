@@ -36,9 +36,10 @@ class NotificationServiceTest {
     final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     final EmailSender email = mock(EmailSender.class);
     final QrCodes qr = new QrCodes("secret");
+    final com.laundry.order.BookingSupport booking = mock(com.laundry.order.BookingSupport.class);
     final NotificationService service = new NotificationService(repository, jdbc, JsonMapper.builder().build(),
             Clock.fixed(NOW, ZoneOffset.UTC), email, qr, mock(com.laundry.user.UserRepository.class),
-            mock(com.laundry.realtime.RealtimePublisher.class));
+            mock(com.laundry.realtime.RealtimePublisher.class), booking);
 
     /** Email đến hạn {@code n}, như DeliveryJob lấy ra gửi từng thư. */
     private void due(Notification n) {
@@ -49,6 +50,23 @@ class NotificationServiceTest {
     private void deliverDue() {
         service.deliverInApp();
         for (UUID id : service.dueEmails()) service.deliverEmail(id);
+    }
+
+    /** L7-01: thư nhắc của đơn đang giữ vì máy lỗi thì chờ, của đơn đã đóng thì bỏ; tin khác không bị xét. */
+    @Test
+    void remindersOfHeldOrClosedOrdersAreNotMailed() {
+        Notification n = emailRow();
+        n.setOrderId(UUID.randomUUID());
+        n.setType(Notification.Type.REMIND_BEFORE_START);
+        due(n);
+        when(booking.reminder(n.getOrderId())).thenReturn(com.laundry.order.BookingSupport.Reminder.WAIT);
+        deliverDue();
+        assertThat(n.getStatus()).isEqualTo(Notification.Status.PENDING);
+        assertThat(n.getAttempts()).isZero();
+        when(booking.reminder(n.getOrderId())).thenReturn(com.laundry.order.BookingSupport.Reminder.DROP);
+        deliverDue();
+        assertThat(n.getStatus()).isEqualTo(Notification.Status.CANCELLED);
+        verify(email, never()).send(anyString(), any(EmailContent.class));
     }
 
     /** G50: tin trong app có giao dịch riêng, không đi qua máy chủ thư. */

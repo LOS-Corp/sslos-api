@@ -93,7 +93,8 @@ public class DryerExtensionService {
         Instant now = clock.instant();
         Instant end = leg.getExpectedEndAt();
         if (end != null && Duration.between(now, end).getSeconds() < EXTENSION_MIN_REMAINING_SECONDS) {
-            throw new BusinessException(ErrorCode.ORDER_STATE, "Máy sấy sắp xong, không mua thêm được nữa");
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Máy sấy sắp xong. Chỉ mua thêm được khi còn hơn "
+                    + EXTENSION_MIN_REMAINING_SECONDS + " giây");
         }
         Instant expiresAt = now.plus(Duration.ofMinutes(StoreSettings.PAYMENT_HOLD_MINUTES));
         if (end != null && end.isBefore(expiresAt)) {

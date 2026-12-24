@@ -147,12 +147,14 @@ public class AccountDeletionService {
             out.add(of(Reason.LOCKER_ITEM, "Đồ của đơn " + o.getCode() + " còn trong tủ.", o));
         }
         for (OrderRef o : store.unreturnedPaymentOrders(id)) {
-            out.add(of(Reason.REFUND_PENDING, "Cửa hàng còn một khoản tiền cần trả lại cho bạn ở đơn " + o.getCode() + ".", o));
+            out.add(of(Reason.REFUND_PENDING, "Đơn " + o.getCode() + " còn "
+                    + Money.format(store.unreturnedAmount(o.getId())) + " không được ghi nhận, cửa hàng chưa trả lại bạn. "
+                    + "Cửa hàng sẽ chuyển trả khi bạn gửi yêu cầu.", o));
         }
         long pending = store.pendingWithdrawals(id);
         long[] wallet = store.wallet(id);
         if (wallet[0] != 0) {
-            out.add(of(Reason.WALLET_BALANCE, "Ví còn " + Money.format(wallet[0]) + ". Rút về ngân hàng hoặc dùng hết trước.", null));
+            out.add(of(Reason.WALLET_BALANCE, "Ví còn " + Money.format(wallet[0]) + ". Rút toàn bộ số dư về ngân hàng hoặc dùng hết trước.", null));
         } else if (wallet[1] != 0 && pending == 0) {
             out.add(of(Reason.WALLET_BALANCE, "Ví còn " + Money.format(wallet[1]) + " đang giữ.", null));
         }
@@ -166,9 +168,10 @@ public class AccountDeletionService {
         if (u.bookingBanned(clock.instant())) {
             out.add(of(Reason.BOOKING_BANNED, "Tài khoản đang bị khóa đặt lịch tới " + WHEN.format(u.getBookingBannedUntil()) + ".", null));
         }
-        if (booking.terms(id).isPrepayFull()) {
-            out.add(of(Reason.VIOLATION_PENALTY, "Tài khoản đang trong thời gian phải trả đủ tiền khi đặt, do nhiều lần không đến."
-                    + " Hết thời gian này mới xóa được.", null));
+        BookingService.BookingTerms terms = booking.terms(id);
+        if (terms.isPrepayFull()) {
+            out.add(of(Reason.VIOLATION_PENALTY, "Tài khoản phải trả đủ tiền khi đặt tới " + WHEN.format(terms.getPrepayFullUntil())
+                    + ", do nhiều lần không đến. Hết thời gian này mới xóa được.", null));
         }
         return out;
     }

@@ -65,7 +65,7 @@ class ComboDryerBusyTest {
     final CheckInService checkIn = new CheckInService(orders, machines, mock(UserRepository.class), support, activation,
             reassignment, mock(PaymentService.class), commands, mock(AuditService.class), mock(FoundItemRepository.class),
             mock(FoundItemLocker.class), events, mock(DrumCheckService.class), clock, com.laundry.machine.TestPricing.flat(),
-            new com.laundry.assisted.LockerCodeThrottle(clock));
+            new com.laundry.assisted.LockerCodeThrottle(clock), com.laundry.issue.TestRefunds.saying(""));
 
     final Machine washer = machine("W1", Machine.Type.WASHER, 30, 30_000);
     final Machine d1 = machine("D1", Machine.Type.DRYER, 40, 40_000);
@@ -252,7 +252,8 @@ class ComboDryerBusyTest {
                 mock(FoundItemLocker.class), events, mock(DrumCheckService.class), clock,
                 com.laundry.machine.TestPricing.with(List.of(
                         com.laundry.machine.TestPricing.slot(offPeak, null, "08:00", "12:00", 50, "Thấp điểm")),
-                        "Asia/Ho_Chi_Minh"), new com.laundry.assisted.LockerCodeThrottle(clock));
+                        "Asia/Ho_Chi_Minh"), new com.laundry.assisted.LockerCodeThrottle(clock),
+                com.laundry.issue.TestRefunds.saying(""));
         wash.setStatus(OrderLeg.Status.AWAITING_UNLOAD);
         dryR.setStartsAt(NOW.plus(Duration.ofMinutes(30)));
         dryR.setEndsAt(NOW.plus(Duration.ofMinutes(95)));

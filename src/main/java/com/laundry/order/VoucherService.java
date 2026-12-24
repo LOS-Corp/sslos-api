@@ -291,6 +291,19 @@ public class VoucherService {
     }
 
     /**
+     * Check-out lần cuối ở kiosk thì đơn này có được mã không, cùng điều kiện với {@link #rewardCheckout}: màn hỏi chỉ hứa khi còn
+     * đúng (L4-03). Đơn đã kết thúc thì false.
+     */
+    @Transactional(readOnly = true)
+    public boolean rewardable(Order o) {
+        if (o.getService() == Order.Service.LAUNDRY || !o.isOpen()) return false;
+        Voucher existing = vouchers.findBySourceOrderId(o.getId()).orElse(null);
+        if (existing != null && existing.getStatus() == Voucher.Status.REVOKED) return false;
+        if (existing == null && !store.settings().isCheckoutRewardEnabled()) return false;
+        return foundItems.findByOrderIdOrderByFoundAt(o.getId()).isEmpty();
+    }
+
+    /**
      * Mã in trên hoá đơn kiosk: đơn tự giặt / sấy đã trả xong và còn mở (đặt ngay vừa trả, hoặc đơn app vừa check-in).
      * Tạo một mã PENDING (mỗi đơn một mã) khi chương trình đang bật; đã có mã thì trả mã đó. Null nếu không in mã.
      */
@@ -344,9 +357,31 @@ public class VoucherService {
         if (v.getStatus() != Voucher.Status.ISSUED && v.getStatus() != Voucher.Status.PENDING) {
             return;
         }
-        String reason = "Nhân viên lấy được đồ bỏ quên ở máy " + machineCode
-                + (v.getStatus() == Voucher.Status.ISSUED ? " sau khi khách xác nhận lồng sạch" : "");
+        String reason = FOUND_REASON + machineCode
+                + (v.getStatus() == Voucher.Status.ISSUED ? AFTER_CHECKOUT : "");
         revoke(v, o, reason);
+    }
+
+    private static final String FOUND_REASON = "Nhân viên lấy được đồ bỏ quên ở máy ";
+    private static final String AFTER_CHECKOUT = " sau khi khách xác nhận lồng sạch";
+
+    /**
+     * Nhân viên đính chính: món đồ không phải của đơn {@code o}. Mã đã có hiệu lực mà bị thu hồi chỉ vì món đó thì trả lại
+     * (đơn không còn món nào khác). Mã chưa có hiệu lực (khách chưa check-out) thì không, vì đơn đã kết thúc.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void restoreAfterOwnerChange(Order o) {
+        Voucher v = lockBySourceOrder(o.getId());
+        if (v == null || v.getStatus() != Voucher.Status.REVOKED || v.getRevokeReason() == null) return;
+        if (!v.getRevokeReason().startsWith(FOUND_REASON) || !v.getRevokeReason().endsWith(AFTER_CHECKOUT)) return;
+        if (v.getExpiresAt() == null || !v.getExpiresAt().isAfter(clock.instant())) return;
+        if (!foundItems.findByOrderIdOrderByFoundAt(o.getId()).isEmpty()) return;
+        v.setStatus(Voucher.Status.ISSUED);
+        v.setRevokedAt(null);
+        v.setRevokeReason(null);
+        vouchers.saveAndFlush(v);
+        events.record(o.getId(), "VOUCHER_RESTORED", o.getStatus(), o.getStatus(),
+                Map.of("voucher", display(v.getCode()), "amount", v.getAmount()));
     }
 
     /** Mã sinh ra từ đơn {@code orderId}, đã khóa; null nếu đơn chưa có mã. */

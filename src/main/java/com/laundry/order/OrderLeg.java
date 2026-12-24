@@ -69,6 +69,21 @@ public class OrderLeg extends AssignedIdEntity<UUID> {
     /** Máy không hỏng, chỉ tắt giữa chừng: chạy lại được trên chính máy đó (UAT G4). Web khách và kiosk so đúng câu này. */
     public static final String RESTARTED = "Máy mất điện hoặc khởi động lại giữa chừng";
 
+    /** Lượt sấy khách tự bỏ (HT3-03), ghi ở {@code interruptionReason} để phân biệt với lượt hủy vì máy hỏng / quá giờ chuyển đồ. */
+    public static final String SKIPPED = "Khách không sấy nữa";
+
+    /** Lượt sấy của giặt + sấy bị hủy vì khách không bấm START kịp hạn chuyển đồ (L4-06). */
+    public static final String LATE_TRANSFER = "Quá giờ bấm START máy sấy";
+    /** Quá giờ chuyển đồ, nhân viên đã cất đồ ở máy giặt nên lượt sấy bị hủy (HT5-02). */
+    public static final String WASH_STORED = "Quá giờ chuyển đồ, nhân viên đã cất đồ ở máy giặt";
+    /** Lượt sấy bị hủy vì máy sấy của cửa hàng không dùng được; lý do cụ thể nằm ở lịch sử đơn. */
+    public static final String DRYER_STORE_FAULT = "Máy sấy gặp sự cố phía cửa hàng";
+
+    /** Khách đã bấm "Không sấy nữa" cho lượt này. */
+    public boolean skipped() {
+        return status == Status.CANCELLED && SKIPPED.equals(interruptionReason);
+    }
+
     /** Lượt bị gián đoạn chạy lại được trên chính máy đang gán: máy chỉ bị tắt, hoặc khách mới lỡ bấm START ở đó. */
     public boolean canRerunOnSameMachine() {
         return startedAt == null || RESTARTED.equals(interruptionReason);
@@ -96,6 +111,16 @@ public class OrderLeg extends AssignedIdEntity<UUID> {
      */
     public boolean awaitingRerun() {
         return notStarted() && interruptionReason != null;
+    }
+
+    /**
+     * Máy đã mở cho khách rồi khóa lại vì hết giờ bấm START: lượt vẫn được giữ, khách quét lại vé để mở lại trước hạn START
+     * (HT3-06, L5-17). Mốc hết giờ mở máy được giữ tới lần mở sau; đổi sang máy khác thì mốc bị xóa. Lượt sấy của giặt + sấy tự
+     * mở lại, không theo cách này.
+     */
+    public boolean relocked(Order.Service service) {
+        return status == Status.SCHEDULED && activationExpiresAt != null && interruptionReason == null
+                && !(service == Order.Service.WASH_DRY && legNo == 2);
     }
 
     public boolean notStarted() {

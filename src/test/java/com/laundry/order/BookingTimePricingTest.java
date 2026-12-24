@@ -69,7 +69,8 @@ class BookingTimePricingTest {
             mock(OrderEventLog.class), mock(AuditService.class), qr, mock(com.laundry.user.UserRepository.class),
             mock(com.laundry.assisted.LaundryService.class), mock(com.laundry.assisted.LockerAllocator.class),
             mock(VoucherService.class), mock(com.laundry.device.DeviceCommandService.class), Clock.fixed(NOW, ZoneOffset.UTC),
-            TestPricing.with(slots, "Asia/Ho_Chi_Minh"));
+            TestPricing.with(slots, "Asia/Ho_Chi_Minh"), com.laundry.issue.TestRefunds.saying(""),
+            mock(DrumCheckService.class));
 
     final Machine washer = machine("W1", Machine.Type.WASHER, 30_000L, washerProfile);
     final Machine dryer = machine("D1", Machine.Type.DRYER, 40_000L, dryerProfile);
@@ -182,7 +183,8 @@ class BookingTimePricingTest {
                 () -> booking.reschedule(o.getCustomerId(), o.getId(), later, null, null));
 
         assertThat(e.code()).isEqualTo(ErrorCode.VALIDATION_FAILED);
-        assertThat(e.getMessage()).isEqualTo("Khung giờ mới có giá khác, hủy đơn và đặt lại");
+        assertThat(e.getMessage()).isEqualTo("Giờ mới có giá khác giá đã chốt nên không đổi được. "
+                + "Lưu ý: hủy đơn thì tiền đã trả không tự hoàn");
         verify(support, never()).move(any(), any(), any(), any());
         assertThat(leg.getPriceAmount()).isEqualTo(24_000);
     }

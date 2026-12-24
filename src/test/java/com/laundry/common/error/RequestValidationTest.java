@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -65,15 +66,15 @@ class RequestValidationTest {
     @Test
     void walkInAtKioskNeedsAPhoneOfAtMost16Characters() {
         assertThat(invalidFields(new KioskController.WalkInBody(Order.Service.WASH, UUID.randomUUID(), null,
-                "0901234567"))).isEmpty();
-        assertThat(invalidFields(new KioskController.WalkInBody(Order.Service.WASH, UUID.randomUUID(), null, " ")))
+                "0901234567", null))).isEmpty();
+        assertThat(invalidFields(new KioskController.WalkInBody(Order.Service.WASH, UUID.randomUUID(), null, " ", List.of())))
                 .containsExactly("phone");
         // UAT B8a: số nước ngoài gõ trên kiosk dài tới 17 ký tự (00 + 15 số), như bước giặt hộ (tối đa 20).
         assertThat(invalidFields(new KioskController.WalkInBody(Order.Service.WASH, null, null,
-                "00" + "6".repeat(15)))).isEmpty();
+                "00" + "6".repeat(15), null))).isEmpty();
         assertThat(invalidFields(new KioskController.WalkInBody(Order.Service.WASH, null, null,
-                "1".repeat(21)))).containsExactly("phone");
-        assertThat(invalidFields(new KioskController.WalkInBody(null, null, null, "0901234567")))
+                "1".repeat(21), null))).containsExactly("phone");
+        assertThat(invalidFields(new KioskController.WalkInBody(null, null, null, "0901234567", null)))
                 .containsExactly("service");
     }
 
@@ -86,14 +87,14 @@ class RequestValidationTest {
     }
 
     @Test
-    void withdrawalAmountStartsAt10000AndBankFieldsAreRequired() {
-        assertThat(invalidFields(new WalletControllers.WithdrawBody(10_000, "970436", "VCB", "0123456789",
+    void withdrawalBankFieldsAreRequired() {
+        assertThat(invalidFields(new WalletControllers.WithdrawBody(10_000L, null, "970436", "VCB", "0123456789",
                 "NGUYEN VAN A"))).isEmpty();
-        assertThat(invalidFields(new WalletControllers.WithdrawBody(9_999, "970436", "VCB", "0123456789",
-                "NGUYEN VAN A"))).containsExactly("amount");
-        assertThat(invalidFields(new WalletControllers.WithdrawBody(50_000, "", null, "", "")))
+        assertThat(invalidFields(new WalletControllers.WithdrawBody(null, true, "970436", "VCB", "0123456789",
+                "NGUYEN VAN A"))).isEmpty();
+        assertThat(invalidFields(new WalletControllers.WithdrawBody(50_000L, null, "", null, "", "")))
                 .containsExactly("accountName", "accountNumber", "bankBin");
-        assertThat(invalidFields(new WalletControllers.WithdrawBody(50_000, "12345678901", null, "1".repeat(31),
+        assertThat(invalidFields(new WalletControllers.WithdrawBody(50_000L, null, "12345678901", null, "1".repeat(31),
                 "A"))).containsExactly("accountNumber", "bankBin");
     }
 

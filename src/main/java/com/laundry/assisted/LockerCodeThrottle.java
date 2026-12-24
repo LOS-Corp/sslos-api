@@ -9,14 +9,21 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Chặn đoán mã nhập tay ở kiosk (mã mở tủ 6 số, hoặc mã đơn + 4 số cuối điện thoại): đếm số lần tra sai theo từng kiosk
- * trong bộ nhớ. Sai {@link #MAX_FAILURES} lần trong {@link #WINDOW} thì kiosk đó bị khóa nhập mã {@link #LOCKOUT}; quét QR
- * không bị chặn vì mã QR không đoán được. Tra đúng thì xóa đếm. Khởi động lại ứng dụng thì mất đếm: chấp nhận được, vì kẻ
- * đoán mã vẫn chỉ thử được vài lần mỗi lần khởi động.
+ * Chặn đoán mã nhập tay ở kiosk, hai bộ đếm riêng trong bộ nhớ (HT2-02, HT4-12):
+ * <ul>
+ *   <li>Mã mở tủ 6 số: đếm theo kiosk, vì mã không gắn với đơn nào khi gõ sai. Bị khóa thì khách vẫn quét QR hoặc nhập mã đơn
+ *       và 4 số cuối điện thoại.</li>
+ *   <li>Mã đơn + 4 số cuối điện thoại: đếm theo mã đơn đã gõ (ở mọi kiosk). Khách này gõ sai không chặn đơn của khách khác;
+ *       mã không có thật cũng đếm như mã thật để không lộ mã nào tồn tại.</li>
+ * </ul>
+ * Sai {@link #MAX_FAILURES} lần trong {@link #WINDOW} thì khóa {@link #LOCKOUT}; quét QR không bị chặn vì mã QR không đoán được.
+ * Tra đúng thì xóa đếm. Khởi động lại ứng dụng thì mất đếm: chấp nhận được, vì kẻ đoán mã vẫn chỉ thử được vài lần mỗi lần
+ * khởi động.
  */
 @Component
 public class LockerCodeThrottle {
@@ -27,89 +34,150 @@ public class LockerCodeThrottle {
     public static final Duration WINDOW = Duration.ofMinutes(10);
     /** Thời gian khóa nhập mã sau lần sai thứ {@link #MAX_FAILURES}. */
     public static final Duration LOCKOUT = Duration.ofMinutes(10);
+    /** Số mã đơn nhớ cùng lúc; quá mức thì bỏ mã gõ sai lần đầu lâu nhất. */
+    static final int MAX_ORDER_CODES = 2_000;
 
     private final Clock clock;
-    private final ConcurrentHashMap<UUID, State> states = new ConcurrentHashMap<>();
+    private final Map<UUID, State> kiosks = new LinkedHashMap<>();
+    private final Map<String, State> orderCodes = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, State> eldest) {
+            return size() > MAX_ORDER_CODES;
+        }
+    };
+    /** Mã đơn + 4 số cuối vừa sai ở màn tủ của từng kiosk; xem {@link #failedAtLocker}. */
+    private final Map<UUID, String> lockerGuesses = new LinkedHashMap<>();
 
     public LockerCodeThrottle(Clock clock) {
         this.clock = clock;
     }
 
-    /** Các lần sai gần đây và mốc hết khóa của một kiosk. */
+    /** Các lần sai gần đây và mốc hết khóa. */
     private static final class State {
         private final Deque<Instant> failures = new ArrayDeque<>();
         private Instant lockedUntil;
-        /** Mã đơn + 4 số cuối vừa sai ở màn tủ; xem {@link #failedAtLocker}. */
-        private String lockerGuess;
+        /** Mã mở tủ sai gần nhất; xem {@link #failed}. */
+        private String lastOtp;
     }
 
-    /** Ném {@link ErrorCode#TOO_MANY_REQUESTS} khi kiosk đang bị khóa nhập mã. */
-    public void check(UUID kioskId) {
-        if (kioskId == null) return;
-        State s = states.get(kioskId);
-        if (s == null) return;
-        Instant now = clock.instant();
-        Instant until;
-        synchronized (s) {
-            until = s.lockedUntil;
-        }
-        if (until != null && now.isBefore(until)) {
-            long minutes = Math.max(1, (Duration.between(now, until).toSeconds() + 59) / 60);
-            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS,
-                    "Nhập sai nhiều lần, chờ " + minutes + " phút rồi thử lại hoặc quét QR");
-        }
+    // ---- Mã mở tủ 6 số: theo kiosk
+
+    /** Ném {@link ErrorCode#TOO_MANY_REQUESTS} khi kiosk đang bị khóa nhập mã mở tủ. */
+    public synchronized void check(UUID kioskId) {
+        long minutes = kioskId == null ? 0 : lockedMinutes(kiosks.get(kioskId));
+        if (minutes > 0) throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, otpLocked(minutes));
     }
 
-    /** Ghi một lần tra sai; đủ {@link #MAX_FAILURES} lần trong {@link #WINDOW} thì khóa kiosk {@link #LOCKOUT}. */
-    public void failed(UUID kioskId) {
-        if (kioskId == null) return;
-        Instant now = clock.instant();
-        State s = states.computeIfAbsent(kioskId, k -> new State());
-        synchronized (s) {
-            while (!s.failures.isEmpty() && !s.failures.peekFirst().isAfter(now.minus(WINDOW))) {
-                s.failures.pollFirst();
-            }
-            s.failures.addLast(now);
-            if (s.failures.size() >= MAX_FAILURES) {
-                s.lockedUntil = now.plus(LOCKOUT);
-                s.failures.clear();
-            }
-        }
+    /**
+     * Ghi một lần sai mã mở tủ; trả số lần thử còn lại, 0 = kiosk vừa bị khóa. Gửi lại đúng mã vừa sai (màn tự gửi khi đủ 6 số
+     * rồi khách bấm "Mở tủ") thì không tính thêm (L2-02): mã đó đã biết là sai, không giúp đoán mã.
+     */
+    public synchronized int failed(UUID kioskId, String otp) {
+        if (kioskId == null) return MAX_FAILURES;
+        State s = kiosks.computeIfAbsent(kioskId, k -> new State());
+        String typed = otp.replaceAll("\\s", "");
+        forgetOld(s);
+        if (typed.equals(s.lastOtp) && !s.failures.isEmpty()) return MAX_FAILURES - s.failures.size();
+        s.lastOtp = typed;
+        return count(s);
     }
+
+    /** Đúng mã mở tủ: xóa đếm của kiosk. */
+    public synchronized void succeeded(UUID kioskId) {
+        if (kioskId != null) kiosks.remove(kioskId);
+    }
+
+    /** Câu báo sai mã mở tủ, theo số lần thử còn lại {@link #failed} trả về. */
+    public static String wrongOtp(int left) {
+        return left > 0 ? "Mã mở tủ không đúng hoặc đã hết hạn. Còn " + left + " lần thử. Bạn cũng có thể quét QR trên vé."
+                : otpLocked(LOCKOUT.toMinutes());
+    }
+
+    private static String otpLocked(long minutes) {
+        return "Nhập sai mã mở tủ nhiều lần, chờ " + minutes + " phút rồi thử lại. Bạn vẫn quét được QR trên vé, "
+                + "hoặc nhập mã đơn và 4 số cuối điện thoại.";
+    }
+
+    // ---- Mã đơn + 4 số cuối điện thoại: theo mã đơn
 
     /** Khóa so sánh của một lần nhập mã đơn + 4 số cuối. */
     public static String guess(String orderCode, String phoneLast4) {
-        return orderCode.trim().toUpperCase() + ":" + phoneLast4;
+        return codeKey(orderCode) + ":" + phoneLast4;
+    }
+
+    private static String codeKey(String orderCode) {
+        return orderCode.trim().toUpperCase();
+    }
+
+    /**
+     * Ném {@link ErrorCode#TOO_MANY_REQUESTS} khi mã đơn đang bị khóa. Đúng lần gõ vừa sai ở màn tủ thì cho tra tiếp ở
+     * /lookup: lần đó đã được đếm, và khách gõ đúng ở lần thứ năm (đơn tự giặt có đồ để quên) không bị chặn oan.
+     */
+    public synchronized void checkOrder(UUID kioskId, String orderCode, String phoneLast4) {
+        if (kioskId == null || orderCode == null) return;
+        if (guess(orderCode, phoneLast4).equals(lockerGuesses.get(kioskId))) return;
+        long minutes = lockedMinutes(orderCodes.get(codeKey(orderCode)));
+        if (minutes > 0) throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, orderLocked(orderCode, minutes));
     }
 
     /**
      * Sai mã đơn + 4 số cuối ở màn tủ (/locker/scan). Kiosk tra tiếp cùng mã đó ở /lookup (khách tới lấy đồ để quên), nên nhớ
-     * lại để {@link #failedAtCheckIn} không tính một lần gõ thành hai lần sai.
+     * lại để {@link #failedAtCheckIn} không tính một lần gõ thành hai lần sai. Trả số lần thử còn lại của mã đơn.
      */
-    public void failedAtLocker(UUID kioskId, String guess) {
-        failed(kioskId);
-        State s = kioskId == null ? null : states.get(kioskId);
-        if (s == null) return;
-        synchronized (s) {
-            s.lockerGuess = guess;
-        }
+    public synchronized int failedAtLocker(UUID kioskId, String orderCode, String phoneLast4) {
+        if (kioskId == null) return MAX_FAILURES;
+        lockerGuesses.put(kioskId, guess(orderCode, phoneLast4));
+        return count(orderCodes.computeIfAbsent(codeKey(orderCode), k -> new State()));
     }
 
-    /** Sai mã đơn + 4 số cuối ở luồng tự phục vụ; đúng mã vừa bị tính ở màn tủ thì bỏ qua một lần. */
-    public void failedAtCheckIn(UUID kioskId, String guess) {
-        State s = kioskId == null ? null : states.get(kioskId);
-        if (s != null) {
-            synchronized (s) {
-                boolean counted = guess.equals(s.lockerGuess);
-                s.lockerGuess = null;
-                if (counted) return;
-            }
-        }
-        failed(kioskId);
+    /** Sai mã đơn + 4 số cuối ở luồng tự phục vụ; đúng mã vừa bị tính ở màn tủ thì không tính lại. */
+    public synchronized int failedAtCheckIn(UUID kioskId, String orderCode, String phoneLast4) {
+        if (kioskId == null) return MAX_FAILURES;
+        boolean counted = guess(orderCode, phoneLast4).equals(lockerGuesses.remove(kioskId));
+        State s = orderCodes.computeIfAbsent(codeKey(orderCode), k -> new State());
+        if (!counted) return count(s);
+        return lockedMinutes(s) > 0 ? 0 : MAX_FAILURES - s.failures.size();
     }
 
-    /** Tra đúng: xóa đếm của kiosk. */
-    public void succeeded(UUID kioskId) {
-        if (kioskId != null) states.remove(kioskId);
+    /** Đúng mã đơn và 4 số cuối: xóa đếm của mã đơn đó. */
+    public synchronized void orderSucceeded(UUID kioskId, String orderCode) {
+        if (kioskId != null) lockerGuesses.remove(kioskId);
+        if (orderCode != null) orderCodes.remove(codeKey(orderCode));
+    }
+
+    /** Câu báo sai mã đơn / 4 số cuối, theo số lần thử còn lại. */
+    public static String wrongOrder(String orderCode, int left) {
+        return left > 0 ? "Mã đơn hoặc 4 số cuối điện thoại không đúng. Còn " + left + " lần thử. Bạn cũng có thể quét QR trên vé."
+                : orderLocked(orderCode, LOCKOUT.toMinutes());
+    }
+
+    private static String orderLocked(String orderCode, long minutes) {
+        return "Nhập sai mã đơn " + codeKey(orderCode) + " nhiều lần, chờ " + minutes
+                + " phút rồi thử lại, hoặc quét QR trên vé.";
+    }
+
+    // ---- Chung
+
+    /** Số phút còn khóa (làm tròn lên); 0 = không khóa. */
+    private long lockedMinutes(State s) {
+        Instant now = clock.instant();
+        if (s == null || s.lockedUntil == null || !now.isBefore(s.lockedUntil)) return 0;
+        return Math.max(1, (Duration.between(now, s.lockedUntil).toSeconds() + 59) / 60);
+    }
+
+    /** Ghi một lần sai, trả số lần thử còn lại; đủ {@link #MAX_FAILURES} lần trong {@link #WINDOW} thì khóa. */
+    private int count(State s) {
+        Instant now = clock.instant();
+        forgetOld(s);
+        s.failures.addLast(now);
+        if (s.failures.size() < MAX_FAILURES) return MAX_FAILURES - s.failures.size();
+        s.lockedUntil = now.plus(LOCKOUT);
+        s.failures.clear();
+        return 0;
+    }
+
+    private void forgetOld(State s) {
+        Instant from = clock.instant().minus(WINDOW);
+        while (!s.failures.isEmpty() && !s.failures.peekFirst().isAfter(from)) s.failures.pollFirst();
     }
 }

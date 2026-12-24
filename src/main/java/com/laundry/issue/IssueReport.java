@@ -83,10 +83,23 @@ public class IssueReport extends AssignedIdEntity<UUID> {
     private String response;
     private UUID handledBy;
     private Instant resolvedAt;
+    /** Số tiền đề nghị hoàn; khác null khi và chỉ khi phiếu Hoàn tiền này do hệ thống tự tạo ({@link RefundTickets}, V55). */
+    private Long suggestedAmount;
+    /** Tài khoản nhận tiền khách kiosk tự điền cho phiếu hệ thống tạo; bốn cột cùng trống hoặc cùng có (trừ tên ngân hàng). */
+    private String payoutBankBin;
+    private String payoutBankName;
+    private String payoutAccountNumber;
+    private String payoutAccountName;
+    private Instant payoutUpdatedAt;
     @CreationTimestamp
     private Instant createdAt;
     @UpdateTimestamp
     private Instant updatedAt;
     @Version
     private long version;
+
+    /** Phiếu do hệ thống tạo khi đơn mất vì lỗi cửa hàng, không phải khách gửi. */
+    public boolean automatic() {
+        return suggestedAmount != null;
+    }
 }

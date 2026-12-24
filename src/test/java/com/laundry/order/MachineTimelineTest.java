@@ -246,6 +246,16 @@ class MachineTimelineTest {
         assertThat(day(w2).getNow()).isNotNull();
     }
 
+    /** HT7-08: mọi máy sấy mất kết nối thì giặt + sấy nói lý do đó, không nói "không còn máy sấy trống". */
+    @Test
+    void washAndDrySaysTheDryersAreOffline() {
+        offline = Set.of(dryer.getId());
+        for (AvailabilityService.MachineDay d : service().daySchedule(Order.Service.WASH_DRY, DAY)) {
+            assertThat(d.getMessage()).isEqualTo("Máy sấy đang mất kết nối");
+        }
+        assertThat(day(w1).getNow()).isNotNull();
+    }
+
     @Test
     void saysWhyAWholeDayHasNothingToBook() {
         settings.setWashEnabled(false);

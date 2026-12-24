@@ -1,5 +1,6 @@
 package com.laundry.wallet;
 
+import com.laundry.attachment.Attachment;
 import com.laundry.attachment.AttachmentService;
 import com.laundry.audit.AuditService;
 import com.laundry.common.Money;
@@ -16,6 +17,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,14 +55,22 @@ public class WithdrawalService {
     @EqualsAndHashCode
     @ToString
     public static final class Request {
+        /** Bỏ qua khi {@link #withdrawAll}. */
         private final long amount;
+        /** Rút toàn bộ số dư: số tiền là đúng số dư khả dụng lúc tạo yêu cầu, không áp mức tối thiểu (HT8-05). */
+        private final boolean withdrawAll;
         private final String bankBin;
         private final String bankName;
         private final String accountNumber;
         private final String accountName;
 
         public Request(long amount, String bankBin, String bankName, String accountNumber, String accountName) {
+            this(amount, false, bankBin, bankName, accountNumber, accountName);
+        }
+
+        public Request(long amount, boolean withdrawAll, String bankBin, String bankName, String accountNumber, String accountName) {
             this.amount = amount;
+            this.withdrawAll = withdrawAll;
             this.bankBin = bankBin;
             this.bankName = bankName;
             this.accountNumber = accountNumber;
@@ -68,19 +78,28 @@ public class WithdrawalService {
         }
     }
 
-    @Transactional
-    public WalletWithdrawal request(UUID userId, Request r) {
-        if (r.getAmount() < MIN_AMOUNT) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số tiền rút tối thiểu là 10.000 đ");
-        }
-        String accountNumber = r.getAccountNumber().replaceAll("\\s", "");
+    /** Số tài khoản đã bỏ khoảng trắng; sai quy tắc thì báo lỗi. Dùng chung với tài khoản nhận tiền hoàn của khách kiosk. */
+    public static String accountNumber(String raw) {
+        String accountNumber = raw == null ? "" : raw.replaceAll("\\s", "");
         if (!accountNumber.matches(ACCOUNT_NUMBER)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số tài khoản chỉ gồm 6–30 chữ số.");
         }
+        return accountNumber;
+    }
+
+    @Transactional
+    public WalletWithdrawal request(UUID userId, Request r) {
+        if (!r.isWithdrawAll() && r.getAmount() < MIN_AMOUNT) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "Số tiền rút tối thiểu là 10.000 đ. Muốn rút ít hơn, chọn Rút toàn bộ số dư");
+        }
+        String accountNumber = accountNumber(r.getAccountNumber());
+        long amount = r.isWithdrawAll() ? wallets.lockedBalance(userId) : r.getAmount();
+        if (amount <= 0) throw new BusinessException(ErrorCode.INSUFFICIENT_BALANCE, "Ví không còn tiền để rút");
         Instant now = clock.instant();
         WalletWithdrawal w = new WalletWithdrawal();
         w.setUserId(userId);
-        w.setAmount(r.getAmount());
+        w.setAmount(amount);
         w.setBankBin(r.getBankBin().trim());
         w.setBankName(r.getBankName());
         w.setBankAccountNumber(accountNumber);
@@ -88,7 +107,7 @@ public class WithdrawalService {
         w.setRequestedAt(now);
         w.setDueAt(addBusinessDays(now, BUSINESS_DAYS));
         withdrawals.saveAndFlush(w);
-        wallets.holdForWithdrawal(userId, r.getAmount(), w.getId());
+        wallets.holdForWithdrawal(userId, amount, w.getId());
         notifications.notifyRole(Set.of(Role.OWNER), Notification.Type.WITHDRAWAL_REQUESTED,
                 "Yêu cầu rút ví " + Money.format(w.getAmount()),
                 "Khách yêu cầu rút " + Money.format(w.getAmount())
@@ -103,6 +122,9 @@ public class WithdrawalService {
     public WalletWithdrawal cancel(UUID userId, UUID id) {
         WalletWithdrawal w = locked(id);
         if (!w.getUserId().equals(userId)) throw BusinessException.notFound("yêu cầu rút");
+        if (w.getStatus() == WalletWithdrawal.Status.CANCELLED) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Bạn đã hủy yêu cầu này rồi");
+        }
         requirePending(w);
         if (w.getProcessingAt() != null) {
             throw new BusinessException(ErrorCode.ORDER_STATE, "Cửa hàng đang chuyển khoản, không hủy được nữa");
@@ -174,8 +196,21 @@ public class WithdrawalService {
         return withdrawals.findByUserIdOrderByRequestedAtDesc(userId, PageRequest.of(page, Math.min(size, 100)));
     }
 
-    public Page<WalletWithdrawal> byStatus(WalletWithdrawal.Status status, int page, int size) {
-        return withdrawals.findByStatusOrderByDueAtAsc(status, PageRequest.of(page, Math.min(size, 100)));
+    /** Đang chờ: hạn gần nhất trước. Đã xử lý (chuyển, từ chối, khách hủy): mới xử lý trước (HT6-06). */
+    public Page<WalletWithdrawal> byStatus(Set<WalletWithdrawal.Status> statuses, int page, int size) {
+        Sort order = statuses.contains(WalletWithdrawal.Status.PENDING) ? Sort.by("dueAt")
+                : Sort.by("processedAt").descending();
+        return withdrawals.findByStatusIn(statuses, PageRequest.of(page, Math.min(size, 100), order.and(Sort.by("id"))));
+    }
+
+    /** Biên lai chuyển khoản của chính yêu cầu khách này (HT6-05); chưa có, hoặc yêu cầu của người khác, thì không tìm thấy. */
+    @Transactional(readOnly = true)
+    public Attachment proof(UUID userId, UUID id) {
+        Optional<WalletWithdrawal> found = withdrawals.findById(id);
+        if (!found.isPresent() || !found.get().getUserId().equals(userId) || found.get().getProofAttachmentId() == null) {
+            throw BusinessException.notFound("biên lai");
+        }
+        return attachments.get(found.get().getProofAttachmentId());
     }
 
     private WalletWithdrawal locked(UUID id) {
@@ -187,8 +222,15 @@ public class WithdrawalService {
     }
 
     private static void requirePending(WalletWithdrawal w) {
-        if (w.getStatus() != WalletWithdrawal.Status.PENDING) {
-            throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu rút đã được xử lý");
+        switch (w.getStatus()) {
+            case PENDING:
+                return;
+            case CANCELLED:
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Khách đã tự hủy yêu cầu này");
+            case REJECTED:
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu này đã bị từ chối");
+            default:
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Yêu cầu này đã được chuyển tiền");
         }
     }
 

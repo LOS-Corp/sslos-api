@@ -68,8 +68,12 @@ public final class UserDtos {
         private final boolean emailVerified;
         /** Khách đã tự xóa tài khoản lúc này (V54): email, phone null, không thao tác gì được nữa. Null = chưa xóa. */
         private final Instant deletedAt;
+        /** Mật khẩu do người khác đặt: phải đổi trước khi dùng tiếp (V58). */
+        private final boolean mustChangePassword;
+        /** Đang tạm khóa đăng nhập vì sai mật khẩu nhiều lần tới lúc này; chỉ có ở danh sách tài khoản, nơi khác null. */
+        private final Instant loginLockedUntil;
 
-        public UserView(UUID id, String fullName, String email, String phone, Set<Role> roles, User.Status status, Instant createdAt, Instant lastLoginAt, Instant bookingBannedUntil, String bookingBanReason, boolean emailVerified, Instant deletedAt) {
+        public UserView(UUID id, String fullName, String email, String phone, Set<Role> roles, User.Status status, Instant createdAt, Instant lastLoginAt, Instant bookingBannedUntil, String bookingBanReason, boolean emailVerified, Instant deletedAt, boolean mustChangePassword, Instant loginLockedUntil) {
             this.id = id;
             this.fullName = fullName;
             this.email = email;
@@ -82,13 +86,20 @@ public final class UserDtos {
             this.bookingBanReason = bookingBanReason;
             this.emailVerified = emailVerified;
             this.deletedAt = deletedAt;
+            this.mustChangePassword = mustChangePassword;
+            this.loginLockedUntil = loginLockedUntil;
         }
 
         public static UserView of(User u) {
+            return of(u, null);
+        }
+
+        public static UserView of(User u, Instant loginLockedUntil) {
             boolean banned = u.bookingBanned(Instant.now());
             return new UserView(u.getId(), u.getFullName(), u.getEmail(), u.getPhone(), u.roleSet(), u.getStatus(),
                     u.getCreatedAt(), u.getLastLoginAt(), banned ? u.getBookingBannedUntil() : null,
-                    banned ? u.getBookingBanReason() : null, u.getEmailVerifiedAt() != null, u.getDeletedAt());
+                    banned ? u.getBookingBanReason() : null, u.getEmailVerifiedAt() != null, u.getDeletedAt(),
+                    u.isMustChangePassword(), loginLockedUntil);
         }
     }
 
@@ -239,6 +250,19 @@ public final class UserDtos {
 
         public DeleteAccount(String password) {
             this.password = password;
+        }
+    }
+
+    /** Gửi email liên kết đặt lại mật khẩu cho một tài khoản. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class SendResetLink {
+        @NotBlank
+        private final String reason;
+
+        public SendResetLink(String reason) {
+            this.reason = reason;
         }
     }
 

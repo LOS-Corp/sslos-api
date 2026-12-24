@@ -36,6 +36,57 @@ public class BookingSupport {
     private final com.laundry.realtime.RealtimePublisher realtime;
     private final Clock clock;
 
+    /**
+     * Lượt chưa chạy đang được giữ vì bo của máy báo lỗi ({@link FaultHold}): mốc chót chờ máy hoạt động lại; null = không giữ. Máy
+     * đã hoạt động lại rồi sau đó ngừng vì việc khác thì không còn tính là đang giữ.
+     */
+    public Instant faultHoldUntil(OrderLeg leg) {
+        if (!leg.notStarted()) return null;
+        com.laundry.machine.Machine m = em.find(com.laundry.machine.Machine.class, leg.getMachineId());
+        if (m == null || m.inService() || !faultHeld(leg)) return null;
+        return FaultHold.until(reservation(leg).getStartsAt());
+    }
+
+    /** Lần gần nhất ghi về lỗi của máy này ở lượt là "giữ đơn", chưa có "máy hoạt động lại". Không xét máy lúc này ra sao. */
+    boolean faultHeld(OrderLeg leg) {
+        List<String> last = jdbc.getJdbcTemplate().queryForList("select event_type from order_events where order_id = ?"
+                        + " and event_type in (?, ?) and data->>'legNo' = ? and data->>'machineId' = ? order by id desc limit 1", String.class,
+                leg.getOrderId(), FaultHold.HELD, FaultHold.OVER, String.valueOf(leg.getLegNo()), leg.getMachineId().toString());
+        return !last.isEmpty() && FaultHold.HELD.equals(last.get(0));
+    }
+
+    /** Nhắc lịch tới giờ gửi thì làm gì: gửi, chờ (chưa biết đơn còn hay mất), hay bỏ. */
+    public enum Reminder { SEND, WAIT, DROP }
+
+    /**
+     * Nhắc "sắp tới giờ" của đơn (L7-01): đơn đã đóng thì bỏ; lượt đầu còn nằm trên máy đang lỗi thì chờ tới khi đơn được đổi máy, máy
+     * hoạt động lại (gửi) hoặc đơn bị hủy (bỏ). Chỉ máy sấy của giặt + sấy lỗi thì vẫn nhắc: khách vẫn phải tới giặt đúng giờ.
+     */
+    public Reminder reminder(UUID orderId) {
+        // Đọc lượt trước, trạng thái đơn sau: đơn vừa bị hủy ở giữa thì thấy đơn đã đóng chứ không gửi nhầm.
+        for (OrderLeg l : legs(orderId)) {
+            if (l.getLegNo() == 1 && faultHoldUntil(l) != null) return Reminder.WAIT;
+        }
+        List<String> status = jdbc.getJdbcTemplate().queryForList("select status from orders where id = ?", String.class, orderId);
+        boolean open = !status.isEmpty() && List.of("HOLD", "CONFIRMED", "IN_PROGRESS").contains(status.get(0));
+        return open ? Reminder.SEND : Reminder.DROP;
+    }
+
+    /** Câu cho khách khi lượt đang được giữ vì máy lỗi; null = không giữ. */
+    public String faultHoldNote(Order o, OrderLeg leg, String machineCode) {
+        Instant until = faultHoldUntil(leg);
+        if (until == null) return null;
+        return FaultHold.note(machineCode, comboDryer(o, leg) && washRan(o), until, clock.instant());
+    }
+
+    /** Đơn giặt + sấy mà lượt giặt đã chạy hoặc đã kết thúc: mất máy sấy thì chỉ mất lượt sấy. */
+    boolean washRan(Order o) {
+        for (OrderLeg l : legs(o.getId())) {
+            if (l.getLegNo() == 1) return !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED;
+        }
+        return false;
+    }
+
     /** Khóa lịch của cửa hàng. Thứ tự khóa ở mọi nơi: lịch, đơn, lượt, phiếu thu. */
     public static final String LOCK_SCHEDULE = "select pg_advisory_xact_lock(424242)";
 
@@ -225,13 +276,80 @@ public class BookingSupport {
     }
 
     public void release(OrderLeg leg) {
-        Optional<MachineReservation> found = reservations.findById(leg.getReservationId());
+        releaseReservation(leg.getReservationId());
+    }
+
+    /** Nhả một khoảng giữ máy (lượt của khách hoặc mẻ giặt hộ đã xong). */
+    public void releaseReservation(UUID reservationId) {
+        Optional<MachineReservation> found = reservationId == null ? Optional.empty() : reservations.findById(reservationId);
         if (found.isPresent()) {
             MachineReservation r = found.get();
             r.setActive(false);
             reservations.saveAndFlush(r);
             realtime.machineChanged(r.getMachineId(), "RELEASED");
         }
+    }
+
+    /**
+     * Máy giặt {@code leg} của đơn giặt + sấy đã xong mà lượt sấy chưa chạy: hạn chuyển đồ sang máy sấy, tính cả gia hạn. null:
+     * không phải trường hợp này, hoặc máy sấy chưa có hạn.
+     */
+    static Instant transferBy(Order o, OrderLeg leg, List<OrderLeg> all) {
+        if (o.getService() != Order.Service.WASH_DRY || leg.getLegNo() != 1
+                || leg.getStatus() != OrderLeg.Status.AWAITING_UNLOAD) return null;
+        for (OrderLeg l : all) {
+            if (comboDryer(o, l) && l.notStarted()) return l.getStartDeadlineAt();
+        }
+        return null;
+    }
+
+    /** Hạn lấy đồ của lượt đang chờ lấy đồ; null khi lượt không ở bước đó. */
+    public Instant unloadDeadline(Order o, OrderLeg leg, List<OrderLeg> all) {
+        if (leg.getStatus() != OrderLeg.Status.AWAITING_UNLOAD || leg.getFinishedAt() == null) return null;
+        Instant transferBy = transferBy(o, leg, all);
+        // Khách vừa bỏ lượt sấy: giữ nguyên hạn đang có, không rút ngắn khi đồ còn trong máy giặt (HT3-03).
+        for (OrderLeg l : all) {
+            if (transferBy == null && leg.getLegNo() == 1 && comboDryer(o, l) && l.skipped()) transferBy = l.getStartDeadlineAt();
+        }
+        return Timeline.unloadEnd(leg.getFinishedAt(), policy(o).getUnloadMinutes(), transferBy,
+                transferBy == null ? null : heldUntil(leg));
+    }
+
+    /** Máy giặt chờ chuyển đồ mà không giữ được tới hạn chuyển: lúc khách kế tiếp bắt đầu; null = giữ được. */
+    public Instant nextCustomerAt(Order o, OrderLeg leg, List<OrderLeg> all) {
+        Instant transferBy = transferBy(o, leg, all);
+        Instant held = transferBy == null ? null : heldUntil(leg);
+        return held != null && transferBy.isAfter(held) ? held : null;
+    }
+
+    /** Máy xong thì khách có bấy nhiêu phút: chuyển đồ sang máy sấy (máy giặt của giặt + sấy còn lượt sấy), nếu không thì lấy đồ. */
+    public int minutesAfterEnd(Order o, OrderLeg leg, List<OrderLeg> all) {
+        if (o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 1) {
+            for (OrderLeg l : all) {
+                if (comboDryer(o, l) && l.notStarted()) return policy(o).getTransferMinutes();
+            }
+        }
+        return policy(o).getUnloadMinutes();
+    }
+
+    private Instant heldUntil(OrderLeg leg) {
+        MachineReservation r = reservation(leg);
+        return r.isActive() ? r.getEndsAt() : null;
+    }
+
+    /**
+     * Kéo dài khoảng giữ tới {@code end}; vướng khách sau thì chỉ kéo tới lúc họ bắt đầu và trả về giờ đó, null = kéo đủ.
+     */
+    public Instant extendEnd(OrderLeg leg, Instant end) {
+        MachineReservation r = reservation(leg);
+        releaseExpiredHolds(r.getMachineId(), r.getEndsAt(), end, leg.getOrderId());
+        if (tryResize(leg, r.getStartsAt(), end)) return null;
+        Instant next = end;
+        for (MachineReservation x : othersOverlapping(r, r.getEndsAt(), end)) {
+            if (x.getStartsAt().isBefore(next)) next = x.getStartsAt();
+        }
+        if (next.isAfter(r.getEndsAt())) tryResize(leg, r.getStartsAt(), next);
+        return next;
     }
 
     /** Các khoảng giữ khác (trừ chính r) chồng lên [start, end) trên cùng máy. */

@@ -3,6 +3,7 @@ package com.laundry.order;
 import com.laundry.audit.AuditService;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
+import com.laundry.device.BoardErrors;
 import com.laundry.device.DeviceCommand;
 import com.laundry.device.DeviceCommandService;
 import com.laundry.device.DeviceEvents;
@@ -239,20 +240,70 @@ public class MachineRunService {
             String runId = b.path("runId").asString("");
             if (!runId.isEmpty() && !runId.equals(leg.getId().toString())) continue;
             if ("COMPLETED".equals(phase) || "COMPLETED".equals(status)) {
-                finish(leg);
+                finishOrStopped(leg, true);
             } else if ("ERROR".equals(status)) {
-                deviceFault(leg, b.path("error").asString("Máy báo lỗi"));
+                deviceFault(leg, BoardErrors.text(b.path("error").asString("")));
             } else if (!running && IDLE_PHASES.contains(phase) && leg.getStartedAt() != null
                     && leg.getStartedAt().isBefore(now.minusSeconds(30))) {
                 // Khách không tự dừng được máy: về rảnh khi chưa xong là mất điện / khởi động lại / lệnh STOP (UAT G4).
                 boolean restarted = DeviceRestart.since(b, leg.getStartedAt(), now);
-                if (DeviceRestart.nearEnd(restarted, leg.getExpectedEndAt(), leg.getUpdatedAt(), now)) finish(leg);
+                if (DeviceRestart.nearEnd(restarted, leg.getExpectedEndAt(), leg.getUpdatedAt(), now)) finishOrStopped(leg, false);
                 else interrupted(leg, restarted ? OrderLeg.RESTARTED : "Máy bị dừng trước khi xong");
             } else if (running && b.has("remainingSeconds")) {
                 leg.setExpectedEndAt(now.plusSeconds(b.path("remainingSeconds").asLong(0)));
             }
         }
+        if (!running) restartSeen(e, now);
         strayRun(e, running, status, now);
+    }
+
+    /**
+     * Máy mất điện lâu nên lượt đã ghi {@link #LINK_LOST}; bo nối lại và cho thấy đã khởi động lại sau khi lượt bắt đầu thì đúng
+     * là mất điện, không hỏng: khách tự chạy lại được trên chính máy này (HT6-02).
+     */
+    private void restartSeen(DeviceEvents.Snapshot e, Instant now) {
+        for (OrderLeg seen : legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.INTERRUPTED))) {
+            if (!LINK_LOST.equals(seen.getInterruptionReason()) || !DeviceRestart.since(e.getBody(), seen.getStartedAt(), now)) continue;
+            OrderLeg leg = lockOrNull(seen.getId());
+            if (leg == null || leg.getStatus() != OrderLeg.Status.INTERRUPTED || !LINK_LOST.equals(leg.getInterruptionReason())) continue;
+            leg.setInterruptionReason(OrderLeg.RESTARTED);
+            realtime.orderChanged(leg.getOrderId(), "LEG_INTERRUPTED");
+        }
+    }
+
+    /**
+     * Máy kết thúc lượt. Nhân viên đã bấm "Dừng máy" ở trang Máy (lệnh không gắn lượt) trong lúc lượt chạy thì đó là dừng sớm chứ
+     * không phải giặt xong: ghi như khi dừng từ đơn (HT1-14). Bo báo đã chạy hết chu trình ({@code completed}) thì chỉ tính là dừng
+     * khi bo đã nhận lệnh.
+     */
+    private void finishOrStopped(OrderLeg leg, boolean completed) {
+        if (leg.getStatus() != OrderLeg.Status.RUNNING) return;
+        DeviceCommand stop = leg.getStartedAt() == null ? null : commands.staffStopSince(leg.getMachineId(), leg.getStartedAt());
+        if (stop == null || (completed && stop.getStatus() != DeviceCommand.Status.ACKED)) {
+            finish(leg);
+            return;
+        }
+        stoppedByStaff(leg, stop.getReason() == null || stop.getReason().isBlank() ? "Nhân viên dừng máy" : stop.getReason());
+    }
+
+    /**
+     * Nhân viên dừng máy, không phải lỗi cửa hàng: lượt coi như đã dùng như {@link #finish}, nhưng lịch sử chỉ có một dòng "nhân viên
+     * dừng máy" (kèm số giây còn lại), không có dòng "máy chạy xong" (L4-11).
+     */
+    void stoppedByStaff(OrderLeg leg, String reason) {
+        if (leg.getStatus() != OrderLeg.Status.RUNNING) return;
+        Order o = orders.lock(leg.getOrderId()).get();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("legNo", leg.getLegNo());
+        data.put("machine", machineCode(leg));
+        data.put("storeFault", false);
+        data.put("reason", reason);
+        if (leg.getExpectedEndAt() != null) {
+            data.put("remainingSeconds", Math.max(0, Duration.between(clock.instant(), leg.getExpectedEndAt()).toSeconds()));
+        }
+        events.record(o.getId(), "LEG_STOPPED_BY_STAFF", o.getStatus(), o.getStatus(), data);
+        end(leg, true);
+        leg.setInterruptionReason(reason);
     }
 
     /** Tin STARTED bị mất nhưng máy đang chạy đúng lượt đang chờ START: ghi nhận đã chạy, khỏi thành "không đến" (UAT G26). */
@@ -280,7 +331,7 @@ public class MachineRunService {
                 || running && !leg.notStarted() && leg.getStatus() != OrderLeg.Status.RUNNING;
         if (!over && leg.getMachineId().equals(e.getMachineId())) return;
         if (!running) {
-            machineFault(e.getMachineId(), e.getBody().path("error").asString("Máy báo lỗi"));
+            machineFault(e.getMachineId(), BoardErrors.text(e.getBody().path("error").asString("")));
         } else if (!commands.stopSentSince(leg.getId(), now.minusSeconds(30))) {
             commands.trySend(new DeviceCommandService.Target(e.getDeviceId(), e.getBody().path("machineId").asString("")),
                     new DeviceCommandService.Spec("STOP", Map.of(), DeviceCommand.Source.SYSTEM,
@@ -297,7 +348,7 @@ public class MachineRunService {
             for (OrderLeg l : legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.RUNNING))) {
                 if (runId.isEmpty() || runId.equals(l.getId().toString())) {
                     OrderLeg locked = legs.lock(l.getId()).get();
-                    finish(locked);
+                    finishOrStopped(locked, true);
                 }
             }
         }
@@ -305,6 +356,11 @@ public class MachineRunService {
 
     /** Máy chạy xong: khách có 10' lấy đồ; combo thì mở máy sấy (§9, §10.1). */
     void finish(OrderLeg leg) {
+        end(leg, false);
+    }
+
+    /** {@code stopped}: nhân viên dừng máy; việc còn lại như khi máy chạy xong, chỉ khác lời báo khách và lịch sử đơn. */
+    private void end(OrderLeg leg, boolean stopped) {
         if (leg.getStatus() != OrderLeg.Status.RUNNING) return;
         Order o = orders.lock(leg.getOrderId()).get();
         OrderPolicy p = support.policy(o);
@@ -315,10 +371,12 @@ public class MachineRunService {
         notifications.cancelCycleReminders(o.getId());
         support.tryResize(leg, support.reservation(leg).getStartsAt(), Timeline.endAfterFinish(now, p));
         // Máy giặt của giặt + sấy: đồ sang máy sấy, hạn là hạn START máy sấy (báo riêng khi máy sấy mở), không phải hạn lấy đồ.
-        notifications.order(o, Notification.Type.CYCLE_DONE, "Máy đã xong",
+        notifications.order(o, Notification.Type.CYCLE_DONE, stopped ? "Cửa hàng đã dừng máy" : "Máy đã xong",
                 washerOfCombo(o, leg)
-                        ? "Máy " + machineCode(leg) + " đã giặt xong. Mời chuyển đồ sang máy sấy; máy sấy sẽ báo khi sẵn sàng."
-                        : "Máy " + machineCode(leg) + " đã xong, mời lấy đồ trong " + p.getUnloadMinutes() + " phút." + checkoutRewardHint(),
+                        ? "Máy " + machineCode(leg) + (stopped ? " đã được nhân viên dừng." : " đã giặt xong.") + " Mời chuyển đồ sang máy sấy; máy sấy sẽ báo khi sẵn sàng."
+                        : "Máy " + machineCode(leg) + (stopped ? " đã được nhân viên dừng" : " đã xong") + ", bạn có " + p.getUnloadMinutes() + " phút lấy đồ (trước "
+                        + CheckInService.when(now.plus(Duration.ofMinutes(p.getUnloadMinutes())), now) + "). Quá giờ, nhân viên lấy đồ ra giữ tối đa "
+                        + store.settings().getLostItemDisposeDays() + " ngày." + checkoutRewardHint(),
                 null, "DONE:" + leg.getLegNo());
         // Khách thường ra ngoài trong lúc máy chạy: nhắc lần nữa trước khi hết giờ lấy đồ (máy giặt của đơn giặt + sấy
         // thì đã có nhắc chuyển đồ sang máy sấy).
@@ -329,7 +387,7 @@ public class MachineRunService {
                             + ". Lấy xong, bấm \"Đã lấy hết đồ\" để nhường máy cho khách sau.",
                     unloadEnd.minus(Duration.ofMinutes(UNLOAD_REMIND_BEFORE_MINUTES)));
         }
-        events.record(o.getId(), "LEG_FINISHED", o.getStatus(),
+        if (!stopped) events.record(o.getId(), "LEG_FINISHED", o.getStatus(),
                 o.getStatus(), Map.of("legNo", leg.getLegNo(), "machine", machineCode(leg)));
         if (o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 1) {
             // Chặng sấy (chặng 2) chưa chạy: mở máy sấy
@@ -339,6 +397,37 @@ public class MachineRunService {
                     break;
                 }
             }
+            holdWasherForTransfer(o);
+        }
+    }
+
+    /** Giữ máy giặt theo hạn chuyển đồ mới nhất của đơn; gọi định kỳ vì hạn đổi ở nhiều chỗ (gia hạn, đổi máy sấy, chờ dọn lồng). */
+    @Transactional
+    public void holdWasherForTransfer(UUID orderId) {
+        support.lockSchedule();
+        Optional<Order> o = orders.lock(orderId);
+        if (o.isPresent() && o.get().isOpen()) holdWasherForTransfer(o.get());
+    }
+
+    /**
+     * Đồ còn nằm ở máy giặt tới khi khách chuyển sang máy sấy: khoảng giữ máy giặt kéo tới hạn chuyển đồ (và phần dọn máy),
+     * không lấn khách đặt sau (HT5-21). Vướng khách sau thì báo khách lấy đồ ra trước giờ đó.
+     */
+    private void holdWasherForTransfer(Order o) {
+        List<OrderLeg> all = support.legs(o.getId());
+        for (OrderLeg washer : all) {
+            Instant by = BookingSupport.transferBy(o, washer, all);
+            if (by == null) continue;
+            MachineReservation r = support.reservation(washer);
+            Instant wanted = by.plus(Duration.ofMinutes(support.policy(o).getCleanupMinutes()));
+            if (!r.isActive() || !wanted.isAfter(r.getEndsAt())) return;
+            Instant next = support.extendEnd(washer, wanted);
+            if (next == null || !by.isAfter(next)) return;
+            String at = CheckInService.when(next, clock.instant());
+            notifications.order(o, Notification.Type.UNLOAD_ENDING, "Lấy đồ khỏi máy giặt trước " + at, "Máy giặt " + machineCode(washer)
+                    + " có khách kế tiếp. Lấy đồ ra trước " + at + ", rồi bỏ vào máy sấy và bấm START trước "
+                    + CheckInService.when(by, clock.instant()) + ".", null, "WASHER_NEXT:" + next.getEpochSecond());
+            return;
         }
     }
 
@@ -538,7 +627,7 @@ public class MachineRunService {
     private void deviceFault(OrderLeg leg, String error) {
         Order o = orders.lock(leg.getOrderId()).get();
         leg.setStatus(OrderLeg.Status.INTERRUPTED);
-        leg.setInterruptionReason("Máy báo lỗi: " + error);
+        leg.setInterruptionReason("Máy báo lỗi" + (error.isEmpty() ? "" : ": " + error));
         leg.setFinishedAt(clock.instant());
         noticeInterrupted(o, leg);
         // Máy đã dừng: nhả khoảng giữ máy ngay, không giữ tới hết giờ dự kiến. Chạy lại (khách / nhân viên) đặt khoảng
@@ -554,12 +643,14 @@ public class MachineRunService {
         if (m.getAdminStatus() == Machine.AdminStatus.ACTIVE) {
             m.setAdminStatus(Machine.AdminStatus.ERROR);
             m.requireRetest(clock.instant());
-            m.setStatusReason("Máy tự báo lỗi: " + error);
+            String reason = "Máy tự báo lỗi" + (error.isEmpty() ? "" : ": " + error);
+            m.setStatusReason(reason);
             m.setStatusChangedAt(clock.instant());
-            audit.system("MACHINE_STATUS_CHANGED", "machine", m.getId().toString(), "Máy tự báo lỗi: " + error,
+            audit.system("MACHINE_STATUS_CHANGED", "machine", m.getId().toString(), reason,
                     Map.of("status", "ACTIVE"), Map.of("status", "ERROR"));
-            publisher.publishEvent(new MachineAvailabilityChanged(m.getId(), false, "Máy " + m.getCode() + " báo lỗi"));
-            notifications.machineFault(m, error, "Lượt đang chạy bị gián đoạn, cần giúp khách lấy đồ.");
+            publisher.publishEvent(MachineAvailabilityChanged.boardFault(m.getId(), "Máy " + m.getCode() + " báo lỗi"));
+            notifications.machineFault(m, error, "Lượt đang chạy bị gián đoạn, cần giúp khách lấy đồ."
+                    + reassignment.faultHoldSummary(m.getId()));
         }
     }
 
@@ -602,7 +693,7 @@ public class MachineRunService {
             return;
         }
         if (isComboDryer(leg)) {
-            transferExpired(orders.lock(leg.getOrderId()).get(), leg, "Quá thời gian chuyển đồ sang máy sấy");
+            transferExpired(orders.lock(leg.getOrderId()).get(), leg, "Quá thời gian chuyển đồ sang máy sấy", false);
             return;
         }
         leg.setStatus(OrderLeg.Status.SCHEDULED);
@@ -611,9 +702,9 @@ public class MachineRunService {
 
     /**
      * Combo, quá thời gian chuyển đồ: máy sấy không vướng lượt sau thì giữ thêm 10' (*); hết thời gian giữ thêm thì hủy
-     * chặng sấy, không hoàn tiền (§9).
+     * chặng sấy (§9) và báo khách. {@code storeFault}: máy không mở được chứ không phải khách chậm, nên kèm yêu cầu Hoàn tiền.
      */
-    private void transferExpired(Order o, OrderLeg dryer, String why) {
+    private void transferExpired(Order o, OrderLeg dryer, String why, boolean storeFault) {
         OrderPolicy p = support.policy(o);
         Instant now = clock.instant();
         boolean extendedAlready = events.has(o.getId(), "TRANSFER_EXTENDED");
@@ -626,10 +717,56 @@ public class MachineRunService {
                 if (!DeviceCommandService.Link.down(commands.link(dryer.getMachineId()))) activateDryer(o, dryer, now);
                 events.record(o.getId(), "TRANSFER_EXTENDED", o.getStatus(), o.getStatus(),
                         Map.of("minutes", p.getTransferExtensionMinutes()));
+                holdWasherForTransfer(o);
                 return;
             }
         }
-        booking.cancelLeg(o, dryer, why);
+        if (storeFault) booking.cancelDryerForStoreFault(o, dryer, why);
+        else booking.cancelDryerForLateTransfer(o, dryer, OrderLeg.LATE_TRANSFER, why);
+    }
+
+    /**
+     * Nhân viên vừa cất đồ khách bỏ quên ở máy giặt {@code washerId} của đơn giặt + sấy: đồ không còn ở máy để chuyển nên hủy
+     * chặng sấy ngay, không giữ máy sấy chờ tới hết hạn (HT5-02).
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void washStoredBeforeTransfer(Order o, UUID washerId) {
+        if (!o.isOpen() || o.getService() != Order.Service.WASH_DRY) return;
+        OrderLeg dryer = null;
+        boolean washed = false;
+        for (OrderLeg l : support.legs(o.getId())) {
+            if (isComboDryer(l)) {
+                if (l.notStarted()) dryer = l;
+            } else if (washerId.equals(l.getMachineId()) && l.getStatus() == OrderLeg.Status.DONE) {
+                washed = true;
+            }
+        }
+        if (dryer == null || !washed) return;
+        booking.cancelDryerForLateTransfer(o, dryer, OrderLeg.WASH_STORED, "Nhân viên đã cất đồ của bạn ở máy giặt nên lượt sấy kết thúc");
+    }
+
+    /** Khách vừa bỏ lượt sấy (HT3-03): báo khách, và nhắc lấy đồ ở máy giặt như đơn chỉ giặt. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void dryerSkipped(Order o, OrderLeg washer, OrderLeg dryer, String dryerCode) {
+        Instant now = clock.instant();
+        String next = "";
+        if (washer.getStatus() == OrderLeg.Status.RUNNING) {
+            next = " Máy giặt " + machineCode(washer) + " xong thì bạn lấy đồ về.";
+        } else if (washer.getStatus() == OrderLeg.Status.AWAITING_UNLOAD) {
+            Instant deadline = support.unloadDeadline(o, washer, support.legs(o.getId()));
+            next = " Lấy đồ ở máy giặt " + machineCode(washer) + " trước " + CheckInService.when(deadline, now) + ".";
+            Instant remind = deadline.minus(Duration.ofMinutes(UNLOAD_REMIND_BEFORE_MINUTES));
+            if (remind.isAfter(now)) {
+                notifications.order(o, Notification.Type.UNLOAD_ENDING, "Sắp hết giờ lấy đồ",
+                        "Còn " + UNLOAD_REMIND_BEFORE_MINUTES + " phút để lấy đồ ở máy " + machineCode(washer)
+                                + ". Lấy xong, bấm \"Đã lấy hết đồ\" để nhường máy cho khách sau.", remind);
+            }
+        }
+        notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + ": đã bỏ lượt sấy",
+                "Máy sấy " + dryerCode + " đã nhả cho khách khác." + next
+                        // Máy sấy đang lỗi: tin "Lượt sấy … đã kết thúc" đã nói về yêu cầu hoàn tiền (L4-07).
+                        + (OrderLeg.DRYER_STORE_FAULT.equals(dryer.getInterruptionReason()) ? "" : " " + CancellationRules.MONEY_HELP + "."),
+                null, "DRYER_SKIPPED");
     }
 
     /** Mời khách ra kiosk xác nhận lấy hết đồ để nhận mã giảm giá (chương trình đang bật). */
@@ -749,9 +886,7 @@ public class MachineRunService {
                 return;
             }
             String why = "Lồng máy sấy " + m.getCode() + " còn đồ của khách trước, hết giờ chờ";
-            booking.cancelLeg(o, dryer, why);
-            notifications.order(o, Notification.Type.ORDER_CANCELLED, "Lượt sấy của đơn " + o.getCode() + " đã kết thúc",
-                    why + ". " + CancellationRules.MONEY_HELP + ".", null, "DRYER_DRUM_BLOCKED");
+            booking.cancelDryerForStoreFault(o, dryer, why);
             return;
         }
         if (dryer.getActivationCount() > 0) {
@@ -813,7 +948,7 @@ public class MachineRunService {
     private void reopenDryer(Order o, OrderLeg dryer, Instant now) {
         if (!dryer.getStartDeadlineAt().isAfter(now)) {
             if (dryer.awaitingRerun()) booking.rerunMissed(o, dryer);
-            else transferExpired(o, dryer, "Máy sấy không mở được trong giờ chuyển đồ");
+            else transferExpired(o, dryer, "Máy sấy không mở được trong giờ chuyển đồ", true);
             return;
         }
         // Mất kết nối hẳn thì OrderJobs.OfflineReassigner chuyển máy; vừa rớt thì chờ nối lại.
@@ -879,9 +1014,16 @@ public class MachineRunService {
                 || !c.getCreatedAt().isBefore(leg.getActivatedAt().minusSeconds(2));
     }
 
-    /** Máy giặt của đơn giặt + sấy: xong thì khách chuyển đồ sang máy sấy, không phải "lấy đồ về". */
-    private static boolean washerOfCombo(Order o, OrderLeg leg) {
-        return o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 1;
+    /**
+     * Máy giặt của đơn giặt + sấy: xong thì khách chuyển đồ sang máy sấy, không phải "lấy đồ về". Chặng sấy đã hủy thì không
+     * còn máy sấy để chuyển: máy giặt là lần lấy đồ cuối, như đơn chỉ giặt.
+     */
+    private boolean washerOfCombo(Order o, OrderLeg leg) {
+        if (o.getService() != Order.Service.WASH_DRY || leg.getLegNo() != 1) return false;
+        for (OrderLeg l : support.legs(o.getId())) {
+            if (isComboDryer(l) && l.getStatus() == OrderLeg.Status.CANCELLED) return false;
+        }
+        return true;
     }
 
     private boolean isComboDryer(OrderLeg leg) {

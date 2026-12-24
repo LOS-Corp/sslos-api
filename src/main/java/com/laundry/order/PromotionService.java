@@ -101,11 +101,12 @@ public class PromotionService {
         StoreSettings s = store.settings();
         Instant now = clock.instant();
         String shown = p.getCode();
+        // Hết hạn trước tạm dừng, như trạng thái chủ cửa hàng thấy: mã đã kết thúc thì không dùng lại được (HT7-12).
+        if (!now.isBefore(p.getEndsAt())) throw invalid("Mã " + shown + " đã hết hạn");
         if (!p.isActive()) throw invalid("Mã " + shown + " đang tạm dừng");
         if (now.isBefore(p.getStartsAt())) {
             throw invalid("Mã " + shown + " có hiệu lực từ " + day(p.getStartsAt(), s.zone()));
         }
-        if (!now.isBefore(p.getEndsAt())) throw invalid("Mã " + shown + " đã hết hạn");
         if (p.getMaxUses() != null && redemptions.countByPromotionId(p.getId()) >= p.getMaxUses()) {
             throw invalid("Mã " + shown + " đã hết lượt dùng");
         }

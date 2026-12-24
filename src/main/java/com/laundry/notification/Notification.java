@@ -34,7 +34,15 @@ public class Notification extends AssignedIdEntity<UUID> {
         /** Cửa hàng cộng tiền hoàn / bồi thường vào ví khách từ phiếu báo lỗi (V51); app khách mở trang Ví. */
         COMPENSATION_CREDITED,
         /** Cửa ngăn tủ mở quá lâu (V52): nhân viên ra đóng cửa. */
-        LOCKER_DOOR_OPEN
+        LOCKER_DOOR_OPEN,
+        /** Kiosk khóa nhập mã mở tủ vì sai nhiều lần (V56). */
+        KIOSK_CODE_LOCKED,
+        /** Khách báo lồng máy còn đồ của khách trước, máy khóa chờ nhân viên (V56). */
+        DRUM_ITEMS_REPORTED,
+        /** Khách đã bỏ đồ giặt hộ vào tủ, nhân viên ra lấy (V57). */
+        LAUNDRY_IN_LOCKER_STORE,
+        /** Đồ giặt hộ vừa được lấy khỏi tủ, báo chủ đơn (V57). */
+        LAUNDRY_PICKED_UP
     }
 
     /**

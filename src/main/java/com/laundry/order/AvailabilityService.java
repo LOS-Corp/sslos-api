@@ -44,6 +44,9 @@ import java.util.UUID;
 public class AvailabilityService {
 
     static final String OFFLINE_REASON = "Máy đang mất kết nối";
+    /** Giặt + sấy: máy giặt dùng được nhưng mọi máy sấy đang mất kết nối. */
+    static final String DRYER_OFFLINE_REASON = "Máy sấy đang mất kết nối";
+    static final String NO_DRYER_REASON = "Không còn máy sấy trống lúc giặt xong";
     static final String DRUM_ITEMS_REASON = "Lồng còn đồ, chờ nhân viên";
     static final String BUSY_REASON = "Máy đã có lượt";
     static final String HOURS_REASON = "Ngoài giờ mở cửa hoặc không kịp xong trước giờ đóng";
@@ -501,7 +504,14 @@ public class AvailabilityService {
             if (option(d, Timeline.dryerAfterWash(t, m.getCycleMinutes(), d.getCycleMinutes(), c.policy), timeProblem, c.calendar,
                     c.snapshot, c.dryers, quota, c.ignoreOrderId, c.offline, c.unchecked, c.pricer).isAvailable()) return null;
         }
-        return "Không còn máy sấy trống lúc giặt xong";
+        // Mọi máy sấy mất kết nối thì đổi ngày không giúp gì: nói đúng lý do đó (HT7-08).
+        boolean offline = false;
+        for (Machine d : c.dryers) {
+            if (c.dryerId != null && !c.dryerId.equals(d.getId())) continue;
+            if (!c.offline.contains(d.getId())) return NO_DRYER_REASON;
+            offline = true;
+        }
+        return offline ? DRYER_OFFLINE_REASON : NO_DRYER_REASON;
     }
 
     /** Những lúc máy không nhận lượt: lượt đang giữ và lịch nghỉ, theo giờ bắt đầu. */
@@ -638,10 +648,15 @@ public class AvailabilityService {
                 startAt = at;
                 startsNow = !at.isAfter(now.plusSeconds(30));
             }
+            // Bận quá giờ chờ: không chọn được nhưng vẫn báo lúc rảnh, để kiosk phân biệt máy bận với máy tạm ngưng (HT2-07).
+            if (at == null) {
+                Instant later = snap.earliestFree(m.getId(), latest, latest.plus(Duration.ofHours(6)), length);
+                startAt = later == null ? null : ceilMinute(later);
+            }
             // Dùng ngay: giá lúc này; phải chờ: giá tại giờ hẹn.
             Instant priceAt = startAt == null || startsNow ? now : startAt;
             out.add(option(m, pricer.quote(m, priceAt), ok, reason, startAt, startsNow,
-                    startAt == null ? null : freeUntil(startAt, snap.nextStartAfter(m.getId(), startAt, null), cal),
+                    !ok || startAt == null ? null : freeUntil(startAt, snap.nextStartAfter(m.getId(), startAt, null), cal),
                     unchecked.contains(m.getId())));
         }
         return out;

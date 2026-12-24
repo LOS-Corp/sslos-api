@@ -2,6 +2,7 @@ package com.laundry.order;
 
 import com.laundry.common.PageResponse;
 import com.laundry.common.error.BusinessException;
+import com.laundry.common.error.ErrorCode;
 import com.laundry.store.StoreService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -13,6 +14,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.data.domain.Limit;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -42,6 +44,7 @@ public class StaffOrderController {
     private final BookingService booking;
     private final CheckInService checkIn;
     private final StaffOrderService staff;
+    private final ReassignmentService reassignment;
     private final StoreService store;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
@@ -96,8 +99,11 @@ public class StaffOrderController {
         private final UUID machineId;
         @NotBlank
         private final String reason;
+        /** Chạy lại trên chính máy vừa dừng: nhân viên đã kiểm tra máy hoạt động bình thường (HT6-02). */
+        private final Boolean machineChecked;
 
-        public MachineBody(UUID machineId, String reason) {
+        public MachineBody(UUID machineId, String reason, Boolean machineChecked) {
+            this.machineChecked = machineChecked;
             this.machineId = machineId;
             this.reason = reason;
         }
@@ -126,10 +132,42 @@ public class StaffOrderController {
         return views.staff(found);
     }
 
+    static final int LOOKUP_LIMIT = 20;
+    static final int LOOKUP_DAYS = 30;
+
+    /**
+     * Ô "Tra đơn" (HT2-16). Có chữ cái: mã đơn, lấy đúng đơn đó dù cũ. Toàn chữ số (bỏ dấu cách, chấm, gạch, +): số điện thoại
+     * hoặc mấy số cuối của nó, tối đa {@link #LOOKUP_LIMIT} đơn mới nhất trong {@link #LOOKUP_DAYS} ngày; mã đơn toàn chữ số
+     * (hiếm) vẫn được tìm trước.
+     */
+    @GetMapping("/api/staff/orders/lookup")
+    @Operation(summary = "Tra đơn theo mã đơn, số điện thoại hoặc từ 4 số cuối của số điện thoại (20 đơn mới nhất trong 30 ngày)")
+    public List<OrderViews.OrderView> lookup(@RequestParam String q) {
+        List<Order> found = new ArrayList<>();
+        orders.findByCode(q.trim().toUpperCase()).ifPresent(found::add);
+        String digits = q.replaceAll("[\\s.\\-()+]", "");
+        if (found.isEmpty() && digits.matches("[0-9]+")) {
+            if (digits.length() < 4) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Nhập ít nhất 4 số cuối của số điện thoại");
+            }
+            // Số lưu dạng +84901234567: gõ đủ 0901234567 hoặc 0084901234567 thì bỏ phần đầu không có trong số lưu.
+            if (digits.startsWith("00")) digits = digits.length() > 6 ? digits.substring(2) : digits;
+            else if (digits.matches("0[0-9]{9,}")) digits = digits.substring(1);
+            found.addAll(orders.findByPhoneEnding(digits, Instant.now().minusSeconds(86_400L * LOOKUP_DAYS), Limit.of(LOOKUP_LIMIT)));
+        }
+        return views.staff(found);
+    }
+
     /**
      * Đơn có sự cố cần xử lý trong `days` ngày gần nhất: lượt bị gián đoạn (máy hỏng giữa chừng), lượt kích hoạt hết
      * hạn mà máy chưa chạy.
      */
+    @GetMapping("/api/staff/machines/{id}/booked-orders")
+    @Operation(summary = "Đơn còn lượt chưa chạy trên máy: khóa máy mà không có máy thay thế thì mỗi đơn mất phần nào (cả đơn / chỉ lượt sấy), bao nhiêu tiền")
+    public List<ReassignmentService.LockImpact> bookedOrders(@PathVariable UUID id) {
+        return reassignment.lockImpact(id);
+    }
+
     @GetMapping("/api/staff/orders/attention")
     @Operation(summary = "Đơn có sự cố cần xử lý: lượt gián đoạn, kích hoạt hết hạn")
     @org.springframework.transaction.annotation.Transactional(readOnly = true)
@@ -202,7 +240,7 @@ public class StaffOrderController {
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/rerun")
     @Operation(summary = "Máy hỏng giữa chừng: chạy lại miễn phí trên máy khác cùng loại")
     public OrderViews.OrderView rerun(@PathVariable UUID id, @PathVariable int legNo, @Valid @RequestBody MachineBody body) {
-        return views.staff(staff.rerun(id, legNo, body.getMachineId(), body.getReason()));
+        return views.staff(staff.rerun(id, legNo, body.getMachineId(), Boolean.TRUE.equals(body.getMachineChecked()), body.getReason()));
     }
 
     @PostMapping("/api/staff/orders/{id}/legs/{legNo}/cancel")

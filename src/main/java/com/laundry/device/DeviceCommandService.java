@@ -125,6 +125,14 @@ public class DeviceCommandService {
                 || commands.existsByOrderLegIdAndCommandTypeAndAckedAtAfter(orderLegId, "STOP", after);
     }
 
+    /** Lệnh STOP nhân viên gửi tới máy này sau {@code after} mà bo không từ chối; null nếu không có (HT1-14). */
+    public DeviceCommand staffStopSince(UUID machineId, Instant after) {
+        return devices.findByMachineId(machineId)
+                .flatMap(d -> commands.findFirstByDeviceIdAndCommandTypeAndSourceAndStatusNotAndCreatedAtAfterOrderByCreatedAtDesc(
+                        d.getId(), "STOP", DeviceCommand.Source.STAFF, DeviceCommand.Status.FAILED, after))
+                .orElse(null);
+    }
+
     /** Lệnh mở máy gần nhất của chặng (id lệnh = authorizationId trên bo); null nếu chưa mở lần nào. Lệnh bo không nhận hoặc từ chối thì bo không giữ. */
     public DeviceCommand lastAuthorization(UUID orderLegId) {
         return commands.findFirstByOrderLegIdAndCommandTypeAndStatusNotOrderByCreatedAtDesc(orderLegId, "AUTHORIZE_START",

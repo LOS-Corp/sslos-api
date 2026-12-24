@@ -22,6 +22,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -98,16 +99,24 @@ class IssueStaffFlowTest {
         return store.list(null, q, 0, 100).getItems().stream().map(IssueControllers.IssueView::getId).toList();
     }
 
+    /** Danh mục của các ticket test này tạo trong danh sách cửa hàng; DB có thể có sẵn ticket của khách khác. */
+    private List<Category> mineListed(Set<UUID> mine) {
+        return store.list(null, null, 0, 100).getItems().stream().filter(v -> mine.contains(v.getId()))
+                .map(IssueControllers.IssueView::getCategory).toList();
+    }
+
     @Test
     void staffSeeOnlyMachineLockerAndKioskTicketsWhileTheOwnerSeesAllStoreTickets() {
-        for (Category c : Category.values()) ticket(c);
+        Set<UUID> mine = new HashSet<>();
+        for (Category c : Category.values()) mine.add(ticket(c).getId());
         login(staff, Role.STAFF);
+        assertThat(mineListed(mine)).containsExactlyInAnyOrder(Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE);
+        // Ticket có sẵn trong DB cũng không được lọt danh mục khác tới nhân viên.
         assertThat(store.list(null, null, 0, 100).getItems()).extracting(IssueControllers.IssueView::getCategory)
-                .containsExactlyInAnyOrder(Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE);
+                .containsOnly(Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE);
         login(owner, Role.OWNER);
-        assertThat(store.list(null, null, 0, 100).getItems()).extracting(IssueControllers.IssueView::getCategory)
-                .containsExactlyInAnyOrder(Category.REFUND, Category.LAUNDRY, Category.SERVICE, Category.MACHINE_ERROR, Category.LOCKER,
-                        Category.DEVICE, Category.PAYMENT, Category.OTHER);
+        assertThat(mineListed(mine)).containsExactlyInAnyOrder(Category.REFUND, Category.LAUNDRY, Category.SERVICE,
+                Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE, Category.PAYMENT, Category.OTHER);
     }
 
     @Test

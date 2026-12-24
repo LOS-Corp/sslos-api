@@ -68,7 +68,8 @@ class AccountDeletionServiceTest {
     }
 
     private void penalty(boolean active) {
-        when(booking.terms(id)).thenReturn(new BookingService.BookingTerms(20, 1000, 2000, active));
+        when(booking.terms(id)).thenReturn(new BookingService.BookingTerms(20, 1000, 2000, active,
+                active ? Instant.parse("2026-12-30T03:15:00Z") : null, 0, 3, 90, 30));
     }
 
     private static OrderRef order(String service, String status) {
@@ -127,8 +128,11 @@ class AccountDeletionServiceTest {
     void moneyTheStoreStillHasToReturnBlocks() {
         OrderRef o = order("WASH", "EXPIRED");
         when(store.unreturnedPaymentOrders(id)).thenReturn(List.of(o));
+        when(store.unreturnedAmount(o.getId())).thenReturn(20_000L);
         AccountDeletionService.Blocker b = onlyBlocker(Reason.REFUND_PENDING);
-        assertThat(b.getMessage()).isEqualTo("Cửa hàng còn một khoản tiền cần trả lại cho bạn ở đơn ABC234.");
+        // L1B-01: cùng số tiền và cùng việc phải làm với biên nhận ở thẻ đơn.
+        assertThat(b.getMessage()).startsWith("Đơn ABC234 còn 20.000").endsWith("không được ghi nhận, cửa hàng chưa trả lại bạn."
+                + " Cửa hàng sẽ chuyển trả khi bạn gửi yêu cầu.");
         assertThat(b.getOrderId()).isEqualTo(o.getId());
     }
 
@@ -163,7 +167,7 @@ class AccountDeletionServiceTest {
     @Test
     void aViolationPenaltyBlocks() {
         penalty(true);
-        onlyBlocker(Reason.VIOLATION_PENALTY);
+        assertThat(onlyBlocker(Reason.VIOLATION_PENALTY).getMessage()).contains("tới 10:15 30/12/2026");
     }
 
     @Test

@@ -28,9 +28,10 @@ class KioskRefundIssueTest {
 
     final IssueReportRepository issues = mock(IssueReportRepository.class);
     final OrderRepository orders = mock(OrderRepository.class);
+    final RefundTickets refunds = mock(RefundTickets.class);
     final IssueControllers.KioskIssueController controller =
             new IssueControllers.KioskIssueController(issues, mock(MachineRepository.class), orders,
-                    mock(IssueControllers.IssueWorkflow.class));
+                    mock(IssueControllers.IssueWorkflow.class), refunds);
 
     @BeforeEach
     void kiosk() {
@@ -64,6 +65,7 @@ class KioskRefundIssueTest {
         verify(issues).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getOrderId()).isEqualTo(order.getId());
         assertThat(saved.getValue().getContactPhone()).isEqualTo("+84900000001");
+        verify(refunds).requireNoOpenRequest(order.getId());
         assertThat(created.getReference()).isEqualTo(IssueControllers.reference(saved.getValue().getId()));
     }
 

@@ -121,11 +121,12 @@ class LockerOtpTest {
     void throttleLocksAfterFiveFailuresAndUnlocksLater() {
         MutableClock clock = new MutableClock();
         LockerCodeThrottle t = new LockerCodeThrottle(clock);
-        for (int i = 0; i < LockerCodeThrottle.MAX_FAILURES - 1; i++) t.failed(kiosk);
+        for (int i = 0; i < LockerCodeThrottle.MAX_FAILURES - 1; i++) t.failed(kiosk, otp());
         t.check(kiosk);
-        t.failed(kiosk);
+        t.failed(kiosk, otp());
         assertThatThrownBy(() -> t.check(kiosk)).isInstanceOf(BusinessException.class)
-                .hasMessage("Nhập sai nhiều lần, chờ 10 phút rồi thử lại hoặc quét QR")
+                .hasMessageStartingWith("Nhập sai mã mở tủ nhiều lần, chờ 10 phút rồi thử lại.")
+                .hasMessageContaining("mã đơn và 4 số cuối")
                 .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS);
         t.check(UUID.randomUUID());
         clock.advance(Duration.ofMinutes(9).plusSeconds(30));
@@ -135,16 +136,24 @@ class LockerOtpTest {
     }
 
     @Test
+    void theOrderCodeListIsBounded() {
+        LockerCodeThrottle t = new LockerCodeThrottle(Clock.fixed(NOW, ZoneOffset.UTC));
+        for (int i = 0; i < 4; i++) t.failedAtCheckIn(kiosk, "ABC234", "0000");
+        for (int i = 0; i < LockerCodeThrottle.MAX_ORDER_CODES; i++) t.failedAtCheckIn(kiosk, "X" + i, "0000");
+        assertThat(t.failedAtCheckIn(kiosk, "ABC234", "0000")).isEqualTo(4);
+    }
+
+    @Test
     void throttleForgetsOldFailuresAndSuccessClearsCount() {
         MutableClock clock = new MutableClock();
         LockerCodeThrottle t = new LockerCodeThrottle(clock);
-        for (int i = 0; i < 4; i++) t.failed(kiosk);
+        for (int i = 0; i < 4; i++) t.failed(kiosk, otp());
         clock.advance(LockerCodeThrottle.WINDOW.plusSeconds(1));
-        t.failed(kiosk);
+        t.failed(kiosk, otp());
         t.check(kiosk);
-        for (int i = 0; i < 3; i++) t.failed(kiosk);
+        for (int i = 0; i < 3; i++) t.failed(kiosk, otp());
         t.succeeded(kiosk);
-        for (int i = 0; i < 4; i++) t.failed(kiosk);
+        for (int i = 0; i < 4; i++) t.failed(kiosk, otp());
         t.check(kiosk);
     }
 
@@ -154,6 +163,7 @@ class LockerOtpTest {
     private final LaundryJobRepository jobs = mock(LaundryJobRepository.class);
     private final LockerAssignmentRepository assignments = mock(LockerAssignmentRepository.class);
     private final LockerAllocator allocator = mock(LockerAllocator.class);
+    private final KioskCodeAlert codeAlert = mock(KioskCodeAlert.class);
     private LaundryService service;
     private LockerAssignment ticket;
     private Order order;
@@ -165,7 +175,8 @@ class LockerOtpTest {
                 mock(NotificationService.class), mock(OrderEventLog.class), mock(AuditService.class),
                 mock(DeviceCommandService.class), mock(LockerCompartmentRepository.class), mock(UserRepository.class), qr,
                 mock(JdbcTemplate.class), mock(ObjectMapper.class), Clock.fixed(NOW, ZoneOffset.UTC),
-                new LockerCodeThrottle(Clock.fixed(NOW, ZoneOffset.UTC)));
+                new LockerCodeThrottle(Clock.fixed(NOW, ZoneOffset.UTC)), codeAlert,
+                new KioskPayWatch(Clock.fixed(NOW, ZoneOffset.UTC)), com.laundry.issue.TestRefunds.saying(""));
         order = new Order();
         order.setId(UUID.randomUUID());
         order.setService(Order.Service.LAUNDRY);
@@ -191,10 +202,25 @@ class LockerOtpTest {
         when(allocator.place(ticket.getCompartmentId())).thenReturn(new LockerAllocator.Place(UUID.randomUUID(), "L01", 4));
     }
 
+    private int typed;
+
+    /** Mỗi lần một mã khác: cùng mã gửi lại không bị đếm thêm (L2-02). */
+    private String otp() {
+        return String.format("%06d", ++typed);
+    }
+
+    private String wrong() {
+        String code = otp();
+        return code.equals(qr.lockerOtp(ticket.getId(), 0)) ? otp() : code;
+    }
+
     private void wrongOtp() {
-        assertThatThrownBy(() -> service.scan(kiosk, null, null, null, "000000".equals(qr.lockerOtp(ticket.getId(), 0))
-                ? "111111" : "000000"))
-                .isInstanceOf(BusinessException.class).hasMessage("Mã mở tủ không đúng hoặc đã hết hạn")
+        wrongOtp(wrong());
+    }
+
+    private void wrongOtp(String code) {
+        assertThatThrownBy(() -> service.scan(kiosk, null, null, null, code))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("ã mở tủ")
                 .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.NOT_FOUND);
     }
 
@@ -210,17 +236,56 @@ class LockerOtpTest {
 
     @Test
     void fiveWrongCodesLockTheKioskButQrStillWorks() {
-        for (int i = 0; i < LockerCodeThrottle.MAX_FAILURES; i++) wrongOtp();
+        for (int i = 0; i < LockerCodeThrottle.MAX_FAILURES - 1; i++) wrongOtp();
+        verify(codeAlert, never()).otpLocked(any());
+        wrongOtp();
+        verify(codeAlert).otpLocked(kiosk);
         String right = qr.lockerOtp(ticket.getId(), 0);
         assertThatThrownBy(() -> service.scan(kiosk, null, null, null, right))
                 .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS);
-        // Mã đơn + 4 số cuối cũng bị chặn.
-        assertThatThrownBy(() -> service.scan(kiosk, null, "ABC234", "1234", null))
-                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS);
-        verify(orders, never()).findByCode(any());
+        // Mã đơn + 4 số cuối vẫn dùng được (HT2-02): sai thì đếm riêng cho mã đơn đó.
+        order.setGuestPhone("+84901231234");
+        when(orders.findByCode("ABC234")).thenReturn(Optional.of(order));
+        LaundryJob job = jobs.locked(order.getId());
+        when(jobs.findById(order.getId())).thenReturn(Optional.of(job));
+        when(assignments.findFirstByOrderIdAndPurposeAndActiveTrue(order.getId(), LockerAssignment.Purpose.PICK_UP))
+                .thenReturn(Optional.of(ticket));
+        assertThatThrownBy(() -> service.scan(kiosk, null, "ABC234", "0000", null))
+                .hasMessageContaining("Còn 4 lần thử")
+                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.NOT_FOUND);
+        assertThat(service.scan(kiosk, null, "ABC234", "1234", null).getOrder()).isSameAs(order);
         // Quét QR không bị chặn; kiosk khác không bị ảnh hưởng.
         assertThat(service.scan(kiosk, qr.lockerTicketToken(ticket.getId()), null, null, null).getOrder()).isSameAs(order);
         assertThat(service.scan(UUID.randomUUID(), null, null, null, right).getOrder()).isSameAs(order);
+    }
+
+    /** L2-02: màn tự gửi khi đủ 6 số rồi khách bấm "Mở tủ" là một lần sai, không phải hai. */
+    @Test
+    void resendingTheSameWrongCodeCountsOnce() {
+        String code = wrong();
+        for (int i = 0; i < 8; i++) wrongOtp(code);
+        wrongOtp(code.substring(0, 3) + " " + code.substring(3));
+        assertThatThrownBy(() -> service.scan(kiosk, null, null, null, code)).hasMessageContaining("Còn 4 lần thử");
+        // Xen mã khác thì tính tiếp; đủ 5 lần vẫn khóa.
+        String other = wrong();
+        wrongOtp(other);
+        wrongOtp(code);
+        wrongOtp(other);
+        verify(codeAlert, never()).otpLocked(any());
+        wrongOtp(code);
+        verify(codeAlert).otpLocked(kiosk);
+    }
+
+    @Test
+    void theSameWrongCodeCountsAgainAfterTheWindow() {
+        MutableClock clock = new MutableClock();
+        LockerCodeThrottle t = new LockerCodeThrottle(clock);
+        assertThat(t.failed(kiosk, "123456")).isEqualTo(4);
+        assertThat(t.failed(kiosk, "123456")).isEqualTo(4);
+        assertThat(t.failed(UUID.randomUUID(), "123456")).isEqualTo(4);
+        clock.advance(LockerCodeThrottle.WINDOW.plusSeconds(1));
+        assertThat(t.failed(kiosk, "123456")).isEqualTo(4);
+        assertThat(t.failed(kiosk, "654321")).isEqualTo(3);
     }
 
     @Test
@@ -235,7 +300,7 @@ class LockerOtpTest {
     void foundItemCompartmentCannotBeOpenedByCode() {
         ticket.setPurpose(LockerAssignment.Purpose.FOUND_ITEM);
         assertThatThrownBy(() -> service.scan(kiosk, null, null, null, qr.lockerOtp(ticket.getId(), 0)))
-                .hasMessage("Mã mở tủ không đúng hoặc đã hết hạn");
+                .hasMessageStartingWith("Mã mở tủ không đúng hoặc đã hết hạn. Còn 4 lần thử.");
     }
 
     @Test

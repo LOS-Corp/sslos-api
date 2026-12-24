@@ -50,6 +50,7 @@ public class LockerAdminController {
     private final com.laundry.assisted.LockerAssignmentRepository assignments;
     private final com.laundry.order.BookingSupport support;
     private final com.laundry.realtime.RealtimePublisher realtime;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @Getter
     @EqualsAndHashCode
@@ -129,14 +130,40 @@ public class LockerAdminController {
         private final Boolean doorClosed;
         private final Boolean unlocked;
         private final Instant stateUpdatedAt;
+        /** Đơn đang giữ ngăn (HT4-09); null khi ngăn trống. */
+        private final HoldingView holding;
 
-        public CompartmentView(UUID id, int no, String adminStatus, Boolean doorClosed, Boolean unlocked, Instant stateUpdatedAt) {
+        public CompartmentView(UUID id, int no, String adminStatus, Boolean doorClosed, Boolean unlocked, Instant stateUpdatedAt,
+                               HoldingView holding) {
+            this.holding = holding;
             this.id = id;
             this.no = no;
             this.adminStatus = adminStatus;
             this.doorClosed = doorClosed;
             this.unlocked = unlocked;
             this.stateUpdatedAt = stateUpdatedAt;
+        }
+    }
+
+    /** Đồ của ai đang ở ngăn: để nhân viên không mở nhầm ngăn khi kiểm tra. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class HoldingView {
+        private final String orderCode;
+        /** DROP_OFF: ngăn gửi đồ; PICK_UP: ngăn trả đồ; FOUND_ITEM: đồ bỏ quên. */
+        private final com.laundry.assisted.LockerAssignment.Purpose purpose;
+        /** Giai đoạn đơn giặt hộ; null với đồ bỏ quên. */
+        private final com.laundry.assisted.LaundryJob.Stage stage;
+        /** Ngăn đã từng mở ở lần giữ này nên có thể đang có đồ; false: mới giữ chỗ, chờ khách gửi hoặc chờ nhân viên cất. */
+        private final boolean hasItems;
+
+        public HoldingView(String orderCode, com.laundry.assisted.LockerAssignment.Purpose purpose,
+                           com.laundry.assisted.LaundryJob.Stage stage, boolean hasItems) {
+            this.orderCode = orderCode;
+            this.purpose = purpose;
+            this.stage = stage;
+            this.hasItems = hasItems;
         }
     }
 
@@ -285,11 +312,22 @@ public class LockerAdminController {
         return view(l);
     }
 
+    private HoldingView holding(UUID compartmentId) {
+        String sql = "select o.code, a.purpose, j.stage, a.open_count > 0 or coalesce(j.stage in ('DROPPED_OFF', 'READY'), false)\n"
+                + "from locker_assignments a join orders o on o.id = a.order_id\n"
+                + "left join laundry_jobs j on j.order_id = a.order_id and a.purpose <> 'FOUND_ITEM'\n"
+                + "where a.compartment_id = ? and a.active limit 1\n";
+        List<HoldingView> held = jdbc.query(sql, (rs, n) -> new HoldingView(rs.getString(1),
+                com.laundry.assisted.LockerAssignment.Purpose.valueOf(rs.getString(2)),
+                rs.getString(3) == null ? null : com.laundry.assisted.LaundryJob.Stage.valueOf(rs.getString(3)), rs.getBoolean(4)), compartmentId);
+        return held.isEmpty() ? null : held.get(0);
+    }
+
     private LockerView view(Locker l) {
         List<CompartmentView> compartmentViews = new ArrayList<>();
         for (LockerCompartment c : compartments.findByLockerIdOrderByCompartmentNo(l.getId())) {
             compartmentViews.add(new CompartmentView(c.getId(), c.getCompartmentNo(), c.getAdminStatus(),
-                    c.getDoorClosed(), c.getUnlocked(), c.getStateUpdatedAt()));
+                    c.getDoorClosed(), c.getUnlocked(), c.getStateUpdatedAt(), holding(c.getId())));
         }
         return new LockerView(l.getId(), l.getCode(), l.getName(), l.getAdminStatus(), devices.isLockerOnline(l.getId()),
                 compartmentViews);

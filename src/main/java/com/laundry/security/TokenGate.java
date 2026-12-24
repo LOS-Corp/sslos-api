@@ -41,11 +41,13 @@ public class TokenGate {
     static final class Snapshot {
         private final boolean active;
         private final int tokenVersion;
+        private final boolean mustChangePassword;
         private final long loadedAt;
 
-        Snapshot(boolean active, int tokenVersion, long loadedAt) {
+        Snapshot(boolean active, int tokenVersion, boolean mustChangePassword, long loadedAt) {
             this.active = active;
             this.tokenVersion = tokenVersion;
+            this.mustChangePassword = mustChangePassword;
             this.loadedAt = loadedAt;
         }
     }
@@ -59,6 +61,12 @@ public class TokenGate {
         return s != null && s.isActive() && s.getTokenVersion() == user.getTokenVersion();
     }
 
+    /** Mật khẩu do người khác đặt, chưa đổi (V58): token hợp lệ nhưng chỉ được đổi mật khẩu, xem hồ sơ, đăng xuất. */
+    public boolean mustChangePassword(Actor.User user) {
+        Snapshot s = snapshot(user.getId());
+        return s != null && s.isMustChangePassword();
+    }
+
     @TransactionalEventListener(fallbackExecution = true)
     public void onSessionsEnded(SessionsEndedEvent event) {
         cache.remove(event.getUserId());
@@ -70,11 +78,12 @@ public class TokenGate {
         if (cached != null && now - cached.getLoadedAt() < CACHE_MILLIS) {
             return cached;
         }
-        List<Snapshot> rows = jdbc.query("select status, token_version from users where id = ?",
+        List<Snapshot> rows = jdbc.query("select status, token_version, must_change_password from users where id = ?",
                 new RowMapper<Snapshot>() {
                     @Override
                     public Snapshot mapRow(ResultSet rs, int rowNum) throws SQLException {
-                        return new Snapshot("ACTIVE".equals(rs.getString("status")), rs.getInt("token_version"), now);
+                        return new Snapshot("ACTIVE".equals(rs.getString("status")), rs.getInt("token_version"),
+                                rs.getBoolean("must_change_password"), now);
                     }
                 }, userId);
         if (rows.isEmpty()) {

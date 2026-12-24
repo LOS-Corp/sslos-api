@@ -1,6 +1,8 @@
 package com.laundry.auth;
 
+import com.laundry.audit.AuditService;
 import com.laundry.common.Phones;
+import com.laundry.common.Reasons;
 import com.laundry.common.Tokens;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
@@ -44,6 +46,7 @@ public class AuthService {
     private final EmailSender email;
     private final LoginEventService loginEvents;
     private final EmailVerificationService verification;
+    private final AuditService audit;
     private final Clock clock;
 
     @Value("${app.jwt.refresh-expiration-seconds}")
@@ -103,18 +106,25 @@ public class AuthService {
     @Transactional(noRollbackFor = BusinessException.class)
     public AuthTokens login(String rawEmail, String password, String userAgent, String ip) {
         Optional<User> found = users.findByEmail(rawEmail.trim());
+        Instant now = clock.instant();
         if (!found.isPresent()) {
+            Optional<Instant> locked = LoginThrottle.lockedUntil(
+                    loginEvents.recentUnknownEmailFailures(rawEmail, LoginThrottle.since(now, null)), now);
+            if (locked.isPresent()) {
+                loginEvents.record(null, rawEmail, LoginEventService.Failure.TOO_MANY_ATTEMPTS, ip, userAgent);
+                throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, LoginThrottle.lockedMessage(locked.get()));
+            }
             passwordEncoder.matches(password, DUMMY_HASH);
             loginEvents.record(null, rawEmail, LoginEventService.Failure.UNKNOWN_EMAIL, ip, userAgent);
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
         User user = found.get();
         // H3b: đang tạm khóa vì sai nhiều lần thì chặn trước khi so mật khẩu (nhập đúng cũng bị chặn).
-        Instant now = clock.instant();
-        if (LoginThrottle.lockedUntil(loginEvents.recentFailures(user.getId(), LoginThrottle.since(now, user.getPasswordChangedAt())), now)
-                .isPresent()) {
+        Optional<Instant> locked = LoginThrottle.lockedUntil(
+                loginEvents.recentFailures(user.getId(), LoginThrottle.since(now, user.getPasswordChangedAt())), now);
+        if (locked.isPresent()) {
             loginEvents.record(user.getId(), user.getEmail(), LoginEventService.Failure.TOO_MANY_ATTEMPTS, ip, userAgent);
-            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, LoginThrottle.LOCKED_MESSAGE);
+            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, LoginThrottle.lockedMessage(locked.get()));
         }
         if (!passwordEncoder.matches(password, user.getPasswordHash())) {
             loginEvents.record(user.getId(), user.getEmail(), LoginEventService.Failure.WRONG_PASSWORD, ip, userAgent);
@@ -229,13 +239,41 @@ public class AuthService {
             return;
         }
         Instant now = clock.instant();
+        if (resetLinkJustSent(user, now)) {
+            return;
+        }
+        emailResetLink(user, now);
+    }
+
+    /**
+     * Quản trị viên bấm gửi liên kết đặt lại mật khẩu cho khách (HT8-12): cùng email với "Quên mật khẩu", nhưng báo rõ khi
+     * chưa gửi được thay vì im lặng.
+     */
+    @Transactional
+    public void sendResetLink(UUID userId, String rawReason) {
+        String reason = Reasons.require(rawReason);
+        User user = userService.get(userId);
+        if (user.isDeleted()) throw new BusinessException(ErrorCode.ACCOUNT_DELETED);
+        if (!user.isActive()) {
+            throw new BusinessException(ErrorCode.ACCOUNT_LOCKED, "Tài khoản đang bị khóa. Mở khóa trước rồi gửi liên kết");
+        }
+        Instant now = clock.instant();
+        if (resetLinkJustSent(user, now)) {
+            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, "Liên kết vừa được gửi. Đợi 1 phút rồi gửi lại");
+        }
+        emailResetLink(user, now);
+        audit.user("USER_RESET_LINK_SENT", "user", userId.toString(), reason, null, null);
+    }
+
+    private boolean resetLinkJustSent(User user, Instant now) {
         // UAT B10b: mỗi tài khoản chỉ nhận một email đặt lại mật khẩu mỗi 60 giây (tải lại trang hay đổi email không lách
         // được). Vẫn trả lời như mọi lần để không lộ email nào có tồn tại; liên kết đã gửi trước đó vẫn dùng được.
         Optional<PasswordResetToken> latest = resetTokens.findFirstByUserIdOrderByExpiresAtDesc(user.getId());
-        if (latest.isPresent() && latest.get().getExpiresAt().minusSeconds(resetSeconds)
-                .isAfter(now.minusSeconds(RESET_RESEND_SECONDS))) {
-            return;
-        }
+        return latest.isPresent() && latest.get().getExpiresAt().minusSeconds(resetSeconds)
+                .isAfter(now.minusSeconds(RESET_RESEND_SECONDS));
+    }
+
+    private void emailResetLink(User user, Instant now) {
         resetTokens.invalidateAll(user.getId(), now);
         String raw = Tokens.random(32);
         PasswordResetToken t = new PasswordResetToken();
@@ -283,6 +321,7 @@ public class AuthService {
         UserDtos.requirePasswordFits(newPassword);
         resetTokens.invalidateAll(user.getId(), now);
         user.setPasswordHash(passwordEncoder.encode(newPassword));
+        user.setMustChangePassword(false);
         user.setPasswordChangedAt(now); // mở khóa đăng nhập: mở được liên kết trong hộp thư = chủ tài khoản (LoginThrottle)
         t.setUsedAt(now);
         if (user.getEmailVerifiedAt() == null) {
@@ -310,6 +349,7 @@ public class AuthService {
         resetTokens.invalidateAll(userId, clock.instant()); // liên kết "quên mật khẩu" đã gửi trước đó không dùng được nữa
         user.setPasswordHash(passwordEncoder.encode(next));
         user.setPasswordChangedAt(clock.instant());
+        user.setMustChangePassword(false);
         userService.endSessions(user);
         return issue(user, UUID.randomUUID(), userAgent, ip);
     }

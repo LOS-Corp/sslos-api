@@ -7,6 +7,7 @@ import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.notification.Notification;
 import com.laundry.notification.NotificationService;
+import com.laundry.security.Role;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.EqualsAndHashCode;
@@ -30,9 +31,11 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -79,8 +82,20 @@ public class DrumCheckService {
         private final String nextOrderCode;
         /** Khách báo lồng còn đồ lúc này, máy đang khóa; null = chỉ chưa ai xem. */
         private final Instant itemsReportedAt;
+        /** Đơn của lượt đã hủy (HT2-17): lượt kết thúc giữa chừng, không phải khách hết giờ lấy đồ. */
+        private final boolean orderCancelled;
+        /** Lúc lượt kết thúc (hết giờ lấy đồ, hủy, gián đoạn); null khi không gắn lượt nào. */
+        private final Instant endedAt;
+        /** 4 số cuối điện thoại khách của đơn, để gọi hỏi khi còn đồ trong lồng (HT5-20). */
+        private final String customerPhoneLast4;
+        /** Lượt bị dừng trước khi máy chạy hết (nhân viên bấm "Dừng máy", máy lỗi): {@code finishedAt} là lúc dừng (L2-01). */
+        private final boolean stoppedEarly;
 
-        public DrumCheck(UUID legId, UUID machineId, String machineCode, String orderCode, Instant finishedAt, Instant dueAt, Instant nextStartAt, String nextOrderCode, Instant itemsReportedAt) {
+        public DrumCheck(UUID legId, UUID machineId, String machineCode, String orderCode, Instant finishedAt, Instant dueAt, Instant nextStartAt, String nextOrderCode, Instant itemsReportedAt, boolean orderCancelled, Instant endedAt, String customerPhoneLast4, boolean stoppedEarly) {
+            this.stoppedEarly = stoppedEarly;
+            this.orderCancelled = orderCancelled;
+            this.endedAt = endedAt;
+            this.customerPhoneLast4 = customerPhoneLast4;
             this.legId = legId;
             this.machineId = machineId;
             this.machineCode = machineCode;
@@ -105,7 +120,12 @@ public class DrumCheckService {
                 + "  and not exists (select 1 from order_legs x where x.machine_id = l.machine_id"
                 + " and x.started_at > l.done_at)\n";
         String sql = "select l.id, m.id, m.code, o.code, l.finished_at,\n"
-                + "       coalesce(l.drum_check_due_at, m.drum_items_reported_at), n.starts_at, n.code, m.drum_items_reported_at\n"
+                + "       coalesce(l.drum_check_due_at, m.drum_items_reported_at), n.starts_at, n.code, m.drum_items_reported_at,\n"
+                + "       o.status in ('CANCELLED', 'NO_SHOW', 'EXPIRED'), l.done_at, right(coalesce(u.phone, o.guest_phone), 4),\n"
+                // interruption_reason còn giữ khi chạy lại sau sự cố, nên phải có thêm lần nhân viên dừng của lần chạy này.
+                + "       coalesce(l.status in ('INTERRUPTED', 'CANCELLED') or l.interruption_reason is not null and exists (\n"
+                + "           select 1 from order_events e where e.order_id = l.order_id and e.event_type = 'LEG_STOPPED_BY_STAFF'\n"
+                + "             and e.data->>'legNo' = l.leg_no::text and e.created_at >= l.started_at), false)\n"
                 + "from machines m\n"
                 + "left join lateral (\n"
                 + "    select l.* from order_legs l where l.machine_id = m.id and " + unchecked
@@ -115,6 +135,7 @@ public class DrumCheckService {
                 + "       and not exists (select 1 from order_legs l where l.machine_id = m.id and " + unchecked + ")\n"
                 + "     order by l.done_at desc limit 1)) l on true\n"
                 + "left join orders o on o.id = l.order_id\n"
+                + "left join users u on u.id = o.customer_id\n"
                 + "left join lateral (\n"
                 + "    select r.starts_at, o2.code from machine_reservations r\n"
                 + "    join order_legs l2 on l2.reservation_id = r.id join orders o2 on o2.id = l2.order_id\n"
@@ -135,7 +156,7 @@ public class DrumCheckService {
                 String nextOrderCode = rs.getString(8);
                 Instant itemsReportedAt = instant(rs.getTimestamp(9));
                 return new DrumCheck(legId, machineId, machineCode, orderCode, finishedAt, dueAt, nextStartAt,
-                        nextOrderCode, itemsReportedAt);
+                        nextOrderCode, itemsReportedAt, rs.getBoolean(10), instant(rs.getTimestamp(11)), rs.getString(12), rs.getBoolean(13));
             }
         };
         return jdbc.query(sql, mapper);
@@ -164,7 +185,8 @@ public class DrumCheckService {
 
     /**
      * Khách chưa trả tiền xem lồng của máy vừa chọn ở kiosk. Chỉ hỏi với máy chưa ai xem lồng: máy đã sẵn sàng thì không
-     * khóa được bằng đường này, máy đã khóa thì chỉ nhân viên mở.
+     * khóa được bằng đường này, máy đã khóa thì chỉ nhân viên mở. Báo trống thì chưa ghi gì: khách có thể bỏ đi không trả
+     * tiền, việc kiểm lồng chỉ đóng khi tiền đơn mới về ({@link #seenEmptyBeforePaying}, HT5-01).
      */
     @Transactional
     public void checkedAtKiosk(UUID machineId, boolean empty) {
@@ -182,10 +204,7 @@ public class DrumCheckService {
         // Máy đang mở cho khách khác (người này chọn lượt sau đó): đồ trong lồng có thể là của khách đó.
         boolean inUse = !legs.onMachine(machineId, List.of(OrderLeg.Status.ACTIVATED, OrderLeg.Status.RUNNING)).isEmpty();
         boolean waiting = !inUse && support.drumUnchecked(List.of(machineId)).contains(machineId);
-        if (empty) {
-            if (waiting) resolve(machineId, "EMPTY_BY_CUSTOMER");
-            return;
-        }
+        if (empty) return;
         if (!waiting) {
             throw new BusinessException(ErrorCode.MACHINE_UNAVAILABLE, inUse
                     ? "Máy " + m.getCode() + " đang có khách khác dùng. Mời chọn máy khác."
@@ -194,10 +213,51 @@ public class DrumCheckService {
         lock(m, null);
     }
 
-    /** Khách có đơn thấy lồng trống lúc quét vé. */
+    /**
+     * Khách của đơn {@code by} thấy lồng trống lúc quét vé: đóng việc kiểm lồng, ghi nhật ký kèm mã đơn của người xác nhận.
+     */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void emptyByCustomer(UUID machineId) {
-        resolve(machineId, "EMPTY_BY_CUSTOMER");
+    public void emptyByCustomer(UUID machineId, Order by) {
+        List<String> previous = new ArrayList<>();
+        for (OrderLeg leg : legs.lockDrumChecks(machineId)) {
+            Optional<Order> o = orders.findById(leg.getOrderId());
+            if (o.isPresent()) previous.add(o.get().getCode());
+        }
+        if (resolve(machineId, "EMPTY_BY_CUSTOMER") == 0) return;
+        String code = machineCode(machineId);
+        audit.user("MACHINE_DRUM_EMPTY_BY_CUSTOMER", "machine", machineId.toString(), "Khách đơn " + by.getCode()
+                        + " xác nhận ở kiosk: lồng máy " + code + " trống", null,
+                Map.of("machine", code, "order", by.getCode(), "previousOrders", previous));
+    }
+
+    /** Sự kiện của đơn đặt ở kiosk: khách đã xem lồng máy và báo trống trước khi trả tiền. */
+    static final String SEEN_EMPTY = "DRUM_SEEN_EMPTY";
+
+    /** Ghi lên đơn mới câu trả lời "lồng trống" khách vừa chọn ở kiosk, để dùng khi tiền về. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void rememberSeenEmpty(Order o, Machine m) {
+        events.record(o.getId(), SEEN_EMPTY, o.getStatus(), o.getStatus(),
+                Map.of("machine", m.getCode(), "machineId", m.getId().toString(), "seenAt", clock.instant().toString()));
+    }
+
+    /**
+     * Tiền đơn đặt ở kiosk vừa về: đóng việc kiểm lồng của các máy khách đã xem và báo trống, để máy mở luôn mà không hỏi lại
+     * (HT5-01). Máy có khách khác dùng xong sau câu trả lời thì câu trả lời không còn đúng, giữ nguyên việc kiểm lồng.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void seenEmptyBeforePaying(Order o) {
+        for (OrderLeg leg : support.legs(o.getId())) {
+            UUID machineId = leg.getMachineId();
+            Instant seenAt = events.seenEmptyAt(o.getId(), machineId);
+            if (seenAt == null || !support.drumUnchecked(List.of(machineId)).contains(machineId)) continue;
+            Optional<Machine> m = machines.lock(machineId);
+            if (!m.isPresent() || m.get().drumBlocked()) continue;
+            boolean usedSince = !legs.onMachine(machineId, List.of(OrderLeg.Status.ACTIVATED, OrderLeg.Status.RUNNING)).isEmpty();
+            for (OrderLeg old : legs.lockDrumChecks(machineId)) {
+                if (old.getDoneAt() != null && old.getDoneAt().isAfter(seenAt)) usedSince = true;
+            }
+            if (!usedSince) emptyByCustomer(machineId, o);
+        }
     }
 
     /** Khách của đơn {@code o} thấy lồng còn đồ: khóa máy. Đổi máy / giữ đơn là việc của {@link CheckInService}. */
@@ -217,6 +277,11 @@ public class DrumCheckService {
                 "Khách báo ở kiosk: lồng máy " + m.getCode() + " còn đồ của khách trước, máy khóa chờ nhân viên", null,
                 reporter == null ? Map.of("machine", m.getCode()) : Map.of("machine", m.getCode(), "order", reporter.getCode()));
         realtime.machineChanged(m.getId(), "DRUM_ITEMS_REPORTED");
+        // HT5-07: khách đang đứng chờ, nhân viên phải biết ngay chứ không đợi mở bảng máy.
+        notifications.notifyRole(Set.of(Role.STAFF), Notification.Type.DRUM_ITEMS_REPORTED,
+                "Máy " + m.getCode() + " đang khóa vì còn đồ của khách trước", "Có khách đang chờ. Ra lấy đồ khỏi lồng, cất vào"
+                        + " Đồ bỏ quên rồi mở lại máy.", "/operations/machines", NotificationService.MEDIUM,
+                "drum-items:" + m.getId() + ":" + m.getDrumItemsReportedAt().getEpochSecond());
     }
 
     /** Nhân viên đã lấy đồ ra / thấy lồng trống: mở khóa máy, báo khách đang chờ đúng máy này. false = máy không khóa. */
@@ -263,9 +328,14 @@ public class DrumCheckService {
                 // UAT A3c: khách từng chỉ nhận "nhân viên sẽ lấy đồ ra cất giữ" rồi không được báo lồng trống.
                 // Có đồ bỏ quên thì FoundItemService đã báo riêng (FOUND_ITEM_NOTICE).
                 if (!"FOUND_ITEM".equals(result)) {
-                    notifications.order(o, Notification.Type.UNLOAD_OVERDUE, "Lồng máy " + code + " đã được kiểm tra",
-                            ("EMPTY".equals(result) ? "Nhân viên" : "Khách dùng máy sau bạn") + " đã kiểm tra lồng máy " + code + " của đơn " + o.getCode() + ": không còn đồ của bạn trong máy."
-                                    + " Nếu bạn thấy thiếu đồ, gửi báo lỗi cho cửa hàng.", null,
+                    // Khách sau báo trống thì nói đúng là lời báo của khách, cửa hàng chưa kiểm (HT5-01).
+                    boolean byStaff = "EMPTY".equals(result);
+                    notifications.order(o, Notification.Type.UNLOAD_OVERDUE,
+                            byStaff ? "Lồng máy " + code + " đã được kiểm tra" : "Khách sau báo lồng máy " + code + " trống",
+                            byStaff ? "Nhân viên đã kiểm tra lồng máy " + code + " của đơn " + o.getCode() + ": không còn đồ của bạn trong máy."
+                                    + " Nếu bạn thấy thiếu đồ, gửi báo lỗi cho cửa hàng."
+                                    : "Đơn " + o.getCode() + ": khách dùng máy sau bạn báo lồng máy " + code + " trống. Nếu bạn còn"
+                                    + " để quên đồ, gửi báo lỗi cho cửa hàng.", null,
                             "DRUM_CHECKED:" + leg.getLegNo());
                 }
             }

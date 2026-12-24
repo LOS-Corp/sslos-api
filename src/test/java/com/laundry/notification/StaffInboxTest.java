@@ -63,7 +63,7 @@ class StaffInboxTest {
     private final RealtimePublisher realtime = mock(RealtimePublisher.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private final NotificationService service = new NotificationService(repository, jdbc, JSON, clock,
-            mock(EmailSender.class), new QrCodes("secret"), users, realtime);
+            mock(EmailSender.class), new QrCodes("secret"), users, realtime, mock(com.laundry.order.BookingSupport.class));
 
     /** Các lệnh insert đã chạy: tham số theo thứ tự trong câu SQL của notifyRoles. */
     private final List<Object[]> inserts = new ArrayList<>();
@@ -211,7 +211,8 @@ class StaffInboxTest {
                 mock(AuditService.class), clock);
         IssueControllers.IssueViews views = new IssueControllers.IssueViews(mock(MachineRepository.class),
                 mock(com.laundry.order.OrderRepository.class), users, mock(com.laundry.kiosk.KioskRepository.class),
-                mock(com.laundry.audit.AuditLogRepository.class), mock(com.laundry.issue.IssueCompensationRepository.class), JSON);
+                mock(com.laundry.audit.AuditLogRepository.class), mock(com.laundry.issue.IssueCompensationRepository.class), JSON,
+                mock(com.laundry.issue.IssueCompensationService.class), mock(com.laundry.order.OrderLegRepository.class));
 
         login(Role.OWNER);
         IssueReport up = ticket(IssueReport.ReporterRole.CUSTOMER, IssueReport.Target.STORE, IssueReport.Category.PAYMENT);
@@ -237,7 +238,8 @@ class StaffInboxTest {
         IssueControllers.IssueWorkflow workflow = new IssueControllers.IssueWorkflow(issues, notifications,
                 mock(AuditService.class), clock);
         IssueControllers.KioskIssueController kiosk = new IssueControllers.KioskIssueController(issues,
-                mock(MachineRepository.class), mock(com.laundry.order.OrderRepository.class), workflow);
+                mock(MachineRepository.class), mock(com.laundry.order.OrderRepository.class), workflow,
+                mock(com.laundry.issue.RefundTickets.class));
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                 new Actor.Kiosk(UUID.randomUUID(), "Kiosk 1"), null, List.of()));
 

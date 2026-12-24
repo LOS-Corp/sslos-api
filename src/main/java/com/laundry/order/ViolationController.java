@@ -68,12 +68,14 @@ public class ViolationController {
         private final long noShowCount;
         private final Instant lastViolationAt;
         private final boolean prepayPenalty;
+        /** Phải trả đủ khi đặt trước tới lúc này; null khi {@link #prepayPenalty} là false (HT8-07). */
+        private final Instant prepayPenaltyUntil;
         private final Instant bookingBannedUntil;
         private final String bookingBanReason;
         /** Khách đã xóa tài khoản: email, phone null, không khóa đặt lịch được nữa. */
         private final boolean accountDeleted;
 
-        public ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus, long totalCount, long recentCount, long noShowCount, Instant lastViolationAt, boolean prepayPenalty, Instant bookingBannedUntil, String bookingBanReason, boolean accountDeleted) {
+        public ViolatorView(UUID userId, String fullName, String email, String phone, String accountStatus, long totalCount, long recentCount, long noShowCount, Instant lastViolationAt, Instant prepayPenaltyUntil, Instant bookingBannedUntil, String bookingBanReason, boolean accountDeleted) {
             this.userId = userId;
             this.fullName = fullName;
             this.email = email;
@@ -83,7 +85,8 @@ public class ViolationController {
             this.recentCount = recentCount;
             this.noShowCount = noShowCount;
             this.lastViolationAt = lastViolationAt;
-            this.prepayPenalty = prepayPenalty;
+            this.prepayPenalty = prepayPenaltyUntil != null;
+            this.prepayPenaltyUntil = prepayPenaltyUntil;
             this.bookingBannedUntil = bookingBannedUntil;
             this.bookingBanReason = bookingBanReason;
             this.accountDeleted = accountDeleted;
@@ -196,7 +199,7 @@ public class ViolationController {
                     bannedUntil = banned.toInstant();
                 }
                 List<Instant> customerTimes = times.getOrDefault(id, List.of());
-                boolean penalty = ViolationPolicy.penaltyActive(customerTimes, now,
+                Instant penalty = ViolationPolicy.penaltyUntil(customerTimes, now,
                         s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
                 Timestamp last = rs.getTimestamp(9);
                 String fullName = rs.getString(2);

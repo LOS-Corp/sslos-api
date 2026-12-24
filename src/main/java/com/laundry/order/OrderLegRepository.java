@@ -78,6 +78,21 @@ public interface OrderLegRepository extends JpaRepository<OrderLeg, UUID> {
             + "  and l.finishedAt < :before\n")
     List<OrderLeg> unloadOver(Instant before);
 
+    /** Đơn giặt + sấy có máy giặt đã xong, đồ chưa sang máy sấy. */
+    @Query("select w.orderId from OrderLeg w, OrderLeg d where d.orderId = w.orderId and w.legNo = 1 and d.legNo = 2"
+            + " and w.status = com.laundry.order.OrderLeg.Status.AWAITING_UNLOAD and d.startDeadlineAt is not null"
+            + " and d.status in (com.laundry.order.OrderLeg.Status.SCHEDULED, com.laundry.order.OrderLeg.Status.ACTIVATED)")
+    List<UUID> washersAwaitingTransfer();
+
+    /** Lượt chưa chạy của đơn đã trả tiền còn mở, máy không nhận khách được, khoảng giữ máy bắt đầu trước {@code before} ({@link FaultHold}). */
+    @Query("select l.id from OrderLeg l, Order o, Machine m, MachineReservation r where o.id = l.orderId and m.id = l.machineId"
+            + " and r.id = l.reservationId and l.status = com.laundry.order.OrderLeg.Status.SCHEDULED"
+            + " and o.status in (com.laundry.order.Order.Status.CONFIRMED, com.laundry.order.Order.Status.IN_PROGRESS)"
+            + " and (m.adminStatus <> com.laundry.machine.Machine.AdminStatus.ACTIVE"
+            + " or m.deploymentStatus <> com.laundry.machine.Machine.DeploymentStatus.ACTIVE)"
+            + " and r.startsAt <= :before order by r.startsAt")
+    List<UUID> onStoppedMachineBefore(Instant before);
+
     /** Chặng sắp tới (chưa chạy) trong [from, to): dùng để chuyển máy khi máy mất kết nối. */
     @Query("select l from OrderLeg l where l.status = com.laundry.order.OrderLeg.Status.SCHEDULED\n"
             + "  and l.plannedStartAt < :to and l.plannedStartAt >= :from\n")

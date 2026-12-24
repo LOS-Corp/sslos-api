@@ -1,5 +1,7 @@
 package com.laundry.user;
 
+import com.laundry.auth.AuthService;
+import com.laundry.auth.LoginEventService;
 import com.laundry.common.PageResponse;
 import com.laundry.security.Actor;
 import com.laundry.security.Role;
@@ -20,12 +22,23 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
-import java.util.function.Function;
 
 public final class UserControllers {
 
     private UserControllers() {
+    }
+
+    private static List<UUID> ids(Page<User> users) {
+        List<UUID> ids = new ArrayList<>();
+        for (User u : users) {
+            ids.add(u.getId());
+        }
+        return ids;
     }
 
     @RestController
@@ -66,6 +79,8 @@ public final class UserControllers {
     @Tag(name = "Admin · Tài khoản")
     public static class AdminUserController {
         private final UserService service;
+        private final AuthService auth;
+        private final LoginEventService loginEvents;
 
         @GetMapping
         public PageResponse<UserView> search(@RequestParam(required = false) Role role,
@@ -73,12 +88,8 @@ public final class UserControllers {
                                              @RequestParam(defaultValue = "0") int page,
                                              @RequestParam(defaultValue = "20") int size) {
             Page<User> users = service.search(role, q, page, size);
-            return PageResponse.of(users, new Function<User, UserView>() {
-                @Override
-                public UserView apply(User user) {
-                    return UserView.of(user);
-                }
-            });
+            Map<UUID, Instant> locks = loginEvents.lockedUntil(ids(users));
+            return PageResponse.of(users, user -> UserView.of(user, locks.get(user.getId())));
         }
 
         @PostMapping
@@ -95,9 +106,16 @@ public final class UserControllers {
 
         @PutMapping("/{id}/password")
         @ResponseStatus(HttpStatus.NO_CONTENT)
-        @Operation(summary = "Đặt lại mật khẩu; người dùng bị đăng xuất khỏi mọi phiên")
+        @Operation(summary = "Đặt lại mật khẩu tài khoản cửa hàng; người dùng bị đăng xuất và phải đổi mật khẩu khi đăng nhập lại")
         public void resetPassword(@PathVariable UUID id, @Valid @RequestBody UserDtos.ResetPassword body) {
             service.adminResetPassword(id, body.getPassword(), body.getReason());
+        }
+
+        @PostMapping("/{id}/password-reset-link")
+        @ResponseStatus(HttpStatus.NO_CONTENT)
+        @Operation(summary = "Gửi email liên kết đặt lại mật khẩu (tài khoản khách); tối đa 1 lần mỗi phút")
+        public void sendResetLink(@PathVariable UUID id, @Valid @RequestBody UserDtos.SendResetLink body) {
+            auth.sendResetLink(id, body.getReason());
         }
 
         @PutMapping("/{id}/roles")
@@ -124,10 +142,17 @@ public final class UserControllers {
     @Tag(name = "Chủ cửa hàng · Nhân viên")
     public static class OwnerStaffController {
         private final UserService service;
+        private final LoginEventService loginEvents;
 
         @GetMapping
-        public java.util.List<UserView> list() {
-            return service.staff();
+        public List<UserView> list() {
+            Page<User> staff = service.staff();
+            Map<UUID, Instant> locks = loginEvents.lockedUntil(ids(staff));
+            List<UserView> views = new ArrayList<>();
+            for (User u : staff) {
+                views.add(UserView.of(u, locks.get(u.getId())));
+            }
+            return views;
         }
 
         @PostMapping

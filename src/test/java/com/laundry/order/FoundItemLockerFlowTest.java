@@ -63,6 +63,8 @@ class FoundItemLockerFlowTest extends OrderFlowTestBase {
     void lockerAndStaff() {
         // Tủ có sẵn trong dữ liệu mẫu (nếu có) không được tính vào hạn mức.
         jdbc.update("update lockers set admin_status = 'MAINTENANCE'");
+        // Đồ bỏ quên đang ở tủ của DB dev cũng vậy (test tự hoàn tác).
+        jdbc.update("update locker_assignments set active = false where active and purpose = 'FOUND_ITEM'");
         lockerId = locker("T9", 2, "ESP-0000000000F1");
         when(devices.lockerTarget(any())).thenReturn(new DeviceCommandService.Target("ESP-0000000000F1", "T9"));
         Actor.User staff = new Actor.User(customer, "nv@test.local", Set.of(Role.STAFF));
@@ -351,7 +353,9 @@ class FoundItemLockerFlowTest extends OrderFlowTestBase {
 
         minutesPass(v, 16);
         assertThat(found.get(v.getId()).getLocker().getAttention()).isEqualTo(FoundItemLocker.Attention.NOT_STORED);
-        assertThat(found.summary().getLockerAttention()).isEqualTo(1);
+        // Món cất dở đếm riêng, không lẫn vào "cần kiểm tra ngăn" (HT5-06).
+        assertThat(found.summary().getStoring()).isEqualTo(1);
+        assertThat(found.summary().getLockerAttention()).isZero();
         assertThat(found.storingOverdue(Instant.now())).containsExactly(v.getId());
         found.notifyStoringOverdue(v.getId());
         found.notifyStoringOverdue(v.getId());
@@ -379,7 +383,10 @@ class FoundItemLockerFlowTest extends OrderFlowTestBase {
         assertThat(found.storedInLocker(v.getId()).getLocker().getAttention()).isNull();
         assertThat(notices(o)).hasSize(1);
         // Ngăn trống: nhân viên ghi đã trả, ngăn nhả.
-        found.giveBack(v.getId(), "Khách đã lấy ở ngăn tủ");
+        assertThatThrownBy(() -> found.giveBack(v.getId(), null, null, true)).hasMessageContaining("chưa mở ngăn");
+        found.openForCustomer(kiosk, o.getId());
+        FoundItemService.StaffView gone = found.giveBack(v.getId(), "Khách đã lấy ở ngăn tủ", null, true);
+        assertThat(gone.getReturnCheck()).isEqualTo(FoundItem.ReturnCheck.LOCKER_EMPTY);
         assertThat(allocator.freeCount()).isEqualTo(2);
     }
 
@@ -476,7 +483,7 @@ class FoundItemLockerFlowTest extends OrderFlowTestBase {
         assertThat(notices(o)).singleElement().asString().contains("gặp nhân viên");
         verify(devices, Mockito.never()).send(any(), any());
         assertThatThrownBy(() -> found.openForCustomer(kiosk, o.getId())).hasMessageContaining("gặp nhân viên");
-        found.giveBack(v.getId(), null);
+        found.giveBack(v.getId(), null, o.getCode().toLowerCase(), false);
         assertThat(found.get(v.getId()).isSelfPickedUp()).isFalse();
     }
 

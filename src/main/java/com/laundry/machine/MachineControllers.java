@@ -136,9 +136,8 @@ public final class MachineControllers {
     @Tag(name = "Nhân viên · Máy")
     public static class StaffMachineController {
         private final MachineService service;
-
         @PutMapping("/api/staff/machines/{id}/status")
-        @Operation(summary = "Chuyển máy sang Lỗi/Bảo trì (hoặc ACTIVE). Đơn đã gán được chuyển máy, không có máy thay thế thì hủy (không hoàn tiền) (§12)")
+        @Operation(summary = "Chuyển máy sang Lỗi/Bảo trì (hoặc ACTIVE). Đơn đã gán được chuyển máy, không có máy thay thế thì hủy, đơn đã thu tiền có yêu cầu hoàn tiền tự tạo (§12)")
         public MachineView status(@PathVariable UUID id, @Valid @RequestBody MachineDtos.SetStatus body) {
             return service.setStatus(id, body.getStatus(), body.getReason());
         }

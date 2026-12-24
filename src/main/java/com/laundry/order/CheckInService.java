@@ -53,6 +53,8 @@ public class CheckInService {
         /** Máy của lượt còn bận (máy sấy chưa rảnh, máy được đổi): {@code alternatives} là máy cùng loại, cùng giá đang rảnh. */
         MACHINE_BUSY,
         CHECKIN_CLOSED,
+        /** Hết giờ chờ dọn lồng, đơn (hoặc lượt sấy) sắp được đóng vì lỗi cửa hàng: quét lại sau khoảng một phút. */
+        CLOSING,
         /** Máy đang chạy / đang chờ lấy đồ. */
         RUNNING,
         /** Máy sấy (combo) sẽ tự kích hoạt khi máy giặt xong. */
@@ -140,30 +142,33 @@ public class CheckInService {
     private final Clock clock;
     private final com.laundry.machine.PriceProfileService pricing;
     private final LockerCodeThrottle codeThrottle;
+    private final com.laundry.issue.RefundTickets refunds;
 
     /** Đơn đã đóng: vé không còn mở được máy. */
     private static final Set<Order.Status> CLOSED = EnumSet.of(Order.Status.COMPLETED, Order.Status.CANCELLED,
             Order.Status.NO_SHOW, Order.Status.EXPIRED);
 
     /**
-     * Tìm đơn khách đưa ở kiosk ({@link #lookup}). Mã nhập tay bị chặn đoán theo kiosk, chung bộ đếm với luồng giặt hộ
+     * Tìm đơn khách đưa ở kiosk ({@link #lookup}). Mã nhập tay bị chặn đoán theo từng mã đơn, chung bộ đếm với luồng giặt hộ
      * ({@link LockerCodeThrottle}); quét QR thì không.
      */
     public Order find(UUID kioskId, String qrToken, String code, String phoneLast4) {
         if (qrToken != null && !qrToken.isBlank()) return lookup(qrToken, code, phoneLast4);
-        codeThrottle.check(kioskId);
+        codeThrottle.checkOrder(kioskId, code, phoneLast4);
         Order o;
         try {
             o = lookup(qrToken, code, phoneLast4);
         } catch (BusinessException e) {
             if (e.code() == ErrorCode.NOT_FOUND) {
-                codeThrottle.failedAtCheckIn(kioskId, LockerCodeThrottle.guess(code, phoneLast4));
-            } else if (e.code() == ErrorCode.LAUNDRY_ORDER) {
-                codeThrottle.succeeded(kioskId); // đúng mã và số điện thoại, chỉ là đơn giặt hộ
+                throw new BusinessException(ErrorCode.NOT_FOUND,
+                        LockerCodeThrottle.wrongOrder(code, codeThrottle.failedAtCheckIn(kioskId, code, phoneLast4)));
+            }
+            if (e.code() == ErrorCode.LAUNDRY_ORDER) {
+                codeThrottle.orderSucceeded(kioskId, code); // đúng mã và số điện thoại, chỉ là đơn giặt hộ
             }
             throw e;
         }
-        codeThrottle.succeeded(kioskId);
+        codeThrottle.orderSucceeded(kioskId, code);
         return o;
     }
 
@@ -276,7 +281,7 @@ public class CheckInService {
         }
         Machine m = machines.findById(machineId).get();
         if (empty) {
-            if (!m.drumBlocked()) drums.emptyByCustomer(m.getId());
+            if (!m.drumBlocked()) drums.emptyByCustomer(m.getId(), o);
             return checkIn(o, DeviceCommand.Source.KIOSK, kioskId, null);
         }
         boolean opened = leg.getStatus() == OrderLeg.Status.ACTIVATED || leg.getActivatedAt() != null;
@@ -312,7 +317,10 @@ public class CheckInService {
             case CANCELLED:
             case NO_SHOW:
             case EXPIRED:
-                throw new BusinessException(ErrorCode.ORDER_STATE, closedMessage(o));
+                throw new BusinessException(ErrorCode.ORDER_STATE,
+                        closedMessage(o, support.legs(o.getId()), events::stoppedByStaff) + (CancellationRules.closeHint(o) == null ? "" : " " + CancellationRules.closeHint(o))
+                                + dryerNote(o) + refunds.kioskNote(o),
+                        Map.of("orderStatus", o.getStatus().name()));
             default:
                 break;
         }
@@ -343,13 +351,19 @@ public class CheckInService {
         boolean dryerOfCombo = o.getService() == Order.Service.WASH_DRY && leg.getLegNo() == 2;
         if (dryerOfCombo && leg.getStartDeadlineAt() == null) {
             return new Result(Outcome.WAITING_WASHER, o, code(leg), null, null, List.of(),
-                    "Máy sấy sẽ tự kích hoạt khi máy giặt xong");
+                    "Máy sấy sẽ tự kích hoạt khi máy giặt xong" + faultHold(". ", o, leg));
         }
         if (!dryerOfCombo && now.isBefore(o.getCheckinOpensAt())) {
             return new Result(Outcome.TOO_EARLY, o, code(leg), o.getCheckinOpensAt(), null, List.of(),
-                    "Chưa đến giờ, mời quay lại lúc " + when(o.getCheckinOpensAt(), now));
+                    "Chưa đến giờ, mời quay lại lúc " + when(o.getCheckinOpensAt(), now) + faultHold(". ", o, leg));
         }
         Instant deadline = leg.getStartDeadlineAt() != null ? leg.getStartDeadlineAt() : o.getCheckinDeadlineAt();
+        // Hết giờ chờ dọn lồng mà tác vụ nền chưa kịp đóng (khoảng một phút): không phải khách trễ check-in (L1-04).
+        if (now.isAfter(deadline) && leg.getStatus() == OrderLeg.Status.SCHEDULED && reassignment.heldForDrum(o, leg)) {
+            return new Result(Outcome.CLOSING, o, code(leg), null, null, List.of(), "Đã hết giờ chờ dọn lồng máy " + code(leg)
+                    + ". Cửa hàng đang đóng " + (dryerOfCombo ? "lượt sấy" : "đơn") + " này, không tính vi phạm"
+                    + (o.getPaidAmount() > 0 ? "; mã phiếu hoàn tiền có sau khoảng một phút." : "."));
+        }
         // Máy sấy chưa mở được vì mất kết nối: MachineRunService.activateDryerIfDue tự mở và tính lại hạn khi máy nối lại.
         if (dryerOfCombo && leg.getStatus() == OrderLeg.Status.SCHEDULED && leg.getActivationCount() == 0
                 && (DeviceCommandService.Link.down(devices.link(leg.getMachineId())) || now.isAfter(deadline))) {
@@ -398,7 +412,7 @@ public class CheckInService {
         } else if (!m.inService()) {
             if (!reassignment.reassign(o, leg, "Máy " + m.getCode() + " không dùng được lúc check-in")) {
                 return new Result(Outcome.NO_REPLACEMENT, o, m.getCode(), null, null, List.of(),
-                        "Máy gặp sự cố và không có máy thay thế nên đơn đã hủy. " + CancellationRules.MONEY_HELP);
+                        "Máy gặp sự cố và không có máy thay thế nên đơn đã hủy." + refunds.kioskNote(o));
             }
         }
         // Lượt giữ bắt đầu muộn hơn bây giờ (máy sấy chưa rảnh, máy được đổi): chỉ kích hoạt khi máy đang rảnh.
@@ -519,10 +533,43 @@ public class CheckInService {
         return machineCode;
     }
 
+    /** Lượt sấy bị hủy vì sao, có dấu cách đầu; rỗng khi không có (L4-06). */
+    private String dryerNote(Order o) {
+        for (OrderLeg l : support.legs(o.getId())) {
+            String note = CancellationRules.dryerNote(o, l, code(l));
+            if (note != null) return " " + note;
+        }
+        return "";
+    }
+
+    /** Như {@link #closedMessage(Order)}; hết giờ lấy đồ mà chưa ai xem lồng thì không nói "đã hoàn tất" (HT5-11, HT1-14). */
+    static String closedMessage(Order o, List<OrderLeg> legs, java.util.function.Predicate<OrderLeg> stoppedByStaff) {
+        if (o.getStatus() == Order.Status.COMPLETED) {
+            boolean pending = false;
+            Instant finished = null;
+            boolean stopped = false;
+            for (OrderLeg l : legs) {
+                if (!OrderViews.drumCheckPending(l)) continue;
+                pending = true;
+                Instant f = l.getFinishedAt();
+                if (f != null && (finished == null || f.isAfter(finished))) {
+                    finished = f;
+                    stopped = stoppedByStaff.test(l);
+                }
+            }
+            if (pending) {
+                // completedAt là lúc hết giờ lấy đồ, không phải lúc máy xong (L2-01).
+                return "Đơn " + o.getCode() + (stopped ? " đã dừng" : " đã xong") + at(finished != null ? finished : o.getCompletedAt())
+                        + ", chưa xác nhận lấy đồ. Cửa hàng đang kiểm lồng; nếu còn đồ trong máy, cửa hàng sẽ cất giúp bạn.";
+            }
+        }
+        return closedMessage(o);
+    }
+
     /**
      * Đơn đã kết thúc: nói rõ trạng thái và giờ (UAT B8e). Khách có thể gõ mã đơn chứ không quét QR, nên không nhắc tới QR.
      */
-    static String closedMessage(Order o) {
+    public static String closedMessage(Order o) {
         String code = o.getCode() == null ? "" : " " + o.getCode();
         Instant cancelled = o.getCancelledAt();
         switch (o.getStatus()) {
@@ -532,7 +579,7 @@ public class CheckInService {
             case CANCELLED:
                 return "Đơn" + code + " đã bị huỷ" + at(cancelled) + ".";
             case NO_SHOW:
-                return "Đơn" + code + " đã kết thúc" + at(cancelled) + " vì quá giờ check-in.";
+                return "Đơn" + code + " đã kết thúc" + at(cancelled) + " vì quá giờ " + (o.getService() == Order.Service.LAUNDRY ? "gửi đồ" : "check-in") + ".";
             case EXPIRED:
                 return "Đơn" + code + " đã hết hạn thanh toán" + at(cancelled) + ".";
             default:
@@ -544,6 +591,12 @@ public class CheckInService {
         // Kèm ngày: khách có thể quay lại hôm sau.
         return t == null ? "" : " lúc " + java.time.format.DateTimeFormatter.ofPattern("HH:mm 'ngày' dd/MM")
                 .withZone(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).format(t);
+    }
+
+    /** Câu báo đơn đang giữ vì máy lỗi (L4-07) nối sau lời mời; rỗng khi không giữ. */
+    private String faultHold(String lead, Order o, OrderLeg leg) {
+        String note = support.faultHoldNote(o, leg, code(leg));
+        return note == null ? "" : lead + note;
     }
 
     /** Giờ, kèm ngày khi không phải hôm nay (UAT G60). */

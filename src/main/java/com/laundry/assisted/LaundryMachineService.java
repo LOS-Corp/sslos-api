@@ -295,7 +295,7 @@ public class LaundryMachineService {
         run.setAuthorizedUntil(now.plus(Duration.ofMinutes(AUTHORIZE_MINUTES)));
         run.setCreatedBy(Actor.userId());
         runs.saveAndFlush(run);
-        if (j.getProcessingStep() != step || j.getStage() != LaundryJob.Stage.PROCESSING) laundry.progress(orderId, step);
+        if (j.getProcessingStep() != step || j.getStage() != LaundryJob.Stage.PROCESSING) laundry.progressByMachine(orderId, step);
         events.record(orderId, "LAUNDRY_MACHINE_AUTHORIZED", o.getStatus(), o.getStatus(), Map.of("step", step.name(),
                 "machine", m.getCode(), "cycleMinutes", cycle));
         realtime.machineChanged(m.getId(), "LAUNDRY_JOB");
@@ -476,9 +476,26 @@ public class LaundryMachineService {
                 reservations.saveAndFlush(r);
             }
         }
+        if (run.getStep() == LaundryJob.Step.DRYING) releaseEmptiedWashers(run);
         events.device(run.getOrderId(), "LAUNDRY_MACHINE_STARTED", deviceId, Map.of("step", run.getStep().name(),
                 "machine", code(run.getMachineId()), "expectedEnd", run.getExpectedEndAt().toString()));
         realtime.machineChanged(run.getMachineId(), "LAUNDRY_RUNNING");
+    }
+
+    /**
+     * Máy sấy đã chạy thì đồ đã ra khỏi máy giặt: nhả phần giữ thêm của máy giặt (L3-03). Giặt nhiều máy mà mới sấy một phần thì
+     * chưa biết máy nào đã trống, nên giữ nguyên tới khi số mẻ sấy đã chạy đủ số mẻ giặt.
+     */
+    private void releaseEmptiedWashers(LaundryMachineRun dryer) {
+        List<LaundryMachineRun> washed = new ArrayList<>();
+        int dried = 0;
+        for (LaundryMachineRun r : runs.findByOrderIdOrderByCreatedAt(dryer.getOrderId())) {
+            if (r.getStep() == LaundryJob.Step.WASHING && r.getStatus() == LaundryMachineRun.Status.DONE) washed.add(r);
+            if (r.getStep() == LaundryJob.Step.DRYING && (r.getStatus() == LaundryMachineRun.Status.RUNNING
+                    || r.getStatus() == LaundryMachineRun.Status.DONE)) dried++;
+        }
+        if (dried < washed.size()) return;
+        for (LaundryMachineRun r : washed) support.releaseReservation(r.getReservationId());
     }
 
     private void deviceFailed(DeviceEvents.Auth e, LaundryMachineRun run, String why) {
@@ -510,7 +527,7 @@ public class LaundryMachineService {
             if ("COMPLETED".equals(phase) || "COMPLETED".equals(status)) {
                 finished(e.getDeviceId(), run, null);
             } else if ("ERROR".equals(status)) {
-                finished(e.getDeviceId(), run, "Máy báo lỗi: " + b.path("error").asString(""));
+                finished(e.getDeviceId(), run, ("Máy báo lỗi: " + com.laundry.device.BoardErrors.text(b.path("error").asString(""))).strip());
             } else if (!running && (IDLE_PHASES.contains(phase) || IDLE_PHASES.contains(status))
                     && run.getStartedAt() != null && run.getStartedAt().isBefore(now.minusSeconds(30))) {
                 // Về rảnh mà không thấy COMPLETED: gần giờ xong thì coi như xong, còn sớm là bị dừng giữa chừng.

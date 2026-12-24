@@ -1,6 +1,7 @@
 package com.laundry.order;
 
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -51,6 +52,15 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     @Query("select o.cancelledAt from Order o where o.customerId = :customerId and o.countsAsViolation = true\n"
             + "  and o.cancelledAt >= :since order by o.cancelledAt\n")
     List<Instant> violationTimes(UUID customerId, Instant since);
+
+    /**
+     * Đơn nhân viên tra theo số điện thoại (HT2-16): số nhập ở kiosk, hoặc số của tài khoản khách, kết thúc bằng {@code digits}.
+     * Tài khoản đã xóa không còn số thật nên không khớp.
+     */
+    @Query("select o from Order o where o.createdAt >= :since and (o.guestPhone like concat('%', :digits)\n"
+            + "  or exists (select u from User u where u.id = o.customerId and u.deletedAt is null and u.phone like concat('%', :digits)))\n"
+            + "order by o.createdAt desc\n")
+    List<Order> findByPhoneEnding(String digits, Instant since, Limit limit);
 
     /** Đơn khách tự đặt (kênh APP) đang chờ thanh toán, còn trong hạn giữ chỗ; mới nhất trước ({@link HoldLimits}). */
     @Query("select o from Order o where o.customerId = :customerId and o.channel = com.laundry.order.Order.Channel.APP\n"

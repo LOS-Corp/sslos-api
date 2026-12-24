@@ -23,6 +23,8 @@ public class CheckoutService {
     private final MachineRunService runs;
     private final VoucherService vouchers;
     private final OrderRepository orders;
+    private final MachineSwitchService switcher;
+    private final OrderEventLog events;
 
     @Getter
     @EqualsAndHashCode
@@ -48,6 +50,21 @@ public class CheckoutService {
         }
         runs.unloadedByCustomer(orderId);
         Order o = orders.lock(orderId).get();
+        return rewarded(o);
+    }
+
+    /**
+     * "Không sấy nữa" (HT3-03). Khách đã check-out máy giặt ở kiosk thì bỏ lượt sấy là xong đơn, không còn lần check-out nào nữa: cấp
+     * luôn mã giảm giá đã hẹn (L4-02). Chưa check-out thì mã đến ở lần check-out máy giặt như đơn chỉ giặt.
+     */
+    @Transactional
+    public Result skipDryer(UUID orderId, int legNo, MachineSwitchService.Requester who) {
+        Order o = switcher.skipDryer(orderId, legNo, who);
+        if (o.getStatus() != Order.Status.COMPLETED || !events.checkedOutAtKiosk(orderId, 1)) return new Result(o, null, null, false);
+        return rewarded(o);
+    }
+
+    private Result rewarded(Order o) {
         VoucherService.Reward reward = vouchers.rewardCheckout(o);
         return new Result(o, reward.getVoucher(), reward.getReason(), reward.isPrinted());
     }

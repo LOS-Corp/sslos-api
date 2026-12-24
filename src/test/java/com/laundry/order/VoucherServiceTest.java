@@ -483,6 +483,9 @@ class VoucherServiceTest {
         p.setStartsAt(NOW.minus(Duration.ofDays(9)));
         p.setEndsAt(NOW);
         assertRefused("KHAITRUONG", "hết hạn");
+        p.setActive(false); // HT7-12: vừa tạm dừng vừa hết hạn thì báo hết hạn
+        assertRefused("KHAITRUONG", "hết hạn");
+        p.setActive(true);
         p.setEndsAt(NOW.plus(Duration.ofDays(1)));
         when(redemptions.countByPromotionId(p.getId())).thenReturn(100L);
         assertRefused("KHAITRUONG", "hết lượt");

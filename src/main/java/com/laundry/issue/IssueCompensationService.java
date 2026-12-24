@@ -28,7 +28,8 @@ import java.util.UUID;
 
 /**
  * Hoàn tiền / bồi thường trên phiếu báo lỗi (quyết định A2, 22/12/2026): chủ cửa hàng ghi MỘT khoản cho một phiếu gửi cửa
- * hàng, chọn cộng ví (phiếu có tài khoản người gửi) hoặc chuyển khoản tay (mã giao dịch bắt buộc). Hệ thống không tự chuyển
+ * hàng, chọn cộng ví (phiếu có tài khoản người gửi), chuyển khoản tay (mã giao dịch bắt buộc) hoặc tiền mặt (người nhận bắt
+ * buộc). Hệ thống không tự chuyển
  * tiền về ngân hàng; khoản này trừ khỏi doanh thu ở báo cáo.
  */
 @Service
@@ -39,9 +40,9 @@ public class IssueCompensationService {
     public static final String AUDIT_ACTION = "ISSUE_COMPENSATED";
     /** Câu khi phiếu đã có khoản; web quản lý hiện nguyên câu này. */
     static final String ALREADY = "Phiếu này đã ghi hoàn tiền / bồi thường";
-    static final String KIOSK_NO_WALLET = "Khách gửi từ kiosk không có tài khoản, chọn Chuyển khoản tay";
+    static final String KIOSK_NO_WALLET = "Khách gửi từ kiosk không có tài khoản, chọn Chuyển khoản tay hoặc Tiền mặt";
 
-    static final String DELETED_NO_WALLET = "Khách đã xóa tài khoản, chọn Chuyển khoản tay";
+    static final String DELETED_NO_WALLET = "Khách đã xóa tài khoản, chọn Chuyển khoản tay hoặc Tiền mặt";
 
     private final IssueReportRepository issues;
     private final IssueCompensationRepository compensations;
@@ -53,6 +54,7 @@ public class IssueCompensationService {
     private final NotificationService notifications;
     private final AuditService audit;
     private final Clock clock;
+    private final com.laundry.order.MachineSwitchService runs;
 
     @Getter
     @EqualsAndHashCode
@@ -63,8 +65,18 @@ public class IssueCompensationService {
         private final String note;
         private final String transferReference;
         private final UUID proofAttachmentId;
+        /** Người nhận tiền mặt; chỉ dùng với CASH. */
+        private final String recipientName;
+        /** Bỏ luôn các lượt đang bị gián đoạn của đơn, để khách không vừa nhận tiền vừa chạy lại miễn phí. */
+        private final boolean closeInterrupted;
 
         public Request(Long amount, IssueCompensation.Method method, String note, String transferReference, UUID proofAttachmentId) {
+            this(amount, method, note, transferReference, proofAttachmentId, null, false);
+        }
+
+        public Request(Long amount, IssueCompensation.Method method, String note, String transferReference, UUID proofAttachmentId, String recipientName, boolean closeInterrupted) {
+            this.recipientName = recipientName;
+            this.closeInterrupted = closeInterrupted;
             this.amount = amount;
             this.method = method;
             this.note = note;
@@ -75,6 +87,10 @@ public class IssueCompensationService {
 
     @Transactional
     public IssueReport compensate(UUID issueId, Request req) {
+        // Khóa đơn trước phiếu, như lúc đóng đơn tự tạo phiếu: hai bên không chờ vòng nhau, và hai phiếu cùng đơn không cùng
+        // lúc qua trần.
+        UUID orderId = issues.orderIdOf(issueId).orElse(null);
+        if (orderId != null) runs.lockOrder(orderId);
         IssueReport r = issues.lock(issueId).filter(found -> found.getTarget() == IssueReport.Target.STORE)
                 .orElseThrow(() -> BusinessException.notFound("báo lỗi"));
         if (compensations.existsByIssueId(issueId)) throw new BusinessException(ErrorCode.CONFLICT, ALREADY);
@@ -85,7 +101,7 @@ public class IssueCompensationService {
         if (r.getReporterRole() != IssueReport.ReporterRole.CUSTOMER) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chỉ ghi hoàn tiền / bồi thường cho yêu cầu của khách");
         }
-        if (req.getMethod() == null) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn cách trả: Cộng ví hoặc Chuyển khoản tay");
+        if (req.getMethod() == null) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn cách trả: Cộng ví, Chuyển khoản tay hoặc Tiền mặt");
         long amount = req.getAmount() == null ? 0 : req.getAmount();
         if (amount <= 0) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số tiền phải lớn hơn 0");
         String note = Reasons.require(req.getNote());
@@ -93,6 +109,7 @@ public class IssueCompensationService {
 
         String reference = null;
         UUID proof = null;
+        String recipient = null;
         if (req.getMethod() == IssueCompensation.Method.WALLET) {
             if (r.getReporterId() == null) throw new BusinessException(ErrorCode.VALIDATION_FAILED, KIOSK_NO_WALLET);
             // Khóa tài khoản trước khi cộng: khách đang xóa tài khoản cùng lúc thì hoặc họ thấy ví còn tiền, hoặc ở đây thấy đã xóa.
@@ -100,6 +117,10 @@ public class IssueCompensationService {
             if (users.deleted(r.getReporterId())) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, DELETED_NO_WALLET);
             }
+        } else if (req.getMethod() == IssueCompensation.Method.CASH) {
+            recipient = req.getRecipientName() == null ? "" : req.getRecipientName().strip();
+            if (recipient.isEmpty()) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Ghi tên người nhận tiền mặt");
+            if (recipient.length() > 120) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Tên người nhận tối đa 120 ký tự");
         } else {
             reference = req.getTransferReference() == null ? "" : req.getTransferReference().strip();
             if (reference.isEmpty()) throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Nhập mã giao dịch chuyển khoản");
@@ -117,6 +138,7 @@ public class IssueCompensationService {
         c.setNote(note);
         c.setTransferReference(reference);
         c.setProofAttachmentId(proof);
+        c.setRecipientName(recipient);
         c.setDecidedBy(me);
         c.setDecidedAt(now);
         compensations.saveAndFlush(c);
@@ -141,8 +163,10 @@ public class IssueCompensationService {
         after.put("amount", amount);
         after.put("method", req.getMethod().name());
         after.put("reference", reference == null ? "" : reference);
+        if (recipient != null) after.put("recipient", recipient);
         audit.user(AUDIT_ACTION, "issue_report", issueId.toString(), note, null, after);
 
+        if (req.isCloseInterrupted() && orderId != null) runs.dropInterruptedAfterRefund(orderId);
         notifyCustomer(r, c);
         return r;
     }
@@ -153,15 +177,39 @@ public class IssueCompensationService {
      */
     void requireWithinCap(IssueReport r, long amount) {
         if (r.getOrderId() == null) return;
-        long paid = payments.capturedTotal(r.getOrderId());
-        boolean laundry = r.getCategory() == IssueReport.Category.LAUNDRY;
-        int multiplier = laundry ? Math.max(1, store.settings().getLaundryCompensationMultiplier()) : 1;
-        long already = compensations.sumByOrderId(r.getOrderId());
-        long cap = Math.max(0, paid * multiplier - already);
+        Allowance a = allowance(r);
+        long cap = a.getRefundable();
         if (amount <= cap) return;
+        int multiplier = multiplier(r);
+        long already = a.getRefunded();
         String basis = multiplier > 1 ? multiplier + " × tiền đã trả của đơn" : "tiền đã trả của đơn";
         if (already > 0) basis += ", trừ " + Money.format(already) + " đã hoàn ở phiếu khác";
         throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Tối đa " + Money.format(cap) + " (" + basis + ")");
+    }
+
+    private int multiplier(IssueReport r) {
+        boolean laundry = r.getCategory() == IssueReport.Category.LAUNDRY;
+        return laundry ? Math.max(1, store.settings().getLaundryCompensationMultiplier()) : 1;
+    }
+
+    /** Đơn của phiếu đã hoàn bao nhiêu (mọi phiếu) và còn ghi được tối đa bao nhiêu; null khi phiếu không gắn đơn. */
+    Allowance allowance(IssueReport r) {
+        if (r.getOrderId() == null) return null;
+        long already = compensations.sumByOrderId(r.getOrderId());
+        return new Allowance(already, Math.max(0, payments.capturedTotal(r.getOrderId()) * multiplier(r) - already));
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    static final class Allowance {
+        private final long refunded;
+        private final long refundable;
+
+        Allowance(long refunded, long refundable) {
+            this.refunded = refunded;
+            this.refundable = refundable;
+        }
     }
 
     /** Khách có tài khoản được báo; khách kiosk chỉ có số điện thoại, cửa hàng tự liên hệ. */
@@ -171,6 +219,10 @@ public class IssueCompensationService {
             notifications.enqueue(Notification.Type.COMPENSATION_CREDITED, r.getOrderId(), r.getReporterId(),
                     "Cửa hàng đã cộng " + Money.format(c.getAmount()) + " vào ví",
                     c.getNote(), null, "issue-compensation:" + c.getId());
+        } else if (c.getMethod() == IssueCompensation.Method.CASH) {
+            notifications.enqueue(Notification.Type.ISSUE_UPDATED, r.getOrderId(), r.getReporterId(),
+                    "Cửa hàng đã hoàn " + Money.format(c.getAmount()) + " tiền mặt",
+                    "Người nhận: " + c.getRecipientName() + ". " + c.getNote(), null, "issue-compensation:" + c.getId());
         } else {
             notifications.enqueue(Notification.Type.ISSUE_UPDATED, r.getOrderId(), r.getReporterId(),
                     "Cửa hàng đã chuyển khoản " + Money.format(c.getAmount()),

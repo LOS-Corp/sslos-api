@@ -5,6 +5,7 @@ import com.laundry.machine.Machine;
 import com.laundry.machine.MachineAvailabilityChanged;
 import com.laundry.machine.MachineRepository;
 import com.laundry.notification.NotificationService;
+import com.laundry.order.ReassignmentService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
@@ -31,6 +32,7 @@ public class BoardFaultListener {
     private final ApplicationEventPublisher publisher;
     private final Clock clock;
     private final NotificationService notifications;
+    private final ReassignmentService reassignment;
 
     @EventListener
     @Order(Ordered.LOWEST_PRECEDENCE)
@@ -42,7 +44,7 @@ public class BoardFaultListener {
         if (!seen.isPresent() || !seen.get().inService()) return;
         Machine m = machines.lock(e.getMachineId()).get();
         if (!m.inService()) return;
-        String error = e.getBody().path("error").asString("");
+        String error = BoardErrors.text(e.getBody().path("error").asString(""));
         String reason = "Máy tự báo lỗi" + (error.isBlank() ? "" : ": " + error);
         m.setAdminStatus(Machine.AdminStatus.ERROR);
         m.requireRetest(clock.instant());
@@ -50,7 +52,8 @@ public class BoardFaultListener {
         m.setStatusChangedAt(clock.instant());
         audit.system("MACHINE_STATUS_CHANGED", "machine", m.getId().toString(), reason,
                 Map.of("status", "ACTIVE"), Map.of("status", "ERROR"));
-        publisher.publishEvent(new MachineAvailabilityChanged(m.getId(), false, "Máy " + m.getCode() + " báo lỗi"));
-        notifications.machineFault(m, error, "Máy đã ngừng nhận khách, cần kiểm tra rồi chạy self-test.");
+        publisher.publishEvent(MachineAvailabilityChanged.boardFault(m.getId(), "Máy " + m.getCode() + " báo lỗi"));
+        notifications.machineFault(m, error, "Máy đã ngừng nhận khách, cần kiểm tra rồi chạy self-test."
+                + reassignment.faultHoldSummary(m.getId()));
     }
 }

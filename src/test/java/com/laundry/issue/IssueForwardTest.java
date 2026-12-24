@@ -47,7 +47,8 @@ class IssueForwardTest {
     private final AuditLogRepository logs = mock(AuditLogRepository.class);
     private final IssueControllers.IssueWorkflow workflow = new IssueControllers.IssueWorkflow(issues, notifications, audit, Clock.systemUTC());
     private final IssueControllers.IssueViews views = new IssueControllers.IssueViews(mock(MachineRepository.class),
-            mock(OrderRepository.class), mock(UserRepository.class), mock(KioskRepository.class), logs, mock(IssueCompensationRepository.class), new ObjectMapper());
+            mock(OrderRepository.class), mock(UserRepository.class), mock(KioskRepository.class), logs, mock(IssueCompensationRepository.class), new ObjectMapper(), mock(IssueCompensationService.class),
+            mock(com.laundry.order.OrderLegRepository.class));
 
     private static void login(Role role) {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -15,6 +16,13 @@ class LaundryQuoteWeightTest {
         assertThatThrownBy(() -> LaundryService.ensureGroupsWithinWeight(new BigDecimal("4"), new BigDecimal("7.00")))
                 .isInstanceOf(BusinessException.class)
                 .hasMessage("Các nhóm theo kg cộng lại 7 kg, nhiều hơn số đã cân 4 kg");
+    }
+
+    @Test
+    void theQuoteNoticeWritesKilogramsTheVietnameseWay() {
+        // HT4-19: tin báo giá từng ghi "4.5 kg".
+        assertThat(LaundryService.weightText(new BigDecimal("4.50"))).isEqualTo("4,5 kg, ");
+        assertThat(LaundryService.weightText(BigDecimal.ZERO)).isEmpty();
     }
 
     @Test

@@ -1,11 +1,12 @@
 package com.laundry.wallet;
 
+import com.laundry.attachment.AttachmentController;
+import com.laundry.attachment.AttachmentService;
 import com.laundry.common.PageResponse;
 import com.laundry.security.Actor;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -13,8 +14,10 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.core.io.Resource;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -24,6 +27,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -145,8 +149,10 @@ public final class WalletControllers {
     @EqualsAndHashCode
     @ToString
     public static final class WithdrawBody {
-        @Min(10_000)
-        private final long amount;
+        /** Bỏ trống được khi {@link #withdrawAll}; WithdrawalService kiểm mức tối thiểu. */
+        private final Long amount;
+        /** Rút toàn bộ số dư (HT8-05); null như false (client cũ). */
+        private final Boolean withdrawAll;
         @NotBlank
         @Size(max = 10)
         private final String bankBin;
@@ -159,8 +165,9 @@ public final class WalletControllers {
         @Size(max = 120)
         private final String accountName;
 
-        public WithdrawBody(long amount, String bankBin, String bankName, String accountNumber, String accountName) {
+        public WithdrawBody(Long amount, Boolean withdrawAll, String bankBin, String bankName, String accountNumber, String accountName) {
             this.amount = amount;
+            this.withdrawAll = withdrawAll;
             this.bankBin = bankBin;
             this.bankName = bankName;
             this.accountNumber = accountNumber;
@@ -202,6 +209,7 @@ public final class WalletControllers {
         private final WalletService wallets;
         private final WalletTransactionRepository ledger;
         private final WithdrawalService withdrawals;
+        private final AttachmentService attachments;
 
         @GetMapping("/api/wallet")
         public WalletView wallet() {
@@ -224,15 +232,22 @@ public final class WalletControllers {
 
         @PostMapping("/api/wallet/withdrawals")
         @ResponseStatus(HttpStatus.CREATED)
-        @Operation(summary = "Yêu cầu rút ví về ngân hàng; số tiền bị giữ ngay")
+        @Operation(summary = "Yêu cầu rút ví về ngân hàng (từ 10.000 đ, hoặc withdrawAll = toàn bộ số dư); số tiền bị giữ ngay")
         public WithdrawalView withdraw(@Valid @RequestBody WithdrawBody body) {
-            return WithdrawalView.of(withdrawals.request(Actor.userId(), new WithdrawalService.Request(body.getAmount(),
+            return WithdrawalView.of(withdrawals.request(Actor.userId(), new WithdrawalService.Request(
+                    body.getAmount() == null ? 0 : body.getAmount(), Boolean.TRUE.equals(body.getWithdrawAll()),
                     body.getBankBin(), body.getBankName(), body.getAccountNumber(), body.getAccountName())));
         }
 
         @PostMapping("/api/wallet/withdrawals/{id}/cancel")
         public WithdrawalView cancel(@PathVariable UUID id) {
             return WithdrawalView.of(withdrawals.cancel(Actor.userId(), id));
+        }
+
+        @GetMapping("/api/wallet/withdrawals/{id}/proof")
+        @Operation(summary = "Biên lai chuyển khoản cửa hàng đính kèm cho yêu cầu rút của tôi")
+        public ResponseEntity<Resource> proof(@PathVariable UUID id) {
+            return AttachmentController.stream(attachments, withdrawals.proof(Actor.userId(), id));
         }
     }
 
@@ -243,7 +258,7 @@ public final class WalletControllers {
         private final WithdrawalService withdrawals;
 
         @GetMapping("/api/owner/withdrawals")
-        public PageResponse<WithdrawalView> list(@RequestParam(defaultValue = "PENDING") WalletWithdrawal.Status status,
+        public PageResponse<WithdrawalView> list(@RequestParam(defaultValue = "PENDING") Set<WalletWithdrawal.Status> status,
                                                  @RequestParam(defaultValue = "0") int page,
                                                  @RequestParam(defaultValue = "50") int size) {
             return PageResponse.of(withdrawals.byStatus(status, page, size), TO_WITHDRAWAL_VIEW);

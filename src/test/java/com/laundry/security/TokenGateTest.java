@@ -32,6 +32,7 @@ class TokenGateTest {
     final JwtService jwt = new JwtService("0123456789abcdef0123456789abcdef-test", "laundry", 900, clock);
     String status = "ACTIVE";
     int version = 0;
+    boolean mustChange = false;
 
     TokenGateTest() throws Exception {
         when(jdbc.query(anyString(), any(RowMapper.class), eq(userId))).thenAnswer(inv -> {
@@ -39,6 +40,7 @@ class TokenGateTest {
             ResultSet rs = mock(ResultSet.class);
             when(rs.getString("status")).thenReturn(status);
             when(rs.getInt("token_version")).thenReturn(version);
+            when(rs.getBoolean("must_change_password")).thenReturn(mustChange);
             return List.of(mapper.mapRow(rs, 0));
         });
     }
@@ -76,6 +78,17 @@ class TokenGateTest {
         gate.onSessionsEnded(new SessionsEndedEvent(userId));
         assertThat(gate.accepts(user(0))).isFalse();
         assertThat(gate.accepts(user(1))).isTrue();
+    }
+
+    /** HT8-12: đổi mật khẩu xong (kèm chấm dứt phiên cũ) thì hết bị chặn ngay, không chờ cache. */
+    @Test
+    void mustChangePasswordFollowsTheAccount() {
+        mustChange = true;
+        assertThat(gate.accepts(user(0))).isTrue();
+        assertThat(gate.mustChangePassword(user(0))).isTrue();
+        mustChange = false;
+        gate.onSessionsEnded(new SessionsEndedEvent(userId));
+        assertThat(gate.mustChangePassword(user(0))).isFalse();
     }
 
     @Test

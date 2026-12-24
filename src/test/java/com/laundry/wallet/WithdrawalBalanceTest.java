@@ -95,6 +95,34 @@ class WithdrawalBalanceTest {
         verify(walletRepo, never()).lock(any());
     }
 
+    /** HT8-05: rút toàn bộ số dư thì không áp mức tối thiểu, số tiền là đúng số dư lúc tạo yêu cầu. */
+    @Test
+    void withdrawAllTakesTheExactBalanceEvenBelowTheMinimum() {
+        wallet.setBalance(3_500);
+        WalletWithdrawal w = service.request(userId,
+                new WithdrawalService.Request(0, true, "970436", "Vietcombank", "0123456789", "nguyen van a"));
+        assertThat(w.getAmount()).isEqualTo(3_500);
+        assertThat(wallet.getBalance()).isZero();
+        assertThat(wallet.getHeldBalance()).isEqualTo(3_500);
+        assertThatThrownBy(() -> service.request(userId,
+                new WithdrawalService.Request(0, true, "970436", "Vietcombank", "0123456789", "nguyen van a")))
+                .hasMessage("Ví không còn tiền để rút");
+    }
+
+    /** HT6-07: câu báo theo đúng việc đã xảy ra với yêu cầu. */
+    @Test
+    void handlingAClosedRequestSaysWhatHappened() {
+        WalletWithdrawal w = service.request(userId, req(15_000));
+        when(withdrawals.lock(w.getId())).thenReturn(Optional.of(w));
+        service.cancel(userId, w.getId());
+        assertThatThrownBy(() -> service.reject(w.getId(), "Sai tài khoản")).hasMessage("Khách đã tự hủy yêu cầu này");
+        assertThatThrownBy(() -> service.cancel(userId, w.getId())).hasMessage("Bạn đã hủy yêu cầu này rồi");
+        w.setStatus(WalletWithdrawal.Status.REJECTED);
+        assertThatThrownBy(() -> service.reject(w.getId(), "Sai tài khoản")).hasMessage("Yêu cầu này đã bị từ chối");
+        w.setStatus(WalletWithdrawal.Status.COMPLETED);
+        assertThatThrownBy(() -> service.cancel(userId, w.getId())).hasMessage("Yêu cầu này đã được chuyển tiền");
+    }
+
     /** Khách hủy yêu cầu đang chờ: tiền giữ trả lại số dư. */
     @Test
     void cancellingAPendingWithdrawalReleasesTheHeldMoney() {

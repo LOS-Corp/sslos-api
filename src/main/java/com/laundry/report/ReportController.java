@@ -42,7 +42,7 @@ import java.util.UUID;
 /**
  * Chủ cửa hàng: báo cáo doanh thu, hiệu suất máy; danh sách giao dịch.
  * Doanh thu gộp = tiền thực nhận (payments CAPTURED, theo received_at). Thực thu = gộp − hoàn tiền / bồi thường chủ cửa
- * hàng ghi trên phiếu báo lỗi (issue_compensations, theo decided_at, cả cộng ví lẫn chuyển khoản tay).
+ * hàng ghi trên phiếu báo lỗi (issue_compensations, theo decided_at, mọi cách trả).
  */
 @RestController
 @RequiredArgsConstructor
@@ -67,6 +67,10 @@ public class ReportController {
     public static final class Totals {
         private final long machineRevenueVnd;
         private final long grossVnd;
+        /** Giảm giá của các đơn có khoản thu đầu tiên trong kỳ, trừ đơn hủy / không đến (HT7-01). */
+        private final long discountVnd;
+        /** Giá niêm yết = {@link #grossVnd} + {@link #discountVnd}. */
+        private final long listedVnd;
         private final long runs;
         private final long washRuns;
         private final long dryRuns;
@@ -78,12 +82,17 @@ public class ReportController {
         private final long averageOrderVnd;
         /** Số đơn có ít nhất một khoản tiền về trong kỳ (cùng cách đếm với bảng theo dịch vụ). */
         private final long paidOrders;
-        /** Hoàn tiền / bồi thường ghi trong kỳ (theo ngày quyết định), cả cộng ví lẫn chuyển khoản tay. */
+        /** Hoàn tiền / bồi thường ghi trong kỳ (theo ngày quyết định), mọi cách trả. */
         private final long compensationVnd;
+        /** Phần của {@link #compensationVnd} trả bằng tiền mặt. */
+        private final long cashCompensationVnd;
         /** Thực thu = {@link #grossVnd} − {@link #compensationVnd}; có thể âm khi kỳ chỉ có khoản hoàn. */
         private final long netVnd;
 
-        public Totals(long machineRevenueVnd, long grossVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd, long paidOrders, long compensationVnd) {
+        public Totals(long machineRevenueVnd, long grossVnd, long runs, long washRuns, long dryRuns, long orders, long completedOrders, long cancelledOrders, long noShowOrders, long averageOrderVnd, long paidOrders, long compensationVnd, long cashCompensationVnd, long discountVnd) {
+            this.discountVnd = discountVnd;
+            this.listedVnd = grossVnd + discountVnd;
+            this.cashCompensationVnd = cashCompensationVnd;
             this.machineRevenueVnd = machineRevenueVnd;
             this.grossVnd = grossVnd;
             this.runs = runs;
@@ -106,10 +115,13 @@ public class ReportController {
     public static final class DayRow {
         private final LocalDate date;
         private final long grossVnd;
+        /** Như {@link Totals#getDiscountVnd()}. */
+        private final long discountVnd;
         private final long runs;
         private final long orders;
 
-        public DayRow(LocalDate date, long grossVnd, long runs, long orders) {
+        public DayRow(LocalDate date, long grossVnd, long discountVnd, long runs, long orders) {
+            this.discountVnd = discountVnd;
             this.date = date;
             this.grossVnd = grossVnd;
             this.runs = runs;
@@ -143,10 +155,14 @@ public class ReportController {
         private final long runs;
         private final long runMinutes;
         private final long revenueVnd;
+        /** Lượt bị gián đoạn hoặc bỏ dở; đã nằm trong {@link #runs}. */
         private final long interrupted;
+        /** Mẻ giặt hộ; đã nằm trong {@link #runs}, không có giá theo lượt. */
+        private final long assistedRuns;
         private final double utilizationPercent;
 
-        public MachineRow(UUID machineId, String code, String displayName, String type, long runs, long runMinutes, long revenueVnd, long interrupted, double utilizationPercent) {
+        public MachineRow(UUID machineId, String code, String displayName, String type, long runs, long runMinutes, long revenueVnd, long interrupted, long assistedRuns, double utilizationPercent) {
+            this.assistedRuns = assistedRuns;
             this.machineId = machineId;
             this.code = code;
             this.displayName = displayName;
@@ -261,10 +277,17 @@ public class ReportController {
                         }
                     }
                 }, tz, a, b);
+        jdbc.query("select (first_paid at time zone ?)::date, sum(discount_amount) from " + DISCOUNTS + "\n"
+                + "where first_paid >= ? and first_paid < ? group by 1\n", (RowCallbackHandler) rs -> {
+            long[] v = days.get(rs.getObject(1, LocalDate.class));
+            if (v != null) {
+                v[1] = rs.getLong(2);
+            }
+        }, tz, a, b);
         List<DayRow> daily = new ArrayList<>();
         for (Map.Entry<LocalDate, long[]> e : days.entrySet()) {
             long[] v = e.getValue();
-            daily.add(new DayRow(e.getKey(), v[0], v[2], v[3]));
+            daily.add(new DayRow(e.getKey(), v[0], v[1], v[2], v[3]));
         }
 
         List<ServiceRow> serviceRows = jdbc.query("select o.service, coalesce(sum(p.amount), 0), count(distinct o.id)"
@@ -288,10 +311,10 @@ public class ReportController {
         final long openMinutes = openMinutes(start, end);
         List<MachineRow> byMachine = jdbc.query("select m.id, m.code, m.display_name, m.machine_type,\n"
                 + "       count(runs.id) filter (where runs.started_at is not null),\n"
-                + "       coalesce(sum(extract(epoch from (coalesce(runs.finished_at, least(runs.expected_end_at, now())) - runs.started_at)) / 60)\n"
-                + "                filter (where runs.started_at is not null), 0)::bigint,\n"
-                + "       coalesce(sum(runs.price_amount) filter (where runs.status in ('RUNNING', 'AWAITING_UNLOAD', 'DONE')), 0),\n"
-                + "       count(runs.id) filter (where runs.status = 'INTERRUPTED')\n"
+                + "       coalesce(sum(" + ReportSql.RUN_SECONDS + "), 0) / 60,\n"
+                + "       coalesce(sum(" + ReportSql.RUN_VALUE + "), 0),\n"
+                + "       count(runs.id) filter (where " + ReportSql.STOPPED_EARLY + "),\n"
+                + "       count(runs.id) filter (where runs.assisted)\n"
                 + "from machines m\n"
                 + "left join " + RUNS + " on runs.machine_id = m.id and runs.started_at >= ? and runs.started_at < ?\n"
                 + "where m.admin_status <> 'RETIRED' or runs.id is not null\n"
@@ -299,9 +322,9 @@ public class ReportController {
                 + "order by m.machine_type desc, m.display_order, m.code\n", new RowMapper<MachineRow>() {
             @Override
             public MachineRow mapRow(ResultSet rs, int rowNum) throws SQLException {
-                long minutes = Math.max(0, rs.getLong(6));
+                long minutes = Math.round(rs.getDouble(6));
                 return new MachineRow(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), rs.getString(4),
-                        rs.getLong(5), minutes, rs.getLong(7), rs.getLong(8), percent(minutes, openMinutes));
+                        rs.getLong(5), minutes, rs.getLong(7), rs.getLong(8), rs.getLong(9), percent(minutes, openMinutes));
             }
         }, a, b);
 
@@ -324,6 +347,10 @@ public class ReportController {
     }
 
     private static final String RUNS = ReportSql.RUNS;
+    /** Mỗi đơn dùng mã giảm giá một dòng, theo lúc thu khoản đầu tiên; đơn hủy / không đến thì chưa bán gì nên không tính. */
+    private static final String DISCOUNTS = "(select o.discount_amount, min(p.received_at) as first_paid\n"
+            + "  from orders o join payments p on p.order_id = o.id and p.status = 'CAPTURED'\n"
+            + "  where o.discount_amount > 0 and o.status not in ('CANCELLED', 'NO_SHOW', 'EXPIRED') group by o.id, o.discount_amount) discounts";
 
     private Totals totals(Timestamp a, Timestamp b) {
         return jdbc.queryForObject("select (select coalesce(sum(amount), 0) from payments where status = 'CAPTURED' and received_at >= ? and received_at < ?),\n"
@@ -334,7 +361,9 @@ public class ReportController {
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'CANCELLED'),\n"
                 + "       (select count(*) from orders where created_at >= ? and created_at < ? and status = 'NO_SHOW'),\n"
                 + "       (select count(distinct order_id) from payments where status = 'CAPTURED' and order_id is not null and received_at >= ? and received_at < ?),\n"
-                + "       (select coalesce(sum(amount), 0) from issue_compensations where decided_at >= ? and decided_at < ?)\n",
+                + "       (select coalesce(sum(amount), 0) from issue_compensations where decided_at >= ? and decided_at < ?),\n"
+                + "       (select coalesce(sum(amount), 0) from issue_compensations where method = 'CASH' and decided_at >= ? and decided_at < ?),\n"
+                + "       (select coalesce(sum(discount_amount), 0) from " + DISCOUNTS + " where first_paid >= ? and first_paid < ?)\n",
                 new RowMapper<Totals>() {
                     @Override
                     public Totals mapRow(ResultSet rs, int rowNum) throws SQLException {
@@ -345,9 +374,9 @@ public class ReportController {
                         long paidOrders = rs.getLong(8);
                         return new Totals(gross, gross, wash + dry, wash, dry, orders,
                                 rs.getLong(5), rs.getLong(6), rs.getLong(7), averagePerPaidOrder(gross, paidOrders), paidOrders,
-                                rs.getLong(9));
+                                rs.getLong(9), rs.getLong(10), rs.getLong(11));
                     }
-                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
+                }, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b, a, b);
     }
 
     /**
@@ -398,6 +427,76 @@ public class ReportController {
         Double machines = jdbc.queryForObject(
                 "select avg(cycle_minutes) from machines where admin_status = 'ACTIVE'", Double.class);
         return machines == null ? 45 : machines;
+    }
+
+    // ==================================================================================
+    // Hoàn tiền / bồi thường
+    // ==================================================================================
+
+    /** Một khoản hoàn / bồi thường trong kỳ (HT6-12). */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class CompensationRow {
+        private final UUID id;
+        private final UUID issueId;
+        /** Mã phiếu 6 ký tự khách đọc được. */
+        private final String issueReference;
+        private final UUID orderId;
+        private final String orderCode;
+        private final long amountVnd;
+        private final String method;
+        private final String transferReference;
+        private final String recipientName;
+        private final String note;
+        private final String decidedByName;
+        private final Instant decidedAt;
+
+        public CompensationRow(UUID id, UUID issueId, UUID orderId, String orderCode, long amountVnd, String method, String transferReference, String recipientName, String note, String decidedByName, Instant decidedAt) {
+            this.id = id;
+            this.issueId = issueId;
+            this.issueReference = issueId.toString().substring(0, 6).toUpperCase();
+            this.orderId = orderId;
+            this.orderCode = orderCode;
+            this.amountVnd = amountVnd;
+            this.method = method;
+            this.transferReference = transferReference;
+            this.recipientName = recipientName;
+            this.note = note;
+            this.decidedByName = decidedByName;
+            this.decidedAt = decidedAt;
+        }
+    }
+
+    @GetMapping("/api/owner/reports/compensations")
+    @Operation(summary = "Từng khoản hoàn tiền / bồi thường ghi trong [from, to], mới trước; tổng khớp compensationVnd của báo cáo doanh thu")
+    @Transactional(readOnly = true)
+    public PageResponse<CompensationRow> compensations(@RequestParam(required = false) LocalDate from,
+                                                       @RequestParam(required = false) LocalDate to,
+                                                       @RequestParam(defaultValue = "0") int page,
+                                                       @RequestParam(defaultValue = "50") int size) {
+        ZoneId zone = store.settings().zone();
+        LocalDate end = to != null ? to : LocalDate.ofInstant(clock.instant(), zone);
+        LocalDate start = from != null ? from : end.minusDays(DEFAULT_DAYS - 1);
+        if (end.isBefore(start) || ChronoUnit.DAYS.between(start, end) >= MAX_DAYS) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khoảng ngày không hợp lệ (tối đa " + MAX_DAYS + " ngày)");
+        }
+        Timestamp a = ts(start, zone);
+        Timestamp b = ts(end.plusDays(1), zone);
+        int limit = Math.min(Math.max(size, 1), 200);
+        int number = Math.max(page, 0);
+        Long total = jdbc.queryForObject("select count(*) from issue_compensations where decided_at >= ? and decided_at < ?", Long.class, a, b);
+        List<CompensationRow> rows = jdbc.query("select c.id, c.issue_id, r.order_id, o.code, c.amount, c.method, c.transfer_reference,\n"
+                + "       c.recipient_name, c.note, u.full_name, c.decided_at\n"
+                + "from issue_compensations c join issue_reports r on r.id = c.issue_id\n"
+                + "left join orders o on o.id = r.order_id left join users u on u.id = c.decided_by\n"
+                + "where c.decided_at >= ? and c.decided_at < ? order by c.decided_at desc, c.id limit ? offset ?",
+                (rs, n) -> new CompensationRow(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
+                        rs.getString(4), rs.getLong(5), rs.getString(6), rs.getString(7), rs.getString(8), rs.getString(9),
+                        rs.getString(10), rs.getTimestamp(11).toInstant()),
+                a, b, limit, (long) number * limit);
+        long count = total == null ? 0 : total;
+        return new PageResponse<>(rows, number, limit, count, (int) ((count + limit - 1) / limit));
     }
 
     // ==================================================================================

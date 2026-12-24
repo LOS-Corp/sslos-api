@@ -24,8 +24,8 @@ import java.util.UUID;
 @Setter
 public class IssueCompensation extends AssignedIdEntity<UUID> {
 
-    /** WALLET: cộng vào ví tài khoản người gửi. BANK_TRANSFER: chủ cửa hàng tự chuyển khoản ngoài hệ thống. */
-    public enum Method { WALLET, BANK_TRANSFER }
+    /** WALLET: cộng vào ví tài khoản người gửi. BANK_TRANSFER: chủ cửa hàng tự chuyển khoản ngoài hệ thống. CASH: trả tiền mặt tại cửa hàng (V55). */
+    public enum Method { WALLET, BANK_TRANSFER, CASH }
 
     @Id
     private UUID id = UUID.randomUUID();
@@ -36,6 +36,8 @@ public class IssueCompensation extends AssignedIdEntity<UUID> {
     private String note;
     private String transferReference;
     private UUID proofAttachmentId;
+    /** Người nhận tiền mặt; chỉ có với {@link Method#CASH}. */
+    private String recipientName;
     private UUID decidedBy;
     private Instant decidedAt;
 }

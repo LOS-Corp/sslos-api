@@ -47,6 +47,10 @@ public class AuthFilter extends OncePerRequestFilter {
             Actor.User user = jwtService.parse(header.substring(7).trim());
             // Tài khoản bị khóa, hoặc token cấp trước lần đổi mật khẩu / đăng xuất / đổi vai trò: coi như chưa đăng nhập.
             if (user != null && tokenGate.accepts(user)) {
+                if (!allowedBeforePasswordChange(request) && tokenGate.mustChangePassword(user)) {
+                    SecurityConfig.write(mapper, request, response, ErrorCode.PASSWORD_CHANGE_REQUIRED);
+                    return;
+                }
                 List<SimpleGrantedAuthority> authorities = new ArrayList<>();
                 for (Role role : user.getRoles()) {
                     authorities.add(new SimpleGrantedAuthority(role.authority()));
@@ -74,5 +78,15 @@ public class AuthFilter extends OncePerRequestFilter {
             }
         }
         chain.doFilter(request, response);
+    }
+
+    /**
+     * Việc làm được khi chưa đổi mật khẩu người khác đặt (HT8-12): các lệnh /api/auth (đổi mật khẩu, đăng xuất, làm mới phiên),
+     * xem hồ sơ, và đường công khai vốn không cần đăng nhập.
+     */
+    private static boolean allowedBeforePasswordChange(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        return path.startsWith("/api/auth/") || path.startsWith("/api/public/")
+                || (path.equals("/api/me") && "GET".equals(request.getMethod()));
     }
 }

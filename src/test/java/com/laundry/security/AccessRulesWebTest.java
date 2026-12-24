@@ -67,6 +67,23 @@ class AccessRulesWebTest {
         mvc.perform(req).andExpect(status().is(status));
     }
 
+    /** HT8-12: mật khẩu do người khác đặt thì chỉ đổi mật khẩu, xem hồ sơ, đăng xuất được. */
+    @Test
+    void mustChangePasswordBlocksEverythingElse() throws Exception {
+        Actor.User staff = new Actor.User(UUID.randomUUID(), "s@x.vn", java.util.Set.of(Role.STAFF), 0);
+        org.mockito.Mockito.when(jwt.parse("t")).thenReturn(staff);
+        org.mockito.Mockito.when(tokenGate.accepts(staff)).thenReturn(true);
+        org.mockito.Mockito.when(tokenGate.mustChangePassword(staff)).thenReturn(true);
+        mvc.perform(get("/api/staff/probe").header("Authorization", "Bearer t")).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PASSWORD_CHANGE_REQUIRED"))
+                .andExpect(jsonPath("$.message").value("Mật khẩu của bạn vừa được đặt bởi quản trị viên. Hãy đổi mật khẩu để tiếp tục"));
+        expect(get("/api/me").header("Authorization", "Bearer t"), 404); // Probe không có /api/me: qua được bộ lọc
+        expect(post("/api/auth/reset-password/check").header("Authorization", "Bearer t"), 200);
+        expect(get("/api/public/probe").header("Authorization", "Bearer t"), 200);
+        org.mockito.Mockito.when(tokenGate.mustChangePassword(staff)).thenReturn(false);
+        expect(get("/api/staff/probe").header("Authorization", "Bearer t"), 200);
+    }
+
     @Test
     void anonymousMayCallPublicEndpointsAndPaymentWebhook() throws Exception {
         expect(get("/api/public/probe"), 200);

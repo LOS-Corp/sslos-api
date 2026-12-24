@@ -30,7 +30,7 @@ class LockerStatusTest {
     private final LockerAssignmentRepository assignments = mock(LockerAssignmentRepository.class);
     private final AuditService audit = mock(AuditService.class);
     private final LockerAdminController controller = new LockerAdminController(lockers, compartments, audit,
-            mock(DeviceCommandService.class), assignments, mock(BookingSupport.class), mock(RealtimePublisher.class));
+            mock(DeviceCommandService.class), assignments, mock(BookingSupport.class), mock(RealtimePublisher.class), mock(org.springframework.jdbc.core.JdbcTemplate.class));
     private final Locker locker = new Locker();
     private final LockerCompartment first = new LockerCompartment();
 

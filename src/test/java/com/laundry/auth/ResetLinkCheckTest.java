@@ -35,7 +35,7 @@ class ResetLinkCheckTest {
             mock(WalletService.class), mock(AuditService.class), clock, mock(ApplicationEventPublisher.class));
     final AuthService auth = new AuthService(users, userService, mock(RefreshTokenRepository.class), resetTokens,
             encoder, new JwtService("0123456789abcdef0123456789abcdef-test", "laundry", 900, clock), mock(EmailSender.class),
-            mock(LoginEventService.class), mock(EmailVerificationService.class), clock);
+            mock(LoginEventService.class), mock(EmailVerificationService.class), mock(com.laundry.audit.AuditService.class), clock);
 
     ResetLinkCheckTest() {
         when(resetTokens.findByTokenHash(anyString())).thenReturn(Optional.empty());

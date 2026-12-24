@@ -38,10 +38,12 @@ class CheckInWindowTest {
     final OrderRepository orders = mock(OrderRepository.class);
     final BookingSupport support = mock(BookingSupport.class);
     final ActivationService activation = mock(ActivationService.class);
+    final ReassignmentService reassignment = mock(ReassignmentService.class);
     final CheckInService checkIn = new CheckInService(orders, mock(MachineRepository.class), mock(UserRepository.class), support,
-            activation, mock(ReassignmentService.class), mock(PaymentService.class), mock(DeviceCommandService.class),
+            activation, reassignment, mock(PaymentService.class), mock(DeviceCommandService.class),
             mock(AuditService.class), mock(FoundItemRepository.class), mock(FoundItemLocker.class), mock(OrderEventLog.class), mock(DrumCheckService.class), clock,
-            com.laundry.machine.TestPricing.flat(), new com.laundry.assisted.LockerCodeThrottle(clock));
+            com.laundry.machine.TestPricing.flat(), new com.laundry.assisted.LockerCodeThrottle(clock),
+            com.laundry.issue.TestRefunds.saying(""));
 
     final Order o = new Order();
     final OrderLeg leg = new OrderLeg();
@@ -80,6 +82,19 @@ class CheckInWindowTest {
         CheckInService.Result r = checkIn.staffActivate(o.getId(), "Kiosk lỗi, khách tới quầy");
         assertThat(r.getOutcome()).isEqualTo(CheckInService.Outcome.CHECKIN_CLOSED);
         assertThat(leg.getStatus()).isEqualTo(OrderLeg.Status.SCHEDULED);
+        verify(activation, never()).activate(any(), any(), any(), any(), any(), anyInt());
+    }
+
+    /** L1-04: khách đã tới và chờ dọn lồng, hạn giữ vừa hết mà đơn chưa kịp đóng: không nói khách hết giờ check-in. */
+    @Test
+    void anOrderHeldForTheDrumIsClosingNotLate() {
+        o.setCheckinDeadlineAt(NOW.minusSeconds(1));
+        o.setPaidAmount(20_000);
+        when(reassignment.heldForDrum(o, leg)).thenReturn(true);
+        CheckInService.Result r = checkIn.staffActivate(o.getId(), "Kiosk lỗi, khách tới quầy");
+        assertThat(r.getOutcome()).isEqualTo(CheckInService.Outcome.CLOSING);
+        assertThat(r.getMessage()).contains("Đã hết giờ chờ dọn lồng", "không tính vi phạm", "mã phiếu hoàn tiền")
+                .doesNotContain("check-in");
         verify(activation, never()).activate(any(), any(), any(), any(), any(), anyInt());
     }
 

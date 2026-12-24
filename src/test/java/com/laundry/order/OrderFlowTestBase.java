@@ -18,14 +18,17 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
 /**
- * Nền cho test luồng đơn trên PostgreSQL thật (chỉ giả lập bo điều khiển). Cần một PostgreSQL trống như
- * {@link com.laundry.ApplicationContextTest}; mỗi test tự hoàn tác dữ liệu.
+ * Nền cho test luồng đơn trên PostgreSQL thật (chỉ giả lập bo điều khiển); mỗi test tự hoàn tác dữ liệu.
+ * DB có sẵn máy của cửa hàng cũng chạy được: máy không do {@link #machine} tạo thì mất kết nối, nên không bao giờ được
+ * chọn làm máy thay thế.
  */
 @SpringBootTest(properties = {"app.mqtt.enabled=false", "app.jobs.enabled=false"})
 @Transactional
@@ -63,17 +66,24 @@ abstract class OrderFlowTestBase {
     UUID customer;
     MachineSwitchService.Requester who;
     Machine w1, w2, d1;
+    private final Set<UUID> ownMachines = new HashSet<>();
 
     @BeforeEach
     void setup() {
-        when(devices.isOnline(any())).thenReturn(true);
-        when(devices.link(any())).thenReturn(DeviceCommandService.Link.ONLINE);
+        ownMachinesOnline();
         when(devices.trySend(any(), any())).thenReturn(true);
         customer = anotherCustomer();
         who = new MachineSwitchService.Requester(customer, null);
         w1 = machine("G1W1", Machine.Type.WASHER, 30);
         w2 = machine("G1W2", Machine.Type.WASHER, 30);
         d1 = machine("G1D1", Machine.Type.DRYER, 40);
+    }
+
+    /** Chỉ máy do test tạo là có kết nối; máy có sẵn trong DB thì không. */
+    void ownMachinesOnline() {
+        when(devices.isOnline(any())).thenAnswer(i -> ownMachines.contains(i.<UUID>getArgument(0)));
+        when(devices.link(any())).thenAnswer(i -> ownMachines.contains(i.<UUID>getArgument(0))
+                ? DeviceCommandService.Link.ONLINE : DeviceCommandService.Link.LOST);
     }
 
     UUID anotherCustomer() {
@@ -93,7 +103,9 @@ abstract class OrderFlowTestBase {
         m.setCycleMinutes(cycle);
         m.setPriceVnd(30_000L);
         m.setDeploymentStatus(Machine.DeploymentStatus.ACTIVE);
-        return machines.saveAndFlush(m);
+        Machine saved = machines.saveAndFlush(m);
+        ownMachines.add(saved.getId());
+        return saved;
     }
 
     Instant in(int minutes) {

@@ -154,10 +154,17 @@ public class FoundItemLocker {
     String refusal(Order o, UUID machineId, boolean valuables) {
         if (o == null) return "Chưa rõ chủ đồ nên khách không tự mở ngăn được";
         if (valuables) return "Có vật dụng cá nhân: cất riêng ở quầy";
+        String owner = ownerRefusal(o, machineId);
+        return owner != null ? owner : allocator.foundItemRefusal();
+    }
+
+    /** Phần của {@link #refusal} chỉ xét đơn của chủ đồ, không xét tủ còn ngăn hay không (món đang nằm sẵn trong ngăn). */
+    String ownerRefusal(Order o, UUID machineId) {
         if (o.getService() == Order.Service.LAUNDRY) return "Đơn giặt hộ đã có ngăn tủ riêng";
         if (o.isOpen()) {
             for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
-                boolean unloadingHere = l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD && machineId.equals(l.getMachineId());
+                boolean unloadingHere = l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD && machineId != null
+                        && machineId.equals(l.getMachineId());
                 if (!unloadingHere && l.getStatus() != OrderLeg.Status.DONE && l.getStatus() != OrderLeg.Status.CANCELLED) {
                     return "Đơn " + o.getCode() + " còn lượt chưa xong: khách chỉ mở được ngăn sau khi đơn kết thúc";
                 }
@@ -165,8 +172,27 @@ public class FoundItemLocker {
         }
         Optional<LockerAssignment> other = assignments.findFirstByOrderIdAndPurposeAndActiveTrue(o.getId(),
                 LockerAssignment.Purpose.FOUND_ITEM);
-        if (other.isPresent()) return "Đơn " + o.getCode() + " đã có đồ ở ngăn " + label(other.get());
-        return allocator.foundItemRefusal();
+        return other.isPresent() ? "Đơn " + o.getCode() + " đã có đồ ở ngăn " + label(other.get()) : null;
+    }
+
+    /** Đổi chủ món đang ở ngăn: ngăn đi theo đơn mới, khách đơn cũ hết mở được. Gọi sau khi {@link #ownerRefusal} trả null. */
+    void changeOwner(LockerAssignment a, UUID orderId) {
+        a.setOrderId(orderId);
+        assignments.saveAndFlush(a);
+    }
+
+    /**
+     * HT5-05: vì sao chưa nhận được "Đã bỏ đồ"; null = nhận. Cùng phép kiểm cửa với đường khách ({@link LaundryService#doorRefusal}):
+     * chỉ khi tủ đang kết nối và công tắc cửa từng báo đóng. {@code stillThere}: nhân viên xác nhận đồ vẫn còn trong ngăn, không
+     * bắt mở lại, chỉ cần cửa không để mở.
+     */
+    String storeRefusal(LockerAssignment a, boolean stillThere) {
+        Optional<LockerCompartment> c = compartments.findById(a.getCompartmentId());
+        if (!c.isPresent() || c.get().getDoorSeenClosedAt() == null) return null;
+        LockerAllocator.Place place = allocator.place(a.getCompartmentId());
+        if (!devices.isLockerOnline(place.getLockerId())) return null;
+        if (stillThere && !Boolean.FALSE.equals(c.get().getDoorClosed())) return null;
+        return LaundryService.doorRefusal(c.get(), a, LockerAssignment.Purpose.FOUND_ITEM, place.label());
     }
 
     /** Giữ một ngăn cho món đồ, sau khi {@link #refusal} trả null. */

@@ -73,7 +73,7 @@ class RefreshReuseGraceTest {
             mock(AuditService.class), clock, mock(ApplicationEventPublisher.class));
     final AuthService auth = new AuthService(users, userService, refreshTokens, resetTokens,
             encoder, jwt, mock(EmailSender.class), mock(LoginEventService.class), mock(EmailVerificationService.class),
-            clock);
+            mock(com.laundry.audit.AuditService.class), clock);
     final User user = new User();
     /** "Bảng refresh_tokens" trong bộ nhớ, theo id. */
     final Map<UUID, RefreshToken> table = new LinkedHashMap<>();

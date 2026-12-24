@@ -140,6 +140,7 @@ public class UserService {
     @Transactional
     public UserView adminCreate(CreateUser body) {
         User u = create(body.getFullName(), body.getEmail(), body.getPhone(), body.getPassword(), body.getRoles());
+        u.setMustChangePassword(u.storeAccount());
         audit.user("USER_CREATED", "user", u.getId().toString(), "Tạo tài khoản " + u.getEmail(), null,
                 Map.of("roles", body.getRoles()));
         return UserView.of(u);
@@ -154,6 +155,8 @@ public class UserService {
         Set<Role> before = u.roleSet();
         u.getRoles().clear();
         u.getRoles().addAll(roles);
+        // Không còn vai trò cửa hàng thì thành tài khoản khách: khách không có màn bắt đổi mật khẩu.
+        if (!u.storeAccount()) u.setMustChangePassword(false);
         if (!before.equals(u.roleSet())) {
             // Quyền mới có hiệu lực ngay: token cũ còn mang vai trò cũ.
             endSessions(u);
@@ -184,13 +187,23 @@ public class UserService {
         return UserView.of(u);
     }
 
-    /** Quản trị viên đặt lại mật khẩu: mọi phiên đang mở của người đó bị đăng xuất. Không ghi mật khẩu vào nhật ký. */
+    /**
+     * Đặt lại mật khẩu cho tài khoản cửa hàng: mọi phiên đang mở của người đó bị đăng xuất, khóa đăng nhập tạm được gỡ
+     * (HT8-02), và lần đăng nhập tới phải đổi mật khẩu (HT8-12). Tài khoản khách thì từ chối: khách tự đặt mật khẩu qua liên
+     * kết trong email (AuthService.sendResetLink). Không ghi mật khẩu vào nhật ký.
+     */
     @Transactional
     public void adminResetPassword(UUID id, String password, String reason) {
         User u = editable(id);
+        if (!u.storeAccount()) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    "Khách tự đặt mật khẩu của mình. Dùng Gửi liên kết đặt lại mật khẩu cho tài khoản khách");
+        }
         UserDtos.requirePasswordFits(password);
         resetTokens.invalidateAll(id, clock.instant()); // liên kết "quên mật khẩu" đã gửi trước đó không dùng được nữa
         u.setPasswordHash(passwordEncoder.encode(password));
+        u.setPasswordChangedAt(clock.instant()); // gỡ khóa đăng nhập tạm (LoginThrottle)
+        u.setMustChangePassword(!id.equals(Actor.userIdOrNull())); // tự đặt cho chính mình thì mật khẩu không ai khác biết
         endSessions(u);
         audit.user("USER_PASSWORD_RESET", "user", id.toString(), Reasons.require(reason), null, null);
     }
@@ -224,18 +237,14 @@ public class UserService {
     // ---- Chủ cửa hàng: nhân viên ----
 
     @Transactional(readOnly = true)
-    public java.util.List<UserView> staff() {
-        Page<User> page = users.search(Role.STAFF, "", "", PageRequest.of(0, 200, Sort.by("fullName")));
-        java.util.List<UserView> views = new java.util.ArrayList<>();
-        for (User u : page) {
-            views.add(UserView.of(u));
-        }
-        return views;
+    public Page<User> staff() {
+        return users.search(Role.STAFF, "", "", PageRequest.of(0, 200, Sort.by("fullName")));
     }
 
     @Transactional
     public UserView ownerCreateStaff(UserDtos.CreateStaff body) {
         User u = create(body.getFullName(), body.getEmail(), body.getPhone(), body.getPassword(), EnumSet.of(Role.STAFF));
+        u.setMustChangePassword(true);
         audit.user("STAFF_CREATED", "user", u.getId().toString(), "Tạo tài khoản nhân viên " + u.getEmail(), null,
                 Map.of("roles", u.roleSet()));
         return UserView.of(u);
@@ -276,7 +285,9 @@ public class UserService {
         }
         User.Status before = u.getStatus();
         u.setStatus(status);
-        if (status != User.Status.ACTIVE) {
+        // Mở khóa cũng chấm dứt phiên cũ để TokenGate quên trạng thái "đã khóa" nó còn nhớ (HT8-04): không thì đăng nhập được
+        // rồi bị đá ra ngay trong 30 giây.
+        if (status != User.Status.ACTIVE || before != User.Status.ACTIVE) {
             endSessions(u);
         }
         audit.user("USER_STATUS_CHANGED", "user", id.toString(), Reasons.require(reason),

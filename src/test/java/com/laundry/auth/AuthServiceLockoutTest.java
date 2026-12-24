@@ -52,7 +52,7 @@ class AuthServiceLockoutTest {
             mock(WalletService.class), mock(AuditService.class), clock, mock(ApplicationEventPublisher.class));
     final AuthService auth = new AuthService(users, userService, mock(RefreshTokenRepository.class), resetTokens,
             encoder, new JwtService("0123456789abcdef0123456789abcdef-test", "laundry", 900, clock),
-            mock(EmailSender.class), loginEvents, mock(EmailVerificationService.class), clock);
+            mock(EmailSender.class), loginEvents, mock(EmailVerificationService.class), mock(com.laundry.audit.AuditService.class), clock);
 
     /** Lịch sử đăng nhập giả: ghi lại mọi lần record, recentFailures đọc từ đây như câu SQL thật. */
     final List<Object[]> events = new ArrayList<>();
@@ -78,6 +78,21 @@ class AuthServiceLockoutTest {
                             && !((Instant) e[2]).isBefore(since))
                     .map(e -> (Instant) e[2]).collect(Collectors.toList());
         });
+    }
+
+    /** HT8-02: quản trị viên đặt lại mật khẩu thì khóa đăng nhập tạm hết ngay, và người đó phải đổi mật khẩu (HT8-12). */
+    @Test
+    void adminResetLiftsTheLockAndAsksForANewPassword() {
+        user.setRoles(EnumSet.of(Role.STAFF));
+        when(users.findById(user.getId())).thenReturn(Optional.of(user));
+        failTimes(5);
+        assertThat(loginCode(PASSWORD)).isEqualTo(ErrorCode.TOO_MANY_REQUESTS);
+        userService.adminResetPassword(user.getId(), "MatKhau9", "Quên mật khẩu");
+        assertThat(user.isMustChangePassword()).isTrue();
+        clock.plusSeconds(1);
+        assertThat(loginCode("MatKhau9")).isNull();
+        auth.changePassword(user.getId(), "MatKhau9", "TuDat123", "ua", "1.1.1.1");
+        assertThat(user.isMustChangePassword()).isFalse();
     }
 
     private ErrorCode loginCode(String password) {
@@ -122,7 +137,8 @@ class AuthServiceLockoutTest {
         assertThat(loginCode("sai")).isEqualTo(ErrorCode.INVALID_CREDENTIALS);
         assertThatThrownBy(() -> auth.login(EMAIL, "sai", "ua", "1.1.1.1"))
                 .isInstanceOf(BusinessException.class)
-                .hasMessage(LoginThrottle.LOCKED_MESSAGE)
+                // Lần sai thứ năm lúc 10:00:40 giờ Việt Nam: khóa tới 10:15:40, giờ báo làm tròn lên phút.
+                .hasMessage("Bạn đã nhập sai quá nhiều lần. Thử lại sau 10:16, hoặc chọn Quên mật khẩu để đặt mật khẩu mới và vào ngay.")
                 .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS);
     }
 
@@ -168,15 +184,23 @@ class AuthServiceLockoutTest {
         assertThat(loginCode(PASSWORD)).isNull();
     }
 
+    /** HT8-01: email không có tài khoản bị khóa y như email thật, để không dò được email nào đã đăng ký. */
     @Test
-    void unknownEmailIsNeverThrottled() {
-        for (int i = 0; i < 8; i++) {
-            assertThatThrownBy(() -> auth.login("nobody@example.test", "sai", "ua", "1.1.1.1"))
+    void unknownEmailIsLockedTheSameWay() {
+        String unknown = "nobody@example.test";
+        List<Instant> tries = new ArrayList<>();
+        when(loginEvents.recentUnknownEmailFailures(eq(unknown), any(Instant.class))).thenAnswer(inv -> tries.stream()
+                .filter(t -> !t.isBefore(inv.getArgument(1))).collect(Collectors.toList()));
+        for (int i = 0; i < 5; i++) {
+            assertThatThrownBy(() -> auth.login(unknown, "sai", "ua", "1.1.1.1"))
                     .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.INVALID_CREDENTIALS);
+            tries.add(clock.instant());
+            clock.plusSeconds(10);
         }
-        verify(loginEvents, times(8)).record(isNull(), eq("nobody@example.test"),
-                eq(LoginEventService.Failure.UNKNOWN_EMAIL), any(), any());
-        verify(loginEvents, never()).recentFailures(any(), any());
+        assertThatThrownBy(() -> auth.login(unknown, "sai", "ua", "1.1.1.1"))
+                .hasMessageContaining("Thử lại sau 10:16")
+                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.TOO_MANY_REQUESTS);
+        verify(loginEvents).record(isNull(), eq(unknown), eq(LoginEventService.Failure.TOO_MANY_ATTEMPTS), any(), any());
     }
 
     @Test

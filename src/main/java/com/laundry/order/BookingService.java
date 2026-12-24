@@ -67,6 +67,8 @@ public class BookingService {
     private final com.laundry.device.DeviceCommandService devices;
     private final Clock clock;
     private final com.laundry.machine.PriceProfileService pricing;
+    private final com.laundry.issue.RefundTickets refunds;
+    private final DrumCheckService drums;
 
     public enum PayOption { DEPOSIT, FULL, BALANCE }
 
@@ -178,6 +180,13 @@ public class BookingService {
 
     @Transactional
     public WalkIn createWalkIn(UUID kioskId, Order.Service service, UUID washerId, UUID dryerId, String rawPhone) {
+        return createWalkIn(kioskId, service, washerId, dryerId, rawPhone, List.of());
+    }
+
+    /** {@code drumsSeenEmpty}: các máy khách vừa mở cửa xem và báo lồng trống ({@link DrumCheckService#seenEmptyBeforePaying}). */
+    @Transactional
+    public WalkIn createWalkIn(UUID kioskId, Order.Service service, UUID washerId, UUID dryerId, String rawPhone,
+                               java.util.Collection<UUID> drumsSeenEmpty) {
         // Bắt buộc: tra lại đơn khi mất vé, cửa hàng liên hệ khi máy lỗi, và gửi mã giảm giá check-out.
         if (rawPhone == null || rawPhone.isBlank()) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Nhập số điện thoại để đặt máy");
@@ -235,6 +244,9 @@ public class BookingService {
         createLegsWalkIn(o, chosen, immediate ? now : start, worstT, p, prices);
         events.record(o.getId(), "CREATED", null, Order.Status.HOLD, Map.of("channel", "KIOSK", "service", service,
                 "immediate", immediate, "start", start.toString()));
+        for (Machine m : chosen) {
+            if (drumsSeenEmpty.contains(m.getId())) drums.rememberSeenEmpty(o, m);
+        }
         PaymentIntent intent = payments.create(o, PaymentIntent.Purpose.FULL, total, false, o.getHoldExpiresAt());
         return new WalkIn(o, intent);
     }
@@ -256,6 +268,7 @@ public class BookingService {
                 lostHoldAfterPayment(o);
                 return;
             }
+            if (o.getChannel() == Order.Channel.KIOSK) drums.seenEmptyBeforePaying(o);
             confirm(o, now);
         } else if (purpose == PaymentIntent.Purpose.BALANCE && o.fullyPaid() && o.isOpen()) {
             events.record(o.getId(), "PAID_IN_FULL", o.getStatus(), o.getStatus(), Map.of("paid", o.getPaidAmount()));
@@ -298,7 +311,7 @@ public class BookingService {
 
     /**
      * Tiền về khi máy đã thuộc đơn khác: không xác nhận (tránh hai đơn cùng máy cùng giờ), hủy đơn như lỗi cửa hàng
-     * (không tính vi phạm, trả lại mã giảm giá). Không tự hoàn tiền: khách gửi báo lỗi loại Hoàn tiền như mọi khoản khác.
+     * (không tính vi phạm, trả lại mã giảm giá). Không tự hoàn tiền: hệ thống tạo yêu cầu Hoàn tiền cho chủ cửa hàng duyệt.
      */
     private void lostHoldAfterPayment(Order o) {
         String why = "Tiền về sau khi hết thời gian giữ chỗ, máy đã được khách khác giữ";
@@ -306,7 +319,7 @@ public class BookingService {
         events.record(o.getId(), "PAID_AFTER_HOLD_LOST", Order.Status.CANCELLED, Order.Status.CANCELLED,
                 Map.of("paid", o.getPaidAmount()));
         notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + " chưa đặt được",
-                why + ". Đơn đã hủy. " + CancellationRules.MONEY_HELP + ".", null);
+                why + ". Đơn đã hủy" + moneyNote(o) + ".", null);
     }
 
     /** Kích hoạt sau khi tiền về: lỗi chỉ ghi lại (khách quét lại QR được), không làm hỏng việc ghi nhận tiền. */
@@ -424,15 +437,27 @@ public class BookingService {
         if (o.getStatus() != Order.Status.HOLD && now.isAfter(o.getCheckinDeadlineAt())) {
             throw new BusinessException(ErrorCode.CHECKIN_CLOSED, "Đã hết ân hạn; gặp nhân viên");
         }
+        // Máy của đơn đang lỗi, đơn được giữ chờ sửa mà khách không chờ nữa: lỗi cửa hàng (L4-07).
+        for (OrderLeg l : legs) {
+            if (support.faultHoldUntil(l) == null) continue;
+            close(o, Order.CancellationKind.STORE_FAULT, Order.Status.CANCELLED, CancellationRules.LEFT_DURING_FAULT, null,
+                    "Bạn đã hủy đơn khi máy " + machines.findById(l.getMachineId()).map(Machine::getCode).orElse("?")
+                            + " đang gặp sự cố. Đơn không tính vi phạm");
+            return o;
+        }
         close(o, CancellationRules.cancel(o), Order.Status.CANCELLED, why, null);
         return o;
     }
 
     /** Khách đang bị phạt vì không đến nhiều lần: phải trả đủ 100% lúc đặt. */
     private boolean mustPrepay(UUID customerId, StoreSettings s, Instant now) {
-        return ViolationPolicy.penaltyActive(
-                orders.violationTimes(customerId, now.minus(Duration.ofDays(s.getViolationWindowDays() + s.getViolationPenaltyDays()))),
-                now, s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
+        return prepayUntil(customerId, s, now) != null;
+    }
+
+    /** Lúc hết phạt trả đủ; null khi không bị phạt. */
+    private Instant prepayUntil(UUID customerId, StoreSettings s, Instant now) {
+        return ViolationPolicy.penaltyUntil(orders.violationTimes(customerId, ViolationPolicy.relevantSince(now, s)), now,
+                s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
     }
 
     /** Điều kiện trả trước khi đặt, để web tính đúng số tiền giữ chỗ (UAT G66). */
@@ -444,8 +469,22 @@ public class BookingService {
         private final int depositRoundingVnd;
         private final long minPaymentVnd;
         private final boolean prepayFull;
+        /** Phải trả đủ tới lúc này; null khi {@link #prepayFull} là false. */
+        private final Instant prepayFullUntil;
+        /** Số lần khách này không đến trong {@link #violationWindowDays} ngày gần nhất (HT8-07). */
+        private final long recentViolations;
+        /** Luật: đủ {@code violationThreshold} lần trong {@code violationWindowDays} ngày thì trả đủ khi đặt trước trong {@code violationPenaltyDays} ngày. */
+        private final int violationThreshold;
+        private final int violationWindowDays;
+        private final int violationPenaltyDays;
 
-        public BookingTerms(int depositPercent, int depositRoundingVnd, long minPaymentVnd, boolean prepayFull) {
+        public BookingTerms(int depositPercent, int depositRoundingVnd, long minPaymentVnd, boolean prepayFull, Instant prepayFullUntil,
+                            long recentViolations, int violationThreshold, int violationWindowDays, int violationPenaltyDays) {
+            this.recentViolations = recentViolations;
+            this.violationThreshold = violationThreshold;
+            this.violationWindowDays = violationWindowDays;
+            this.violationPenaltyDays = violationPenaltyDays;
+            this.prepayFullUntil = prepayFullUntil;
             this.depositPercent = depositPercent;
             this.depositRoundingVnd = depositRoundingVnd;
             this.minPaymentVnd = minPaymentVnd;
@@ -456,12 +495,21 @@ public class BookingService {
     @Transactional(readOnly = true)
     public BookingTerms terms(UUID customerId) {
         StoreSettings s = store.settings();
-        boolean full = mustPrepay(customerId, s, clock.instant());
+        Instant now = clock.instant();
+        List<Instant> violations = orders.violationTimes(customerId, ViolationPolicy.relevantSince(now, s));
+        Instant until = ViolationPolicy.penaltyUntil(violations, now,
+                s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
+        boolean full = until != null;
         OrderPolicy p = OrderPolicy.from(s, full ? 100 : s.getDepositPercent());
-        return new BookingTerms(p.getDepositPercent(), p.getDepositRoundingVnd(), BookingSupport.MIN_PAYMENT_VND, full);
+        return new BookingTerms(p.getDepositPercent(), p.getDepositRoundingVnd(), BookingSupport.MIN_PAYMENT_VND, full, until,
+                ViolationPolicy.recentCount(violations, now, s.getViolationWindowDays()),
+                s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays());
     }
 
-    /** Nhân viên hủy: lỗi cửa hàng thì ghi nhận lỗi cửa hàng (§12); nếu không thì như khách hủy. Không hoàn tiền. */
+    /**
+     * Nhân viên hủy: lỗi cửa hàng thì ghi nhận lỗi cửa hàng (§12) và tạo yêu cầu Hoàn tiền nếu đã thu; nếu không thì như khách
+     * hủy. Không tự hoàn tiền.
+     */
     @Transactional
     public Order cancelByStaff(UUID orderId, boolean storeFault, String rawReason) {
         return cancelByStaff(orderId, storeFault, rawReason, false);
@@ -522,7 +570,88 @@ public class BookingService {
     /** Sự cố cửa hàng, không có máy thay thế: đơn kết thúc, ghi lỗi cửa hàng (không tính vi phạm). */
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelForStoreFault(Order o, String reason) {
-        close(o, Order.CancellationKind.STORE_FAULT, Order.Status.CANCELLED, reason, null);
+        cancelForStoreFault(o, reason, false);
+    }
+
+    private void cancelForStoreFault(Order o, String reason, boolean refundDecided) {
+        close(o, Order.CancellationKind.STORE_FAULT, Order.Status.CANCELLED, reason, null, reason, refundDecided);
+    }
+
+    /**
+     * Hết máy cho chặng {@code lost} và đơn mất cả: như {@link #cancelForStoreFault(Order, String)}. Đơn giặt + sấy mất máy sấy mà
+     * máy giặt vẫn dùng được thì khách được gợi ý đặt lượt giặt riêng (L1-05); phiếu hoàn tiền chỉ ghi {@code reason}.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelForLostMachine(Order o, OrderLeg lost, String reason) {
+        if (!washStillBookable(o, lost)) {
+            cancelForStoreFault(o, reason);
+            return;
+        }
+        refunds.openForOrder(o, reason);
+        cancelForStoreFault(o, reason + ". " + CancellationRules.WASH_STILL_BOOKABLE, true);
+    }
+
+    private boolean washStillBookable(Order o, OrderLeg lost) {
+        if (!BookingSupport.comboDryer(o, lost) || !store.settings().isWashEnabled()) return false;
+        for (OrderLeg l : support.legs(o.getId())) {
+            if (l.getLegNo() == 1) {
+                return l.notStarted() && machines.findById(l.getMachineId()).map(Machine::sellable).orElse(false);
+            }
+        }
+        return false;
+    }
+
+    /** " . <câu về tiền>" nối sau lý do trong tin báo khách; rỗng khi đơn chưa trả đồng nào. */
+    @Transactional(readOnly = true)
+    public String moneyNote(Order o) {
+        String note = refunds.moneyNote(o);
+        return note.isEmpty() ? "" : ". " + note;
+    }
+
+    /**
+     * Đơn giặt + sấy mất riêng chặng sấy vì lỗi cửa hàng (máy sấy hỏng, lồng còn đồ của khách trước): như {@link #cancelLeg},
+     * kèm yêu cầu Hoàn tiền cho tiền lượt sấy và tin báo khách. Cả đơn đóng luôn thì {@link #close} đã lo cả hai.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelDryerForStoreFault(Order o, OrderLeg dryer, String why) {
+        cancelLeg(o, dryer, why);
+        dryer.setInterruptionReason(OrderLeg.DRYER_STORE_FAULT);
+        if (o.getStatus() == Order.Status.CANCELLED) return;
+        refunds.openForDryer(o, dryer.getPriceAmount(), why);
+        dryerLost(o, why);
+    }
+
+    /**
+     * Khách bấm "Không sấy nữa" (HT3-03): thu quyền START, nhả máy sấy ngay, đơn đi tiếp như chỉ giặt. Không phải lỗi cửa hàng nên
+     * không tạo yêu cầu Hoàn tiền; tiền chặng sấy vẫn nằm trong đơn.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void skipDryer(Order o, OrderLeg dryer, String machineCode) {
+        if (dryer.getStatus() == OrderLeg.Status.ACTIVATED) activation.revoke(dryer, OrderLeg.SKIPPED);
+        dryer.setStatus(OrderLeg.Status.CANCELLED);
+        dryer.setInterruptionReason(OrderLeg.SKIPPED);
+        support.release(dryer);
+        orders.saveAndFlush(o);
+        events.record(o.getId(), "DRYER_SKIPPED", o.getStatus(), o.getStatus(),
+                Map.of("legNo", dryer.getLegNo(), "machine", machineCode));
+        completeIfDone(o);
+    }
+
+    /**
+     * Mất chặng sấy vì khách quá hạn chuyển đồ: không phải lỗi cửa hàng nên không tạo yêu cầu, chỉ báo khách (HT3-02). {@code cause}
+     * ({@link OrderLeg#LATE_TRANSFER} hoặc {@link OrderLeg#WASH_STORED}) ghi ở lượt để các màn nói đúng nguyên nhân (L4-06).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelDryerForLateTransfer(Order o, OrderLeg dryer, String cause, String why) {
+        cancelLeg(o, dryer, why);
+        dryer.setInterruptionReason(cause);
+        if (o.getStatus() == Order.Status.CANCELLED) return;
+        dryerLost(o, why);
+    }
+
+    private void dryerLost(Order o, String why) {
+        notifications.order(o, Notification.Type.ORDER_CANCELLED, "Lượt sấy của đơn " + o.getCode() + " đã kết thúc",
+                why + moneyNote(o) + ".", null, "DRYER_LOST");
     }
 
     /**
@@ -531,6 +660,12 @@ public class BookingService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void cancelLeg(Order o, OrderLeg leg, String why) {
+        cancelLeg(o, leg, why, false);
+    }
+
+    /** {@code refundDecided}: chủ cửa hàng vừa ghi khoản hoàn cho đơn, đơn đóng theo thì không tạo thêm yêu cầu Hoàn tiền. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void cancelLeg(Order o, OrderLeg leg, String why, boolean refundDecided) {
         if (leg.getStatus() == OrderLeg.Status.ACTIVATED) activation.revoke(leg, why);
         // Bỏ lượt đang gián đoạn mà máy vẫn bán tiếp: đồ có thể còn trong lồng (UAT G4).
         boolean drumCheck = leg.getStatus() == OrderLeg.Status.INTERRUPTED && leg.getStartedAt() != null
@@ -543,7 +678,7 @@ public class BookingService {
                 Map.of("legNo", leg.getLegNo(), "reason", why));
         // Không còn lượt nào và chưa lượt nào dùng được: lỗi cửa hàng, không để job đóng thành "không đến" (UAT G1).
         if (o.isOpen() && allCancelled(support.legs(o.getId()))) {
-            cancelForStoreFault(o, why);
+            cancelForStoreFault(o, why, refundDecided);
             return;
         }
         completeIfDone(o);
@@ -599,6 +734,16 @@ public class BookingService {
         }
     }
 
+    /**
+     * Lượt chưa chạy vì lồng máy còn đồ của khách trước, hoặc khách đã tới và phải chờ dọn lồng: hết hạn thì cửa hàng chịu.
+     * Máy sấy của giặt + sấy chỉ tính khi lồng đang còn đồ (dọn xong thì máy tự mở, khách được giờ mới).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean heldForDrum(Order o, OrderLeg leg) {
+        return machines.findById(leg.getMachineId()).map(Machine::drumBlocked).orElse(false)
+                || (!BookingSupport.comboDryer(o, leg) && events.has(o.getId(), ReassignmentService.DRUM_ITEMS_HOLD));
+    }
+
     /** Hết ân hạn mà máy chưa chạy (§11): đơn thành không đến, trả máy ngay cho khách khác. Không hoàn tiền. */
     @Transactional
     public void noShow(UUID orderId) {
@@ -643,15 +788,20 @@ public class BookingService {
                     return;
                 }
             }
-            cancelForStoreFault(o, "Máy giặt gặp sự cố, lượt sấy chưa dùng");
+            cancelForStoreFault(o, CancellationRules.WASHER_FAILED);
             return;
         }
         // Lồng máy còn đồ của khách trước tới hết hạn, hoặc khách đã tới và phải chờ dọn lồng: lỗi cửa hàng.
         for (OrderLeg l : legs) {
             if (!l.notStarted()) continue;
-            boolean blocked = machines.findById(l.getMachineId()).map(Machine::drumBlocked).orElse(false);
-            if (blocked || events.has(o.getId(), ReassignmentService.DRUM_ITEMS_HOLD)) {
-                cancelForStoreFault(o, "Lồng máy còn đồ của khách trước, hết giờ chờ");
+            // Đơn giữ chờ máy lỗi mà tác vụ định kỳ không kịp xử lý ở mốc (L4-07): không phải khách không đến.
+            if (support.faultHoldUntil(l) != null) {
+                cancelForStoreFault(o, "Máy " + machines.findById(l.getMachineId()).map(Machine::getCode).orElse("?") + " báo lỗi"
+                        + CancellationRules.NO_REPLACEMENT);
+                return;
+            }
+            if (heldForDrum(o, l)) {
+                cancelForStoreFault(o, CancellationRules.DRUM_WAIT_OVER);
                 return;
             }
             break;
@@ -669,18 +819,29 @@ public class BookingService {
             return;
         }
         if (com.laundry.device.DeviceCommandService.Link.down(link) || events.has(o.getId(), CHECKIN_MACHINE_OFFLINE)) {
-            cancelForStoreFault(o, "Máy mất kết nối trong giờ check-in");
+            cancelForStoreFault(o, CancellationRules.OFFLINE_AT_CHECKIN);
             return;
         }
         // TT-30 (sổ tay phản biện): khách đã quét vé tại kiosk là đã đến; máy không chạy trước hạn (thường do tiền về trễ) không
         // phải lỗi "không đến". Đơn vẫn đóng ở trạng thái không đến để nhả máy, nhưng loại hủy là lỗi cửa hàng nên không tính vi
         // phạm (counts_as_violation chỉ đúng với NO_SHOW), như khi chủ cửa hàng miễn vi phạm.
         if (o.getCheckedInAt() != null) {
-            close(o, Order.CancellationKind.STORE_FAULT, Order.Status.NO_SHOW, "Đã quét vé nhưng máy chưa chạy trước hạn", null,
-                    "Bạn đã quét vé nhưng máy chưa chạy trước hạn; nếu tiền về trễ, cửa hàng sẽ trả lại. Đơn không tính vi phạm");
+            // Chỉ đơn còn thiếu tiền mới có thể có khoản đang chuyển tới (L6-02).
+            close(o, Order.CancellationKind.STORE_FAULT, Order.Status.NO_SHOW, CancellationRules.STARTED_TOO_LATE, null, o.fullyPaid()
+                    ? "Bạn đã quét vé nhưng máy chưa chạy trước hạn nên đơn đã đóng. Đơn không tính vi phạm"
+                    : "Bạn đã quét vé nhưng chưa trả đủ tiền trước hạn nên đơn đã đóng. Đơn không tính vi phạm. "
+                            + "Nếu bạn vừa chuyển khoản mà tiền đến sau khi đơn đóng, cửa hàng sẽ trả lại khoản đó");
             return;
         }
-        close(o, Order.CancellationKind.NO_SHOW, Order.Status.NO_SHOW, "Không đến", null);
+        close(o, Order.CancellationKind.NO_SHOW, Order.Status.NO_SHOW, "Không đến", null,
+                noShowNotice("Bạn không đến đúng giờ đã đặt", o, now));
+    }
+
+    private String noShowNotice(String lead, Order o, Instant now) {
+        StoreSettings s = store.settings();
+        List<Instant> earlier = o.getCustomerId() == null ? List.of()
+                : orders.violationTimes(o.getCustomerId(), ViolationPolicy.relevantSince(now, s));
+        return ViolationPolicy.noShowNotice(lead, o, earlier, now, s);
     }
 
     // ==================================================================================
@@ -700,6 +861,11 @@ public class BookingService {
         }
         StoreSettings s = store.settings();
         List<OrderLeg> legs = support.legs(o.getId());
+        for (OrderLeg l : legs) {
+            if (support.faultHoldUntil(l) == null) continue;
+            throw new BusinessException(ErrorCode.RESCHEDULE_NOT_ALLOWED,
+                    FaultHold.rescheduleBlocked(machines.findById(l.getMachineId()).map(Machine::getCode).orElse("?")));
+        }
         UUID currentWasher = firstMachineOf(legs, Machine.Type.WASHER);
         UUID currentDryer = firstMachineOf(legs, Machine.Type.DRYER);
         UUID w = washerId != null ? washerId : currentWasher;
@@ -738,13 +904,20 @@ public class BookingService {
     // Nội bộ
     // ==================================================================================
 
-    /** Đóng đơn: nhả máy, hủy phiếu thu. Không hoàn tiền: tiền đã trả cửa hàng giữ. */
+    /**
+     * Đóng đơn: nhả máy, hủy phiếu thu. Không tự hoàn tiền; đóng vì lỗi cửa hàng mà đã thu tiền thì tạo yêu cầu Hoàn tiền.
+     */
     private void close(Order o, Order.CancellationKind kind, Order.Status status, String why, String staffReason) {
         close(o, kind, status, why, staffReason, why);
     }
 
-    /** Như trên; {@code notice} là câu báo khách (mặc định trùng lý do lưu ở đơn). */
     private void close(Order o, Order.CancellationKind kind, Order.Status status, String why, String staffReason, String notice) {
+        close(o, kind, status, why, staffReason, notice, false);
+    }
+
+    /** Như trên; {@code notice} là câu báo khách (mặc định trùng lý do lưu ở đơn), {@code refundDecided} như ở {@link #cancelLeg}. */
+    private void close(Order o, Order.CancellationKind kind, Order.Status status, String why, String staffReason, String notice,
+                       boolean refundDecided) {
         Order.Status before = o.getStatus();
         Instant now = clock.instant();
         for (OrderLeg leg : support.legs(o.getId())) {
@@ -768,9 +941,11 @@ public class BookingService {
         // Khách hủy / chưa trả / lỗi cửa hàng mà máy chưa chạy: mã giảm giá đã dùng được trả lại cho khách.
         vouchers.releaseOnClose(o);
         notifications.cancelReminders(o.getId());
+        // Trước tin báo khách: tin nêu mã phiếu vừa tạo.
+        if (kind == Order.CancellationKind.STORE_FAULT && !refundDecided) refunds.openForOrder(o, why);
         if (before != Order.Status.HOLD) {
             notifications.order(o, Notification.Type.ORDER_CANCELLED, "Đơn " + o.getCode() + " đã kết thúc",
-                    notice + (o.getPaidAmount() > 0 ? ". " + CancellationRules.MONEY_HELP : "") + ".", null);
+                    notice + moneyNote(o) + ".", null);
         }
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("kind", kind);
@@ -885,7 +1060,8 @@ public class BookingService {
         boolean sameMachine = m.getId().equals(leg.getMachineId());
         long atOld = pricing.priceAt(m, leg.getPlannedStartAt());
         if (sameMachine || atOld == leg.getPriceAmount()) {
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khung giờ mới có giá khác, hủy đơn và đặt lại");
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ mới có giá khác giá đã chốt nên không đổi được. "
+                    + "Lưu ý: hủy đơn thì tiền đã trả không tự hoàn");
         }
         throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Đổi giờ chỉ chọn được máy cùng giá");
     }

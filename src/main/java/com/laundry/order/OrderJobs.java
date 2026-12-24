@@ -36,6 +36,7 @@ public class OrderJobs {
     private final MachineRunService runs;
     private final PaymentService payments;
     private final OfflineReassigner offline;
+    private final ReassignmentService reassignment;
     private final BookingSupport support;
     private final Clock clock;
 
@@ -54,6 +55,13 @@ public class OrderJobs {
             @Override
             public void accept(UUID id) {
                 payments.expire(id);
+            }
+        });
+        // Trước "no-show": đơn giữ chờ máy lỗi tới mốc thì đổi máy hoặc hủy, là việc của cửa hàng (L4-07).
+        each("fault-hold", legs.onStoppedMachineBefore(now.plus(Duration.ofMinutes(FaultHold.MINUTES))), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                reassignment.faultHoldDue(id);
             }
         });
         List<UUID> noShows = orders.pastDeadlineNotStarted(List.of(Order.Status.CONFIRMED, Order.Status.IN_PROGRESS),
@@ -109,6 +117,13 @@ public class OrderJobs {
     /** Hết thời gian lấy đồ: chặng xong, nhắn khách chưa bấm "Đã lấy hết đồ". Theo tham số của từng đơn nên lọc lại trong service. */
     @Scheduled(fixedDelay = 30_000, initialDelay = 25_000)
     public void unload() {
+        // Máy giặt chờ chuyển đồ: giữ máy theo hạn chuyển mới nhất trước khi xét hết giờ (HT5-21).
+        each("washer-hold", legs.washersAwaitingTransfer(), new Consumer<UUID>() {
+            @Override
+            public void accept(UUID id) {
+                runs.holdWasherForTransfer(id);
+            }
+        });
         Instant now = clock.instant();
         List<UUID> due = new ArrayList<>();
         for (OrderLeg l : legs.unloadOver(now.minus(Duration.ofMinutes(1)))) {
@@ -136,8 +151,8 @@ public class OrderJobs {
             return false;
         }
         Order o = found.get();
-        Duration unloadTime = Duration.ofMinutes(support.policy(o).getUnloadMinutes());
-        return leg.getFinishedAt().plus(unloadTime).isBefore(now);
+        Instant deadline = support.unloadDeadline(o, leg, support.legs(o.getId()));
+        return deadline != null && deadline.isBefore(now);
     }
 
     private static void each(String job, List<UUID> ids, Consumer<UUID> action) {

@@ -133,8 +133,14 @@ public class FoundItemService {
         private final Instant pickupEndsAt;
         /** Số lần đã ghi nhận đồ của lượt này ở máy này. */
         private final int foundItems;
+        /** Trạng thái đơn, và khách đã tự báo lấy hết đồ chưa: để nhân viên khỏi chọn nhầm đơn khách đã lấy đồ (HT5-03). */
+        private final Order.Status orderStatus;
+        private final boolean takenByCustomer;
 
-        public Candidate(UUID orderId, String orderCode, Order.Service service, OrderLeg.Status legStatus, Instant finishedAt, String customerName, String phoneLast4, Instant pickupEndsAt, int foundItems) {
+        public Candidate(UUID orderId, String orderCode, Order.Service service, OrderLeg.Status legStatus, Instant finishedAt, String customerName, String phoneLast4, Instant pickupEndsAt, int foundItems,
+                         Order.Status orderStatus, boolean takenByCustomer) {
+            this.orderStatus = orderStatus;
+            this.takenByCustomer = takenByCustomer;
             this.pickupEndsAt = pickupEndsAt;
             this.foundItems = foundItems;
             this.orderId = orderId;
@@ -182,11 +188,17 @@ public class FoundItemService {
         private final boolean selfPickedUp;
         /** Ngăn tủ đang giữ món này; null khi ở kệ hoặc đã xử lý xong. */
         private final FoundItemLocker.LockerView locker;
+        /** Chỗ tìm thấy khi không lấy ra từ máy ({@code machineId} null). */
+        private final String foundPlace;
+        /** Nhân viên đã đối chiếu người nhận bằng gì; null khi chưa trả, đồ chưa rõ chủ hoặc món trả trước khi có luật này. */
+        private final FoundItem.ReturnCheck returnCheck;
 
         public StaffView(UUID id, FoundItem.Status status, String description, /** Có vật dụng cá nhân: cất riêng. */
                             boolean valuables, String storageLocation, UUID machineId, String machineCode, UUID orderId, String orderCode, String customerName, String phoneLast4, Instant foundAt, String foundByName, Instant disposeAfter, boolean disposeDue, int noticeCount, Instant lastNoticeAt, Instant returnedAt, String returnedByName, Instant disposedAt, FoundItem.DisposalMethod disposalMethod, String note,
                          String guestPhone, Instant calledAt, String calledByName, boolean selfPickedUp,
-                         FoundItemLocker.LockerView locker) {
+                         FoundItemLocker.LockerView locker, String foundPlace, FoundItem.ReturnCheck returnCheck) {
+            this.foundPlace = foundPlace;
+            this.returnCheck = returnCheck;
             this.id = id;
             this.status = status;
             this.description = description;
@@ -229,7 +241,7 @@ public class FoundItemService {
         private final Instant foundAt;
         private final Instant disposeAfter;
         private final Instant returnedAt;
-        /** Ngăn tủ khách tự mở ở kiosk để lấy ("L-02-1"); null khi phải gặp nhân viên. */
+        /** Ngăn tủ khách tự mở ở kiosk để lấy ("L-02-1"); null khi phải gặp nhân viên. {@code machineCode} null: tìm thấy ngoài máy. */
         private final String compartment;
 
         public CustomerView(UUID id, FoundItem.Status status, String description, String machineCode, Instant foundAt, Instant disposeAfter, Instant returnedAt,
@@ -268,10 +280,16 @@ public class FoundItemService {
     public static final class Summary {
         private final long stored;
         private final long disposeDue;
-        /** Số món trong tủ nhân viên phải ra xem ({@link FoundItemLocker.Attention}). */
+        /** Số món trong tủ nhân viên phải ra xem ({@link FoundItemLocker.Attention}), không tính món đang cất dở. */
         private final long lockerAttention;
+        /** Số món đã giữ ngăn mà nhân viên chưa bấm "Đã bỏ đồ": khách chưa được báo (HT5-06). */
+        private final long storing;
+        /** Số món của khách không có tài khoản mà nhân viên chưa gọi báo (HT5-10); đang cất dở thì chưa tính. */
+        private final long toCall;
 
-        public Summary(long stored, long disposeDue, long lockerAttention) {
+        public Summary(long stored, long disposeDue, long lockerAttention, long storing, long toCall) {
+            this.storing = storing;
+            this.toCall = toCall;
             this.stored = stored;
             this.disposeDue = disposeDue;
             this.lockerAttention = lockerAttention;
@@ -286,11 +304,9 @@ public class FoundItemService {
         return joined.length() <= 500 ? joined : joined.substring(joined.length() - 500);
     }
 
-    /** Hết giờ lấy đồ của lượt (giờ xong + số phút lấy đồ của đơn) nếu khách còn trong giờ đó; null khi đã hết hoặc đã check-out. */
-    static Instant pickupEndsAt(OrderLeg.Status status, Instant finishedAt, int unloadMinutes, Instant now) {
-        if (status != OrderLeg.Status.AWAITING_UNLOAD || finishedAt == null) return null;
-        Instant ends = finishedAt.plus(Duration.ofMinutes(unloadMinutes));
-        return now.isBefore(ends) ? ends : null;
+    /** Hạn lấy đồ của lượt ({@link BookingSupport#unloadDeadline}) nếu khách còn trong giờ đó; null khi đã hết hoặc đã check-out. */
+    static Instant pickupEndsAt(Instant unloadDeadline, Instant now) {
+        return unloadDeadline != null && now.isBefore(unloadDeadline) ? unloadDeadline : null;
     }
 
     @Transactional(readOnly = true)
@@ -299,21 +315,94 @@ public class FoundItemService {
         if (!machine.isPresent()) {
             throw BusinessException.notFound("máy");
         }
+        Instant now = clock.instant();
+        return usersOf(machineId, now.minus(CANDIDATE_WINDOW), now, null);
+    }
+
+    /**
+     * Đơn chọn được khi đổi chủ món {@code id} (HT5-03, HT5-22). Không gõ gì: các lượt chạy xong trên máy trong 48 giờ trước lúc
+     * tìm thấy. Có {@code rawQuery} (mã đơn hoặc 4 số cuối điện thoại): mọi lượt của máy trước lúc tìm thấy; món tìm thấy ngoài
+     * máy thì mọi đơn trong {@link #OWNER_SEARCH_WINDOW}.
+     */
+    @Transactional(readOnly = true)
+    public List<Candidate> ownerOptions(UUID id, String rawQuery) {
+        Optional<FoundItem> found = items.findById(id);
+        if (!found.isPresent()) {
+            throw BusinessException.notFound("đồ bỏ quên");
+        }
+        FoundItem f = found.get();
+        Search q = Search.of(rawQuery);
+        if (f.getMachineId() != null) {
+            return usersOf(f.getMachineId(), q == null ? f.getFoundAt().minus(CANDIDATE_WINDOW) : Instant.EPOCH, f.getFoundAt(), q);
+        }
+        if (q == null) return List.of();
+        String sql = "select o.id from orders o left join users u on u.id = o.customer_id\n"
+                + "where o.created_at > ? and o.status not in ('HOLD', 'EXPIRED')\n"
+                + "  and (o.code like ? or coalesce(u.phone, o.guest_phone) like ?) order by o.created_at desc limit 10\n";
+        List<UUID> ids = jdbc.queryForList(sql, UUID.class, Timestamp.from(clock.instant().minus(OWNER_SEARCH_WINDOW)),
+                q.code + "%", "%" + q.phone);
+        Map<UUID, Order> byId = new HashMap<>();
+        for (Order o : orders.findAllById(ids)) {
+            byId.put(o.getId(), o);
+        }
+        Map<UUID, User> people = customers(byId.values());
+        List<Candidate> out = new ArrayList<>();
+        for (UUID orderId : ids) {
+            Order o = byId.get(orderId);
+            out.add(new Candidate(o.getId(), o.getCode(), o.getService(), null, o.getCompletedAt(), name(o, people), last4(o, people),
+                    null, items.findByOrderIdOrderByFoundAt(o.getId()).size(), o.getStatus(), takenByCustomer(o.getId())));
+        }
+        return out;
+    }
+
+    /** Món tìm thấy ngoài máy: tìm chủ trong các đơn tạo trong khoảng này. */
+    static final Duration OWNER_SEARCH_WINDOW = Duration.ofDays(30);
+
+    /** Ô tìm theo mã đơn hoặc số cuối điện thoại (HT5-18): chỉ giữ chữ và số; null khi để trống. */
+    static final class Search {
+        /** Chuỗi không khớp số điện thoại nào. */
+        private static final String NO_PHONE = "-";
+        final String code;
+        final String phone;
+
+        private Search(String code, String phone) {
+            this.code = code;
+            this.phone = phone;
+        }
+
+        static Search of(String raw) {
+            String text = raw == null ? "" : raw.replaceAll("[^A-Za-z0-9]", "").toUpperCase(java.util.Locale.ROOT);
+            if (text.isEmpty()) return raw == null || raw.isBlank() ? null : new Search("-", NO_PHONE);
+            // Số điện thoại gõ đủ: bỏ 0 hoặc 84 ở đầu vì cột lưu dạng +84…; dưới 4 số thì chưa đủ để tìm theo điện thoại.
+            boolean digits = text.matches("[0-9]{4,15}");
+            return new Search(text, digits ? text.replaceFirst("^(84|0)(?=[0-9]{9}$)", "") : NO_PHONE);
+        }
+    }
+
+    /** Khách đã tự báo lấy hết đồ (kiosk, app, web); máy sấy của đơn giặt + sấy chạy cũng ghi sự kiện này nhưng không phải khách bấm. */
+    private boolean takenByCustomer(UUID orderId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("select exists (select 1 from order_events where order_id = ?"
+                + " and event_type = 'UNLOADED_BY_CUSTOMER' and coalesce(data->>'via', '') <> 'DRYER_START')", Boolean.class, orderId));
+    }
+
+    /** Các lượt chạy xong trên máy trong ({@code from}, {@code until}], mới nhất trước; {@code q} lọc theo mã đơn / điện thoại. */
+    private List<Candidate> usersOf(UUID machineId, Instant from, Instant until, Search q) {
         String sql = "select o.id, l.status, l.finished_at,\n"
                 + "  (select count(*) from found_items f where f.order_id = l.order_id\n"
-                + "     and f.machine_id = l.machine_id and f.found_at >= l.finished_at)\n"
-                + "from order_legs l join orders o on o.id = l.order_id\n"
-                + "where l.machine_id = ? and l.finished_at is not null and l.finished_at > ? and o.service <> 'LAUNDRY'\n"
-                + "order by l.finished_at desc limit 5\n";
+                + "     and f.machine_id = l.machine_id and f.found_at >= l.finished_at), l.leg_no\n"
+                + "from order_legs l join orders o on o.id = l.order_id left join users u on u.id = o.customer_id\n"
+                + "where l.machine_id = ? and l.finished_at > ? and l.finished_at <= ? and o.service <> 'LAUNDRY'\n"
+                + "  and (o.code like ? or coalesce(u.phone, o.guest_phone) like ?)\n"
+                + "order by l.finished_at desc limit " + (q == null ? 5 : 10) + "\n";
         RowMapper<Object[]> rowMapper = new RowMapper<Object[]>() {
             @Override
             public Object[] mapRow(ResultSet rs, int rowNum) throws SQLException {
-                return new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant(), rs.getInt(4)};
+                return new Object[]{rs.getObject(1, UUID.class), rs.getString(2), rs.getTimestamp(3).toInstant(), rs.getInt(4), rs.getInt(5)};
             }
         };
         Instant now = clock.instant();
-        List<Object[]> rows = jdbc.query(sql, rowMapper, machineId,
-                Timestamp.from(clock.instant().minus(CANDIDATE_WINDOW)));
+        List<Object[]> rows = jdbc.query(sql, rowMapper, machineId, Timestamp.from(from), Timestamp.from(until),
+                q == null ? "%" : q.code + "%", q == null ? Search.NO_PHONE : "%" + q.phone);
         // Các đơn của những lượt vừa xong (không trùng, giữ thứ tự)
         Set<UUID> orderIds = new LinkedHashSet<>();
         for (Object[] r : rows) {
@@ -331,17 +420,25 @@ public class FoundItemService {
             }
             Order o = byId.get((UUID) r[0]);
             OrderLeg.Status legStatus = OrderLeg.Status.valueOf((String) r[1]);
-            Instant pickupEnds = pickupEndsAt(legStatus, (Instant) r[2], support.policy(o).getUnloadMinutes(), now);
+            Instant deadline = null;
+            List<OrderLeg> all = support.legs(o.getId());
+            for (OrderLeg l : all) {
+                if (l.getLegNo() == (Integer) r[4]) deadline = support.unloadDeadline(o, l, all);
+            }
+            Instant pickupEnds = pickupEndsAt(deadline, now);
             out.add(new Candidate(o.getId(), o.getCode(), o.getService(), legStatus,
-                    (Instant) r[2], name(o, people), last4(o, people), pickupEnds, (Integer) r[3]));
+                    (Instant) r[2], name(o, people), last4(o, people), pickupEnds, (Integer) r[3],
+                    o.getStatus(), takenByCustomer(o.getId())));
         }
         return out;
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<StaffView> list(Collection<FoundItem.Status> statuses, int page, int size) {
-        Page<FoundItem> result = items.findByStatusInOrderByFoundAtDesc(statuses,
-                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100)));
+    public PageResponse<StaffView> list(Collection<FoundItem.Status> statuses, String rawQuery, int page, int size) {
+        PageRequest request = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
+        Search q = Search.of(rawQuery);
+        Page<FoundItem> result = q == null ? items.findByStatusInOrderByFoundAtDesc(statuses, request)
+                : items.search(statuses, q.code, q.phone, request);
         List<StaffView> views = staffViews(result.getContent());
         final Map<UUID, StaffView> byId = new HashMap<>();
         for (StaffView v : views) {
@@ -361,16 +458,37 @@ public class FoundItemService {
         List<FoundItem> stored = items.findByStatus(FoundItem.Status.STORED);
         long disposeDue = 0;
         long lockerAttention = 0;
+        long storing = 0;
+        long toCall = 0;
+        // Món đã rõ chủ, đã cất xong mà chưa gọi khách
+        Set<UUID> notCalled = new LinkedHashSet<>();
         for (FoundItem f : stored) {
             LockerAssignment a = locker.holding(f);
-            if (a != null && FoundItemLocker.attention(f, a, now) != null) {
+            boolean unfinished = a != null && f.getLockerStoredAt() == null;
+            if (unfinished) {
+                storing++;
+            } else if (a != null && FoundItemLocker.attention(f, a, now) != null) {
                 lockerAttention++;
+            }
+            if (!unfinished && f.getOrderId() != null && f.getCalledAt() == null) {
+                notCalled.add(f.getOrderId());
             }
             if (!f.getDisposeAfter().isAfter(now)) {
                 disposeDue++;
             }
         }
-        return new Summary(stored.size(), disposeDue, lockerAttention);
+        // Chỉ khách không có tài khoản mới phải gọi: khách có tài khoản đã nhận thông báo.
+        Set<UUID> guests = new LinkedHashSet<>();
+        for (Order o : orders.findAllById(new ArrayList<>(notCalled))) {
+            if (o.getCustomerId() == null && o.getGuestPhone() != null) guests.add(o.getId());
+        }
+        for (FoundItem f : stored) {
+            if (f.getCalledAt() == null && f.getOrderId() != null && guests.contains(f.getOrderId())
+                    && (f.getLockerStoredAt() != null || locker.holding(f) == null)) {
+                toCall++;
+            }
+        }
+        return new Summary(stored.size(), disposeDue, lockerAttention, storing, toCall);
     }
 
     @Transactional(readOnly = true)
@@ -451,13 +569,23 @@ public class FoundItemService {
     @Transactional
     public StaffView record(UUID machineId, UUID orderId, List<ItemCount> picked, String note, String rawLocation, String internalNote,
                             boolean useLocker) {
+        return record(machineId, null, orderId, picked, note, rawLocation, internalNote, useLocker);
+    }
+
+    /**
+     * {@code machineId} null: đồ tìm thấy ở chỗ khác trong cửa hàng (ngăn tủ, ghế chờ…), {@code rawPlace} ghi chỗ tìm thấy
+     * (HT5-22). Không có máy để gợi ý đơn nên thường ghi "chưa rõ chủ" rồi gắn đơn sau bằng {@link #changeOwner}.
+     */
+    @Transactional
+    public StaffView record(UUID machineId, String rawPlace, UUID orderId, List<ItemCount> picked, String note, String rawLocation,
+                            String internalNote, boolean useLocker) {
         String description = describe(picked, note);
-        support.lockSchedule();
-        Optional<Machine> machine = machines.findById(machineId);
-        if (!machine.isPresent()) {
-            throw BusinessException.notFound("máy");
+        String place = machineId == null ? blankToNull(rawPlace) : null;
+        if (machineId == null && place == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn máy, hoặc ghi chỗ tìm thấy đồ trong cửa hàng");
         }
-        Machine m = machine.get();
+        support.lockSchedule();
+        Machine m = machineId == null ? null : machine(machineId);
         Order o = null;
         if (orderId != null) {
             Optional<Order> locked = orders.lock(orderId);
@@ -465,28 +593,7 @@ public class FoundItemService {
                 throw BusinessException.notFound("đơn");
             }
             o = locked.get();
-            boolean usedMachine = false;
-            for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
-                if (machineId.equals(l.getMachineId())) {
-                    usedMachine = true;
-                    break;
-                }
-            }
-            if (!usedMachine) {
-                throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                        "Đơn " + o.getCode() + " không dùng máy " + m.getCode());
-            }
-            // Khách còn giờ lấy đồ đã hứa: không ghi nhận đồ (sẽ cắt giờ lấy đồ, khách mất check-out), UAT A3a.
-            int unloadMinutes = support.policy(o).getUnloadMinutes();
-            for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
-                Instant ends = machineId.equals(l.getMachineId())
-                        ? pickupEndsAt(l.getStatus(), l.getFinishedAt(), unloadMinutes, clock.instant()) : null;
-                if (ends != null) {
-                    throw new BusinessException(ErrorCode.ORDER_STATE, "Khách đơn " + o.getCode() + " còn giờ lấy đồ tới "
-                            + DateTimeFormatter.ofPattern("HH:mm").withZone(store.settings().zone()).format(ends)
-                            + ". Chờ hết giờ hoặc khách check-out rồi ghi nhận.");
-                }
-            }
+            requireOwner(o, m);
         }
         Instant now = clock.instant();
         StoreSettings s = store.settings();
@@ -505,6 +612,7 @@ public class FoundItemService {
         }
         FoundItem f = new FoundItem();
         f.setMachineId(machineId);
+        f.setFoundPlace(place);
         f.setOrderId(orderId);
         f.setDescription(description);
         f.setValuables(valuables);
@@ -517,28 +625,13 @@ public class FoundItemService {
         f.setFreeUntil(f.getDisposeAfter());
         items.saveAndFlush(f);
 
-        if (o != null) {
-            // Khách chưa bấm "Đã lấy hết đồ" mà đồ đã được cất: kết thúc phần lấy đồ, máy nhường ngay cho khách sau.
-            List<OrderLeg> unloading = new ArrayList<>();
-            for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
-                if (machineId.equals(l.getMachineId()) && l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD) {
-                    unloading.add(l);
-                }
-            }
-            if (!unloading.isEmpty()) notifications.cancelUnloadReminders(o.getId());
-            for (OrderLeg leg : unloading) runs.completeUnload(leg.getId());
-            events.record(o.getId(), "FOUND_ITEM_STORED", o.getStatus(), o.getStatus(),
-                    Map.of("machine", m.getCode(), "foundItemId", f.getId().toString()));
-            if (!useLocker) notice(f, o, m.getCode(), s, Notice.FIRST);
-            // Khách đã xác nhận ở kiosk "lồng sạch" mà vẫn còn đồ: mã thưởng chưa dùng bị thu hồi.
-            vouchers.revokeForFoundItem(o, m.getCode());
-            realtime.orderChanged(o.getId(), "FOUND_ITEM");
-        }
+        if (o != null) attach(f, o, m, !useLocker);
         // Hết giờ lấy đồ, máy đang chờ nhân viên xem lồng: nhân viên vừa lấy đồ ra, lồng đã xem, máy nhả cho khách sau.
-        drumChecks.resolvedByFoundItem(machineId);
+        if (m != null) drumChecks.resolvedByFoundItem(machineId);
         audit.user("FOUND_ITEM_STORED", "found_item", f.getId().toString(),
-                "Cất đồ bỏ quên ở máy " + m.getCode() + (o == null ? " (chưa rõ chủ)" : " của đơn " + o.getCode()), null,
-                Map.of("machine", m.getCode(), "description", f.getDescription(), "valuables", f.isValuables()));
+                "Cất đồ bỏ quên " + where(m == null ? null : m.getCode(), place) + (o == null ? " (chưa rõ chủ)" : " của đơn " + o.getCode()), null,
+                Map.of(m == null ? "place" : "machine", m == null ? place : m.getCode(), "description", f.getDescription(),
+                        "valuables", f.isValuables()));
         if (useLocker) {
             LockerAssignment a = locker.assign(f);
             items.saveAndFlush(f);
@@ -549,8 +642,175 @@ public class FoundItemService {
                 log.info("[FOUND-ITEM] {} locker went offline before opening: {}", f.getId(), e.getMessage());
             }
         }
-        realtime.machineChanged(machineId, "FOUND_ITEM");
+        if (m != null) realtime.machineChanged(machineId, "FOUND_ITEM");
         return staffViews(List.of(f)).get(0);
+    }
+
+    private Machine machine(UUID machineId) {
+        Optional<Machine> machine = machines.findById(machineId);
+        if (!machine.isPresent()) {
+            throw BusinessException.notFound("máy");
+        }
+        return machine.get();
+    }
+
+    /** "ở máy W1" hoặc "ở ghế chờ": cho nhật ký của nhân viên. */
+    private static String where(String machineCode, String place) {
+        return machineCode != null ? "ở máy " + machineCode : "ở chỗ khác: " + (place == null ? "?" : place);
+    }
+
+    /** Đơn {@code o} nhận làm chủ món lấy ra từ máy {@code m} được không ({@code m} null: tìm thấy ngoài máy). */
+    private void requireOwner(Order o, Machine m) {
+        if (o.getStatus() == Order.Status.HOLD || o.getStatus() == Order.Status.EXPIRED) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Đơn " + o.getCode() + " chưa thanh toán nên khách chưa dùng dịch vụ");
+        }
+        if (m == null) return;
+        List<OrderLeg> all = legs.findByOrderIdOrderByLegNo(o.getId());
+        boolean usedMachine = false;
+        for (OrderLeg l : all) {
+            if (m.getId().equals(l.getMachineId())) {
+                usedMachine = true;
+                break;
+            }
+        }
+        if (!usedMachine) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "Đơn " + o.getCode() + " không dùng máy " + m.getCode());
+        }
+        // Khách còn giờ lấy đồ đã hứa: không ghi nhận đồ (sẽ cắt giờ lấy đồ, khách mất check-out), UAT A3a.
+        for (OrderLeg l : all) {
+            Instant ends = m.getId().equals(l.getMachineId())
+                    ? pickupEndsAt(support.unloadDeadline(o, l, all), clock.instant()) : null;
+            if (ends != null) {
+                throw new BusinessException(ErrorCode.ORDER_STATE, "Khách đơn " + o.getCode() + " còn giờ lấy đồ tới "
+                        + DateTimeFormatter.ofPattern("HH:mm").withZone(store.settings().zone()).format(ends)
+                        + ". Chờ hết giờ hoặc khách check-out rồi ghi nhận.");
+            }
+        }
+    }
+
+    /** Món {@code f} vừa thành của đơn {@code o}: kết thúc phần lấy đồ, ghi diễn biến, báo khách nếu {@code tell}. */
+    private void attach(FoundItem f, Order o, Machine m, boolean tell) {
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        if (m != null) {
+            // Khách chưa bấm "Đã lấy hết đồ" mà đồ đã được cất: kết thúc phần lấy đồ, máy nhường ngay cho khách sau.
+            List<OrderLeg> unloading = new ArrayList<>();
+            for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+                if (m.getId().equals(l.getMachineId()) && l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD) {
+                    unloading.add(l);
+                }
+            }
+            if (!unloading.isEmpty()) notifications.cancelUnloadReminders(o.getId());
+            for (OrderLeg leg : unloading) runs.completeUnload(leg.getId());
+            runs.washStoredBeforeTransfer(o, m.getId());
+            data.put("machine", m.getCode());
+        }
+        data.put("foundItemId", f.getId().toString());
+        events.record(o.getId(), "FOUND_ITEM_STORED", o.getStatus(), o.getStatus(), data);
+        if (tell) notice(f, o, m == null ? null : m.getCode(), store.settings(), Notice.FIRST);
+        // Khách đã xác nhận ở kiosk "lồng sạch" mà vẫn còn đồ: mã thưởng chưa dùng bị thu hồi.
+        if (m != null) vouchers.revokeForFoundItem(o, m.getCode());
+        realtime.orderChanged(o.getId(), "FOUND_ITEM");
+    }
+
+    /** Đổi chủ khi hạn giữ gần hết: khách đúng còn ít nhất khoảng này để tới lấy. */
+    static final Duration OWNER_MIN_KEEP = Duration.ofDays(1);
+
+    /**
+     * "Đổi chủ đồ" (HT5-03, HT5-16, HT5-22): món đang giữ là của khách đơn khác, hoặc chưa rõ chủ ({@code orderId} null). Đơn cũ
+     * không còn thấy món, tin đã gửi được gỡ và có tin đính chính; đơn mới được báo như vừa ghi nhận. Món đang ở ngăn tủ thì
+     * ngăn đi theo đơn mới; đơn mới không cất tủ được (hoặc chưa rõ chủ) thì phải chuyển ra kệ trước. {@code seenOrderId}: chủ mà
+     * người bấm đang thấy (null = chưa rõ chủ); người khác vừa đổi trước thì từ chối, không ghi đè (L3-02).
+     */
+    @Transactional
+    public StaffView changeOwner(UUID id, UUID orderId, UUID seenOrderId) {
+        support.lockSchedule();
+        Order next = null;
+        if (orderId != null) {
+            Optional<Order> locked = orders.lock(orderId);
+            if (!locked.isPresent()) {
+                throw BusinessException.notFound("đơn");
+            }
+            next = locked.get();
+        }
+        FoundItem f = stored(id);
+        if (!Objects.equals(f.getOrderId(), seenOrderId)) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Món này vừa được người khác đổi chủ. Tải lại để xem.");
+        }
+        if (Objects.equals(f.getOrderId(), orderId)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    next == null ? "Món này đang để là chưa rõ chủ" : "Món này đang ghi cho đơn " + next.getCode());
+        }
+        Machine m = f.getMachineId() == null ? null : machine(f.getMachineId());
+        if (next != null) {
+            requireOwner(next, m);
+            if (m != null) requireRanBefore(next, m, f.getFoundAt());
+        }
+        LockerAssignment a = locker.holding(f);
+        if (a != null) {
+            String compartment = locker.label(a);
+            if (f.getCustomerOpenedAt() != null) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khách vừa mở ngăn " + compartment
+                        + ". Xem ngăn còn đồ không (nút Kiểm tra ngăn) rồi đổi chủ.");
+            }
+            String refusal = next == null ? "Chưa rõ chủ đồ nên khách không tự mở ngăn được" : locker.ownerRefusal(next, f.getMachineId());
+            if (refusal != null) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, refusal + ". Lấy đồ ở ngăn " + compartment
+                        + ", bấm Chuyển ra kệ rồi đổi chủ.");
+            }
+            locker.changeOwner(a, orderId);
+        }
+        Optional<Order> previous = f.getOrderId() == null ? Optional.empty() : orders.findById(f.getOrderId());
+        boolean previousTold = f.getNoticeCount() > 0;
+        f.setOrderId(orderId);
+        f.setNoticeCount(0);
+        f.setLastNoticeAt(null);
+        f.setCalledAt(null);
+        f.setCalledBy(null);
+        Instant keep = clock.instant().plus(OWNER_MIN_KEEP);
+        if (next != null && f.getDisposeAfter().isBefore(keep)) {
+            f.setDisposeAfter(keep);
+            f.setFreeUntil(keep);
+        }
+        items.saveAndFlush(f);
+        if (previous.isPresent()) correct(f, previous.get(), previousTold);
+        // Đang cất dở vào ngăn thì khách mới được báo khi nhân viên bấm "Đã bỏ đồ", như lúc ghi nhận.
+        if (next != null) attach(f, next, m, a == null || f.getLockerStoredAt() != null);
+        items.saveAndFlush(f);
+        String from = previous.isPresent() ? "đơn " + previous.get().getCode() : "chưa rõ chủ";
+        String to = next == null ? "chưa rõ chủ" : "đơn " + next.getCode();
+        audit.user("FOUND_ITEM_OWNER_CHANGED", "found_item", id.toString(), "Đổi chủ đồ: từ " + from + " sang " + to,
+                Map.of("owner", from), Map.of("owner", to));
+        return staffViews(List.of(f)).get(0);
+    }
+
+    /** Lượt của đơn trên máy phải xong trước lúc tìm thấy đồ: khách dùng máy sau đó thì không thể là chủ. */
+    private void requireRanBefore(Order o, Machine m, Instant foundAt) {
+        for (OrderLeg l : legs.findByOrderIdOrderByLegNo(o.getId())) {
+            if (m.getId().equals(l.getMachineId()) && l.getFinishedAt() != null && !l.getFinishedAt().isAfter(foundAt)) return;
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Đơn " + o.getCode() + " chưa chạy xong ở máy " + m.getCode()
+                + " vào lúc tìm thấy món này");
+    }
+
+    /** Đính chính với đơn cũ: diễn biến, gỡ tin "cửa hàng đang giữ đồ", báo khách nếu đã báo nhầm, trả lại mã thưởng. */
+    private void correct(FoundItem f, Order old, boolean told) {
+        events.record(old.getId(), "FOUND_ITEM_OWNER_CORRECTED", old.getStatus(), old.getStatus(),
+                Map.of("foundItemId", f.getId().toString(), "description", f.getDescription()));
+        jdbc.update("update notifications set status = 'CANCELLED' where order_id = ? and type = 'FOUND_ITEM_NOTICE'"
+                + " and dedupe_key like ? and (status = 'PENDING' or (status = 'SENT' and channel = 'IN_APP'))",
+                old.getId(), "found:" + f.getId() + ":%");
+        if (told) {
+            boolean others = items.existsByOrderIdAndStatus(old.getId(), FoundItem.Status.STORED);
+            notifications.enqueue(Notification.Type.FOUND_ITEM_NOTICE, old.getId(), old.getCustomerId(),
+                    "Đính chính: món đồ không phải của bạn",
+                    "Cửa hàng đã báo nhầm món đồ để quên (" + f.getDescription() + ") cho đơn " + old.getCode() + ". "
+                            + (others ? "Cửa hàng vẫn đang giữ món khác của đơn này, xem ở trang đơn."
+                            : "Cửa hàng không giữ đồ nào của đơn này, bạn không cần tới nhận."),
+                    null, "found-corrected:" + f.getId() + ":" + clock.instant().toEpochMilli());
+        }
+        vouchers.restoreAfterOwnerChange(old);
+        realtime.orderChanged(old.getId(), "FOUND_ITEM");
     }
 
     // ==================================================================================
@@ -615,11 +875,13 @@ public class FoundItemService {
     public StaffView storedInLocker(UUID id) {
         FoundItem f = stored(id);
         LockerAssignment a = inLocker(f);
+        if (f.getLockerStoredAt() == null && a.getLastOpenedAt() == null) {
+            throw new BusinessException(ErrorCode.ORDER_STATE, "Ngăn chưa mở được. Bấm mở lại ngăn, hoặc cất đồ ở kệ.");
+        }
+        String refusal = locker.storeRefusal(a, f.getLockerStoredAt() != null);
+        if (refusal != null) throw new BusinessException(ErrorCode.ORDER_STATE, refusal);
         f.setCustomerOpenedAt(null);
         if (f.getLockerStoredAt() == null) {
-            if (a.getLastOpenedAt() == null) {
-                throw new BusinessException(ErrorCode.ORDER_STATE, "Ngăn chưa mở được. Bấm mở lại ngăn, hoặc cất đồ ở kệ.");
-            }
             f.setLockerStoredAt(clock.instant());
             Order o = orders.findById(f.getOrderId()).get();
             String compartment = locker.label(a);
@@ -672,6 +934,8 @@ public class FoundItemService {
         items.saveAndFlush(f);
         Order o = orders.findById(f.getOrderId()).get();
         events.record(o.getId(), "FOUND_ITEM_CUSTOMER_CALLED", o.getStatus(), o.getStatus(), Map.of("foundItemId", id.toString()));
+        audit.user("FOUND_ITEM_CUSTOMER_CALLED", "found_item", id.toString(), "Đã gọi báo khách đơn " + o.getCode() + " có đồ bỏ quên", null,
+                Map.of("order", o.getCode()));
         return staffViews(List.of(f)).get(0);
     }
 
@@ -763,7 +1027,9 @@ public class FoundItemService {
         if (a != null) locker.release(a);
     }
 
+    /** Mã máy lấy đồ ra; null khi tìm thấy ngoài máy. */
     private String machineCode(FoundItem f) {
+        if (f.getMachineId() == null) return null;
         String code = machineCodes(List.of(f)).get(f.getMachineId());
         return code == null ? "?" : code;
     }
@@ -772,11 +1038,26 @@ public class FoundItemService {
     // Trả đồ, thanh lý
     // ==================================================================================
 
-    /** Khách tới nhận (nhân viên đã đối chiếu mã đơn / QR): trả đồ. Không tính phí giữ đồ. */
+    /**
+     * Khách tới nhận: trả đồ, không tính phí giữ. {@code rawCheck}: 4 số cuối điện thoại khách đọc hoặc mã đơn khách đưa, phải
+     * khớp với đơn (HT5-14). {@code takenFromLocker}: khách đã tự mở ngăn tủ lấy mà quên xác nhận, nhân viên xem ngăn thấy
+     * trống nên không có ai để đối chiếu.
+     */
     @Transactional
-    public StaffView giveBack(UUID id, String rawNote) {
+    public StaffView giveBack(UUID id, String rawNote, String rawCheck, boolean takenFromLocker) {
         FoundItem f = stored(id);
         requireReceiver(f, rawNote);
+        if (f.getOrderId() != null) {
+            if (takenFromLocker) {
+                if (locker.holding(f) == null || f.getCustomerOpenedAt() == null) {
+                    throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Khách chưa mở ngăn tủ lấy món này");
+                }
+                f.setReturnCheck(FoundItem.ReturnCheck.LOCKER_EMPTY);
+            } else {
+                Order owner = orders.findById(f.getOrderId()).get();
+                f.setReturnCheck(matchReceiver(rawCheck, owner.getCode(), last4(owner, customers(List.of(owner)))));
+            }
+        }
         Instant now = clock.instant();
         f.setStatus(FoundItem.Status.RETURNED);
         f.setReturnedAt(now);
@@ -788,16 +1069,29 @@ public class FoundItemService {
             Optional<Order> owner = orders.findById(f.getOrderId());
             if (owner.isPresent()) {
                 Order o = owner.get();
-                events.record(o.getId(), "FOUND_ITEM_RETURNED",
-                        o.getStatus(), o.getStatus(), Map.of("foundItemId", f.getId().toString()));
+                events.record(o.getId(), "FOUND_ITEM_RETURNED", o.getStatus(), o.getStatus(),
+                        Map.of("foundItemId", f.getId().toString(), "check", f.getReturnCheck().name()));
             }
             realtime.orderChanged(f.getOrderId(), "FOUND_ITEM");
         }
         audit.user("FOUND_ITEM_RETURNED", "found_item", id.toString(),
                 f.getNote() == null ? "Trả đồ bỏ quên cho khách" : f.getNote(), Map.of("status", "STORED"),
-                Map.of("status", "RETURNED"));
+                f.getReturnCheck() == null ? Map.of("status", "RETURNED")
+                        : Map.of("status", "RETURNED", "check", f.getReturnCheck().name()));
         return staffViews(List.of(f)).get(0);
     }
+
+    /** Thứ khách đưa có khớp đơn không: 4 số cuối điện thoại, hoặc mã đơn. */
+    static FoundItem.ReturnCheck matchReceiver(String rawCheck, String code, String phoneLast4) {
+        String given = rawCheck == null ? "" : rawCheck.replaceAll("\\s", "");
+        if (given.isEmpty()) throw new BusinessException(ErrorCode.VALIDATION_FAILED, CHECK_REQUIRED);
+        if (given.equalsIgnoreCase(code)) return FoundItem.ReturnCheck.ORDER_CODE;
+        if (phoneLast4 != null && !phoneLast4.isEmpty() && given.equals(phoneLast4)) return FoundItem.ReturnCheck.PHONE;
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, CHECK_MISMATCH);
+    }
+
+    static final String CHECK_REQUIRED = "Nhập 4 số cuối điện thoại khách đọc, hoặc mã đơn khách đưa.";
+    static final String CHECK_MISMATCH = "Không khớp với đơn của món này. Hỏi lại khách, hoặc xem có phải món của khách khác.";
 
     /**
      * UAT ST1-11: đồ chưa rõ chủ không có đơn để đối chiếu, nên phải ghi người nhận (tên, số điện thoại) vào ghi chú nội bộ để
@@ -871,12 +1165,7 @@ public class FoundItemService {
         Optional<Order> owner = orders.findById(f.getOrderId());
         Order o = owner.isPresent() ? owner.get() : null;
         if (o == null) return;
-        Optional<Machine> machine = machines.findById(f.getMachineId());
-        String code = "?";
-        if (machine.isPresent() && machine.get().getCode() != null) {
-            code = machine.get().getCode();
-        }
-        notice(f, o, code, s, Notice.REMINDER);
+        notice(f, o, machineCode(f), s, Notice.REMINDER);
         items.saveAndFlush(f);
     }
 
@@ -907,26 +1196,36 @@ public class FoundItemService {
         items.saveAndFlush(f);
     }
 
-    /** Lần nhắc tiếp theo: lần thứ k (sau lần báo đầu) ở mốc k/(extra+1) của thời gian giữ. */
+    /**
+     * Lần nhắc tiếp theo: lần thứ k (sau lần báo đầu) ở mốc k/(extra+1) của thời gian giữ. Món vừa đổi chủ được báo lần đầu
+     * muộn, nên cách tin trước ít nhất {@link #REMINDER_GAP} (hoặc một nhịp nhắc nếu nhịp ngắn hơn).
+     */
     static Instant nextReminderAt(FoundItem f, int extra) {
         long span = Duration.between(f.getFoundAt(), f.getDisposeAfter()).toSeconds();
-        return f.getFoundAt().plusSeconds(span * f.getNoticeCount() / (extra + 1));
+        Instant due = f.getFoundAt().plusSeconds(span * f.getNoticeCount() / (extra + 1));
+        if (f.getLastNoticeAt() == null) return due;
+        Instant afterLast = f.getLastNoticeAt().plusSeconds(Math.min(REMINDER_GAP.toSeconds(), span / (extra + 1)));
+        return afterLast.isAfter(due) ? afterLast : due;
     }
+
+    static final Duration REMINDER_GAP = Duration.ofHours(12);
 
     /** Vì sao báo khách: lần đầu, nhắc trước hạn thanh lý, hay đồ vừa đổi chỗ (kệ ↔ ngăn tủ). */
     enum Notice { FIRST, REMINDER, MOVED }
 
-    /** {@code compartment}: ngăn tủ khách tự mở được; null thì khách gặp nhân viên. */
+    /** {@code compartment}: ngăn tủ khách tự mở được; null thì khách gặp nhân viên. {@code machine} null: tìm thấy ngoài máy. */
     static String noticeBody(Notice kind, String machine, String description, String compartment, String code, String until) {
+        String where = machine == null ? "ở cửa hàng" : "ở máy " + machine;
         String lead;
         if (kind == Notice.FIRST) {
-            lead = "Nhân viên đã lấy đồ bạn để quên ở máy " + machine + " ra cất giữ (" + description + "). ";
+            lead = machine == null ? "Nhân viên đang cất giữ đồ bạn để quên ở cửa hàng (" + description + "). "
+                    : "Nhân viên đã lấy đồ bạn để quên " + where + " ra cất giữ (" + description + "). ";
         } else if (kind == Notice.REMINDER) {
-            lead = "Cửa hàng vẫn đang giữ đồ bạn để quên ở máy " + machine + ". ";
+            lead = "Cửa hàng vẫn đang giữ đồ bạn để quên " + where + ". ";
         } else if (compartment == null) {
-            lead = "Đồ bạn để quên ở máy " + machine + " đã chuyển từ ngăn tủ sang chỗ nhân viên giữ. ";
+            lead = "Đồ bạn để quên " + where + " đã chuyển từ ngăn tủ sang chỗ nhân viên giữ. ";
         } else {
-            lead = "Đồ bạn để quên ở máy " + machine + " đã được cất vào tủ. ";
+            lead = "Đồ bạn để quên " + where + " đã được cất vào tủ. ";
         }
         String how;
         if (compartment == null) {
@@ -952,7 +1251,8 @@ public class FoundItemService {
         } else {
             f.setNoticeCount(f.getNoticeCount() + 1);
             title = kind == Notice.FIRST ? "Đồ bỏ quên của bạn đang được giữ" : "Nhắc nhận đồ bỏ quên";
-            key = "found:" + f.getId() + ":" + f.getNoticeCount();
+            // Kèm đơn và lúc báo: đổi chủ rồi đổi lại thì tin của chủ đúng không bị coi là trùng tin cũ.
+            key = "found:" + f.getId() + ":" + o.getId() + ":" + f.getNoticeCount() + ":" + now.toEpochMilli();
         }
         notifications.enqueue(Notification.Type.FOUND_ITEM_NOTICE, o.getId(), o.getCustomerId(), title, body, null, key);
         f.setLastNoticeAt(now);
@@ -1018,7 +1318,8 @@ public class FoundItemService {
                     f.getDisposedAt(), f.getDisposalMethod(), f.getNote(),
                     f.getStatus() == FoundItem.Status.STORED && o != null && o.getCustomerId() == null ? o.getGuestPhone() : null,
                     f.getCalledAt(), staff.get(f.getCalledBy()),
-                    f.getStatus() == FoundItem.Status.RETURNED && f.getReturnedBy() == null, locker.view(f)));
+                    f.getStatus() == FoundItem.Status.RETURNED && f.getReturnedBy() == null, locker.view(f),
+                    f.getFoundPlace(), f.getReturnCheck()));
         }
         return out;
     }
@@ -1079,7 +1380,7 @@ public class FoundItemService {
     @EqualsAndHashCode
     @ToString
     public static final class RecordBody {
-        @NotNull
+        /** Máy lấy đồ ra; bỏ trống khi tìm thấy ở chỗ khác, lúc đó {@link #foundPlace} bắt buộc. */
         private final UUID machineId;
         private final UUID orderId;
         @Size(max = 10)
@@ -1093,9 +1394,13 @@ public class FoundItemService {
         private final String internalNote;
         /** Cất vào ngăn tủ thay vì kệ; bỏ trống = kệ (client cũ). */
         private final Boolean useLocker;
+        /** Chỗ tìm thấy ngoài máy ("Ngăn 3 tủ T1", "Ghế chờ"), HT5-22. */
+        @Size(max = 120)
+        private final String foundPlace;
 
         public RecordBody(UUID machineId, UUID orderId, List<@Valid ItemCount> items, String note, String storageLocation, String internalNote,
-                          Boolean useLocker) {
+                          Boolean useLocker, String foundPlace) {
+            this.foundPlace = foundPlace;
             this.useLocker = useLocker;
             this.internalNote = internalNote;
             this.machineId = machineId;
@@ -1112,9 +1417,31 @@ public class FoundItemService {
     public static final class ReturnBody {
         @Size(max = 500)
         private final String note;
+        /** 4 số cuối điện thoại khách đọc hoặc mã đơn khách đưa; bắt buộc khi món đã rõ chủ. */
+        @Size(max = 20)
+        private final String check;
+        /** Khách đã tự mở ngăn lấy, nhân viên thấy ngăn trống: không đối chiếu được. */
+        private final Boolean takenFromLocker;
 
-        public ReturnBody(String note) {
+        public ReturnBody(String note, String check, Boolean takenFromLocker) {
             this.note = note;
+            this.check = check;
+            this.takenFromLocker = takenFromLocker;
+        }
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class OwnerBody {
+        /** Đơn của khách; null = chưa rõ chủ. */
+        private final UUID orderId;
+        /** Đơn mà người bấm đang thấy là chủ món đồ; null = đang thấy "chưa rõ chủ". Khác với hiện tại thì trả 409. */
+        private final UUID currentOrderId;
+
+        public OwnerBody(UUID orderId, UUID currentOrderId) {
+            this.currentOrderId = currentOrderId;
+            this.orderId = orderId;
         }
     }
 
@@ -1152,15 +1479,16 @@ public class FoundItemService {
         private final FoundItemService service;
 
         @GetMapping("/api/staff/found-items")
-        @Operation(summary = "Đồ bỏ quên theo trạng thái (mặc định: đang giữ), mới nhất trước")
+        @Operation(summary = "Đồ bỏ quên theo trạng thái (mặc định: đang giữ), mới nhất trước; q = mã đơn hoặc 4 số cuối điện thoại")
         public PageResponse<StaffView> list(@RequestParam(required = false) List<FoundItem.Status> status,
+                                            @RequestParam(required = false) String q,
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "50") int size) {
-            return service.list(status == null || status.isEmpty() ? List.of(FoundItem.Status.STORED) : status, page, size);
+            return service.list(status == null || status.isEmpty() ? List.of(FoundItem.Status.STORED) : status, q, page, size);
         }
 
         @GetMapping("/api/staff/found-items/summary")
-        @Operation(summary = "Số món đang giữ và số món đã tới hạn thanh lý")
+        @Operation(summary = "Số món đang giữ, tới hạn thanh lý, cần xem ở ngăn tủ, đang cất dở vào ngăn và chưa gọi báo khách")
         public Summary summary() {
             return service.summary();
         }
@@ -1176,8 +1504,20 @@ public class FoundItemService {
         @Operation(summary = "Đã lấy đồ bỏ quên ra khỏi máy: cất kệ và báo khách của đơn, hoặc useLocker để giữ và mở một ngăn tủ"
                 + " (khách được báo sau khi gọi /locker/stored); máy nhận khách sau ngay")
         public StaffView record(@Valid @RequestBody RecordBody body) {
-            return service.record(body.getMachineId(), body.getOrderId(), body.getItems(), body.getNote(), body.getStorageLocation(),
-                    body.getInternalNote(), Boolean.TRUE.equals(body.getUseLocker()));
+            return service.record(body.getMachineId(), body.getFoundPlace(), body.getOrderId(), body.getItems(), body.getNote(),
+                    body.getStorageLocation(), body.getInternalNote(), Boolean.TRUE.equals(body.getUseLocker()));
+        }
+
+        @GetMapping("/api/staff/found-items/{id}/owner-options")
+        @Operation(summary = "Đơn chọn được khi đổi chủ món đồ; q = mã đơn hoặc 4 số cuối điện thoại (bỏ trống: các lượt vừa chạy trên máy)")
+        public List<Candidate> ownerOptions(@PathVariable UUID id, @RequestParam(required = false) String q) {
+            return service.ownerOptions(id, q);
+        }
+
+        @PostMapping("/api/staff/found-items/{id}/owner")
+        @Operation(summary = "Đổi chủ đồ: gắn món đang giữ sang đơn khác, hoặc chưa rõ chủ (orderId trống); đính chính với đơn cũ, báo đơn mới")
+        public StaffView changeOwner(@PathVariable UUID id, @Valid @RequestBody OwnerBody body) {
+            return service.changeOwner(id, body.getOrderId(), body.getCurrentOrderId());
         }
 
         @GetMapping("/api/staff/found-items/locker-option")
@@ -1218,9 +1558,10 @@ public class FoundItemService {
         }
 
         @PostMapping("/api/staff/found-items/{id}/return")
-        @Operation(summary = "Đã trả đồ cho khách (đã đối chiếu mã đơn / QR)")
+        @Operation(summary = "Đã trả đồ cho khách: check = 4 số cuối điện thoại hoặc mã đơn (đồ chưa rõ chủ thì note bắt buộc)")
         public StaffView giveBack(@PathVariable UUID id, @Valid @RequestBody(required = false) ReturnBody body) {
-            return service.giveBack(id, body == null ? null : body.getNote());
+            return service.giveBack(id, body == null ? null : body.getNote(), body == null ? null : body.getCheck(),
+                    body != null && Boolean.TRUE.equals(body.getTakenFromLocker()));
         }
 
         @PostMapping("/api/staff/found-items/{id}/dispose")

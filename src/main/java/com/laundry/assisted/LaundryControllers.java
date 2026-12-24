@@ -146,8 +146,14 @@ public final class LaundryControllers {
             /** Có tủ đang kết nối. False: mọi tủ mất kết nối, {@code freeCompartments} = 0. */
             private final boolean lockerOnline;
             private final List<PriceItemView> items;
+            /** Làm hỏng / mất đồ: đền tối đa bấy nhiêu lần tiền giặt (cùng mức trần của phiếu bồi thường). */
+            private final int compensationMultiplier;
+            /** Khách khiếu nại được trong bấy nhiêu giờ sau khi nhận đồ; 0 = cửa hàng không đặt hạn. */
+            private final int complaintWindowHours;
 
-            public LaundryInfo(boolean enabled, BigDecimal minWeightKg, BigDecimal weightStepKg, Long pricePerKg, Long minimumAmount, int standardHours, int expressHours, long expressFeeVnd, int dropOffWindowMinutes, int freeStorageHours, long storageFeePerDay, int freeCompartments, boolean lockerOnline, List<PriceItemView> items) {
+            public LaundryInfo(boolean enabled, BigDecimal minWeightKg, BigDecimal weightStepKg, Long pricePerKg, Long minimumAmount, int standardHours, int expressHours, long expressFeeVnd, int dropOffWindowMinutes, int freeStorageHours, long storageFeePerDay, int freeCompartments, boolean lockerOnline, List<PriceItemView> items, int compensationMultiplier, int complaintWindowHours) {
+                this.compensationMultiplier = compensationMultiplier;
+                this.complaintWindowHours = complaintWindowHours;
                 this.enabled = enabled;
                 this.minWeightKg = minWeightKg;
                 this.weightStepKg = weightStepKg;
@@ -182,7 +188,8 @@ public final class LaundryControllers {
                     perKg == null ? null : LaundryPricing.minimumAmount(s.getLaundryMinWeightKg(), perKg, 0),
                     s.getLaundryStandardHours(), s.getLaundryExpressHours(), s.getLaundryExpressFeeVnd(),
                     s.getLaundryDropOffWindowMinutes(), s.getLaundryFreeStorageHours(), s.getLaundryStorageFeePerDay(),
-                    allocator.freeCount(), allocator.anyLockerOnline(), itemViews);
+                    allocator.freeCount(), allocator.anyLockerOnline(), itemViews,
+                    Math.max(1, s.getLaundryCompensationMultiplier()), s.getLaundryComplaintWindowHours());
         }
 
         @PostMapping("/api/laundry/orders")
@@ -367,15 +374,26 @@ public final class LaundryControllers {
             }
         }
 
+        @PostMapping("/api/kiosk/payments/{intentId}/leave")
+        @ResponseStatus(HttpStatus.NO_CONTENT)
+        @Operation(summary = "Khách rời màn trả nốt giặt hộ (Để sau, hết giờ chờ): hủy phiếu thu kiosk đang chờ, tiền về sau đó "
+                + "không mở ngăn; gọi lại hoặc phiếu đã trả thì không làm gì")
+        public void leavePayment(@PathVariable UUID intentId) {
+            laundry.leftPayScreen(Actor.kiosk().getId(), intentId);
+        }
+
         @PostMapping("/api/kiosk/locker/scan")
         @Operation(summary = "Quét vé locker (gửi / nhận đồ giặt hộ), nhập mã mở tủ 6 số (otp) hoặc mã đơn + 4 số cuối SĐT: "
-                + "mở đúng ngăn tủ; nhận đồ mà còn thiếu tiền thì trả QR, tiền về đủ thì ngăn tự mở. Mã nhập tay sai 5 lần "
-                + "trong 10 phút ở một kiosk thì kiosk đó bị khóa nhập mã 10 phút (TOO_MANY_REQUESTS); quét QR không bị chặn")
+                + "mở đúng ngăn tủ; nhận đồ mà còn thiếu tiền thì trả QR, tiền về đủ thì ngăn tự mở. Mã mở tủ sai 5 lần "
+                + "trong 10 phút ở một kiosk thì kiosk đó bị khóa nhập mã mở tủ 10 phút; mã đơn sai 5 lần thì chỉ mã đơn đó bị "
+                + "khóa 10 phút (TOO_MANY_REQUESTS); quét QR không bị chặn")
         public ScanView scan(@RequestBody ScanBody body) {
             LaundryService.LockerScan r = laundry.scan(Actor.kiosk().getId(), body.getTicketToken(), body.getOrderCode(),
                     body.getPhoneLast4(), body.getOtp());
+            // Đơn chưa xong: kèm mã trang theo dõi, khách vãng lai quét QR xem tiếp trên điện thoại (HT4-02).
+            boolean unfinished = r.getOutcome() == LaundryService.LockerOutcome.NOT_READY;
             return new ScanView(r.getOutcome(), r.getMessage(), r.getPurpose(), r.getCompartment(), r.getUntil(),
-                    views.view(r.getOrder(), false), OrderViews.IntentView.of(r.getPayment()));
+                    unfinished ? views.kiosk(r.getOrder()) : views.view(r.getOrder(), false), OrderViews.IntentView.of(r.getPayment()));
         }
     }
 
@@ -630,6 +648,7 @@ public final class LaundryControllers {
         @Operation(summary = "Mở ngăn gửi đồ để lấy đồ đi giặt; đóng cửa xong đơn chuyển RECEIVED")
         public OpenedView collect(@PathVariable UUID orderId, @Valid @RequestBody(required = false) ReasonBody body) {
             LaundryService.Opened r = laundry.collect(orderId, body == null ? null : body.getReason());
+            laundry.noteStandIn(orderId);
             return new OpenedView(r.getCompartment(), r.getCommandId(), job(orderId));
         }
 
@@ -644,6 +663,7 @@ public final class LaundryControllers {
         @Operation(summary = "Xác nhận khách đã bỏ đồ vào ngăn khi tủ không ghi nhận (công tắc cửa lỗi), bắt buộc lý do")
         public JobView droppedOff(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
             laundry.confirmDroppedOff(orderId, body.getReason());
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -651,6 +671,7 @@ public final class LaundryControllers {
         @Operation(summary = "Nhắc lại khách tới nhận đồ (đồ đã cất vào tủ)")
         public JobView remind(@PathVariable UUID orderId) {
             laundry.remindPickUp(orderId);
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -658,6 +679,7 @@ public final class LaundryControllers {
         @Operation(summary = "Xác nhận đã lấy đồ khỏi tủ (dùng khi tủ không báo đóng cửa)")
         public JobView receive(@PathVariable UUID orderId) {
             laundry.receive(orderId);
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -674,6 +696,7 @@ public final class LaundryControllers {
                 }
             }
             laundry.quote(orderId, body.getMeasuredWeightKg(), items, body.getRejectedItems(), body.getNote(), body.getExpectedVersion());
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -681,6 +704,7 @@ public final class LaundryControllers {
         @Operation(summary = "Cập nhật bước: WASHING (đang giặt), DRYING (đang sấy), FOLDING (đang gấp)")
         public JobView progress(@PathVariable UUID orderId, @Valid @RequestBody ProgressBody body) {
             laundry.progress(orderId, body.getStep());
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -712,6 +736,7 @@ public final class LaundryControllers {
                 + "bấm START trên máy. Đồ nhiều hơn sức chứa thì gọi nhiều lần với các máy khác nhau (mỗi máy một mẻ)")
         public JobView startMachine(@PathVariable UUID orderId, @Valid @RequestBody MachineRunBody body) {
             machineRuns.start(orderId, body.getStep(), body.getMachineId());
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -720,6 +745,7 @@ public final class LaundryControllers {
         public JobView cancelMachine(@PathVariable UUID orderId, @PathVariable UUID runId,
                                      @Valid @RequestBody RequiredReasonBody body) {
             machineRuns.cancel(orderId, runId, body.getReason());
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -727,6 +753,7 @@ public final class LaundryControllers {
         @Operation(summary = "Hoàn thành một mẻ đang chạy: tắt máy (STOP) nếu máy còn kết nối và ghi nhận mẻ đã xong")
         public JobView machineDone(@PathVariable UUID orderId, @PathVariable UUID runId) {
             machineRuns.confirmDone(orderId, runId);
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -734,6 +761,7 @@ public final class LaundryControllers {
         @Operation(summary = "Giữ ngăn trả đồ (vé nhận đồ) và mở ngăn để cất đồ sạch; đóng cửa xong đơn READY, báo khách")
         public OpenedView stockReturn(@PathVariable UUID orderId, @Valid @RequestBody(required = false) ReasonBody body) {
             LaundryService.Opened r = laundry.stockReturn(orderId, body == null ? null : body.getReason());
+            laundry.noteStandIn(orderId);
             return new OpenedView(r.getCompartment(), r.getCommandId(), job(orderId));
         }
 
@@ -741,6 +769,7 @@ public final class LaundryControllers {
         @Operation(summary = "Xác nhận đã cất đồ vào ngăn trả đồ (dùng khi tủ không báo đóng cửa)")
         public JobView ready(@PathVariable UUID orderId) {
             laundry.confirmReady(orderId);
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -748,6 +777,7 @@ public final class LaundryControllers {
         @Operation(summary = "Xác nhận khách đã nhận đồ (dùng khi tủ không báo đóng cửa), bắt buộc lý do")
         public JobView pickedUp(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
             laundry.confirmPickedUp(orderId, body.getReason());
+            laundry.noteStandIn(orderId);
             return job(orderId);
         }
 
@@ -755,7 +785,16 @@ public final class LaundryControllers {
         @Operation(summary = "Quá hạn lưu miễn phí: đã chuyển đồ ra kho, bắt buộc lý do. Nhả ngăn, dừng phí; khách nhận đồ từ nhân viên")
         public JobView unclaimed(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
             laundry.markUnclaimed(orderId, body.getReason());
+            laundry.noteStandIn(orderId);
             return job(orderId);
+        }
+
+        @PostMapping("/api/staff/laundry-jobs/{orderId}/open-for-storage")
+        @Operation(summary = "Quá hạn lưu miễn phí: mở ngăn để lấy đồ ra trước khi chuyển kho. Không đổi bước của đơn")
+        public OpenedView openForStorage(@PathVariable UUID orderId) {
+            LaundryService.Opened r = laundry.openForStorage(orderId);
+            laundry.noteStandIn(orderId);
+            return new OpenedView(r.getCompartment(), r.getCommandId(), job(orderId));
         }
 
         @GetMapping("/api/staff/laundry-jobs/{orderId}/price-items")
@@ -773,6 +812,7 @@ public final class LaundryControllers {
         @Operation(summary = "Kiosk lỗi: mở ngăn giúp khách gửi / nhận đồ, bắt buộc lý do")
         public OpenedView open(@PathVariable UUID orderId, @Valid @RequestBody RequiredReasonBody body) {
             LaundryService.Opened r = laundry.openForCustomer(orderId, body.getReason());
+            laundry.noteStandIn(orderId);
             return new OpenedView(r.getCompartment(), r.getCommandId(), job(orderId));
         }
 

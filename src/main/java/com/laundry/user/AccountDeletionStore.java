@@ -75,6 +75,11 @@ class AccountDeletionStore {
                 + "order by created_at", ORDER, userId);
     }
 
+    /** Tổng các khoản {@link #unreturnedPaymentOrders} nói tới của một đơn, đúng số biên nhận của đơn hiện (L1B-01). */
+    long unreturnedAmount(UUID orderId) {
+        return count("select coalesce(sum(amount), 0) from payments where order_id = ? and status = 'REJECTED' and settled_at is null", orderId);
+    }
+
     /** Số tiền khả dụng và đang giữ trong ví: {@code [balance, held]}; chưa có ví thì 0. */
     long[] wallet(UUID userId) {
         List<long[]> rows = jdbc.query("select balance, held_balance from wallets where user_id = ?", new RowMapper<long[]>() {

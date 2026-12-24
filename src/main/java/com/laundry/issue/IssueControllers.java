@@ -107,6 +107,15 @@ public final class IssueControllers {
         private String handledByName;
         /** Khoản hoàn tiền / bồi thường cửa hàng đã ghi (V51); null khi chưa có. */
         private CompensationView compensation;
+        /** Số tiền đề nghị hoàn của phiếu hệ thống tự tạo (V55); null khi phiếu do khách gửi. */
+        private Long suggestedAmount;
+        /** Tài khoản nhận tiền khách kiosk đã điền; chỉ có ở màn của cửa hàng. */
+        private PayoutAccount payoutAccount;
+        /** Đơn đã hoàn bao nhiêu qua các phiếu khác, còn hoàn được bao nhiêu; chỉ có ở màn của cửa hàng, khi phiếu gắn đơn (HT6-04). */
+        private Long orderRefundedElsewhere;
+        private Long orderRefundable;
+        /** Đơn còn lượt bị gián đoạn khách chạy lại được; chỉ có ở màn của cửa hàng. */
+        private boolean orderInterrupted;
 
         public IssueView(UUID id, IssueReport.Category category, UUID machineId, String machineCode, UUID orderId, String orderCode, String description, IssueReport.Status status, String response, Instant resolvedAt, Instant createdAt, Instant updatedAt, IssueReport.ReporterRole reporterRole, IssueReport.Target target, String reporterName, String reporterContact, Long orderPaidAmount, boolean reporterHasAccount) {
             this.id = id;
@@ -140,10 +149,48 @@ public final class IssueControllers {
             return this;
         }
 
+        IssueView withSuggestion(Long amount) {
+            this.suggestedAmount = amount;
+            return this;
+        }
+
+        IssueView withRefundContext(PayoutAccount payout, Long refundedElsewhere, Long refundable, boolean interrupted) {
+            this.payoutAccount = payout;
+            this.orderRefundedElsewhere = refundedElsewhere;
+            this.orderRefundable = refundable;
+            this.orderInterrupted = interrupted;
+            return this;
+        }
+
         IssueView withHistory(List<HistoryEntry> all, String handler) {
             this.history = all;
             this.handledByName = handler;
             return this;
+        }
+    }
+
+    /** Tài khoản nhận tiền khách kiosk tự điền, đủ số để chủ cửa hàng chuyển khoản. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class PayoutAccount {
+        private final String bankBin;
+        private final String bankName;
+        private final String accountNumber;
+        private final String accountName;
+        private final Instant updatedAt;
+
+        public PayoutAccount(String bankBin, String bankName, String accountNumber, String accountName, Instant updatedAt) {
+            this.bankBin = bankBin;
+            this.bankName = bankName;
+            this.accountNumber = accountNumber;
+            this.accountName = accountName;
+            this.updatedAt = updatedAt;
+        }
+
+        static PayoutAccount of(IssueReport r) {
+            return r.getPayoutAccountNumber() == null ? null : new PayoutAccount(r.getPayoutBankBin(), r.getPayoutBankName(),
+                    r.getPayoutAccountNumber(), r.getPayoutAccountName(), r.getPayoutUpdatedAt());
         }
     }
 
@@ -162,8 +209,11 @@ public final class IssueControllers {
         private final Instant decidedAt;
         private final String decidedByName;
         private final UUID proofAttachmentId;
+        /** Người nhận tiền mặt; null với cách trả khác. */
+        private final String recipientName;
 
-        public CompensationView(long amount, IssueCompensation.Method method, String note, String transferReference, Instant decidedAt, String decidedByName, UUID proofAttachmentId) {
+        public CompensationView(long amount, IssueCompensation.Method method, String note, String transferReference, Instant decidedAt, String decidedByName, UUID proofAttachmentId, String recipientName) {
+            this.recipientName = recipientName;
             this.amount = amount;
             this.method = method;
             this.note = note;
@@ -174,12 +224,12 @@ public final class IssueControllers {
         }
 
         static CompensationView forCustomer(IssueCompensation c) {
-            return new CompensationView(c.getAmount(), c.getMethod(), c.getNote(), c.getTransferReference(), c.getDecidedAt(), null, null);
+            return new CompensationView(c.getAmount(), c.getMethod(), c.getNote(), c.getTransferReference(), c.getDecidedAt(), null, null, c.getRecipientName());
         }
 
         static CompensationView forStore(IssueCompensation c, String decidedByName) {
             return new CompensationView(c.getAmount(), c.getMethod(), c.getNote(), c.getTransferReference(), c.getDecidedAt(),
-                    decidedByName, c.getProofAttachmentId());
+                    decidedByName, c.getProofAttachmentId(), c.getRecipientName());
         }
     }
 
@@ -287,6 +337,7 @@ public final class IssueControllers {
         private final MachineRepository machines;
         private final OrderRepository orders;
         private final IssueWorkflow workflow;
+        private final RefundTickets refunds;
 
         @Getter
         @EqualsAndHashCode
@@ -310,16 +361,20 @@ public final class IssueControllers {
 
         @PostMapping("/api/issues")
         @ResponseStatus(HttpStatus.CREATED)
-        @Operation(summary = "Báo lỗi máy hoặc sự cố dịch vụ; danh mục ứng dụng / tài khoản tới Quản trị viên, còn lại tới cửa hàng")
+        @Operation(summary = "Báo lỗi máy hoặc sự cố dịch vụ; danh mục ứng dụng / tài khoản tới Quản trị viên, còn lại tới cửa hàng."
+                + " REFUND cho đơn đã có yêu cầu hoàn tiền đang mở: 409 CONFLICT kèm issueId, reference")
         @Transactional
         public IssueView create(@Valid @RequestBody CreateBody body) {
             UUID me = Actor.userId();
             if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
             if (body.getOrderId() != null) {
-                Optional<Order> order = orders.findById(body.getOrderId());
+                boolean refund = body.getCategory() == IssueReport.Category.REFUND;
+                // Khóa đơn khi xin hoàn tiền: đơn đang bị đóng vì lỗi cửa hàng cùng lúc thì không thành hai yêu cầu.
+                Optional<Order> order = refund ? orders.lock(body.getOrderId()) : orders.findById(body.getOrderId());
                 if (!order.isPresent() || !me.equals(order.get().getCustomerId())) {
                     throw BusinessException.notFound("đơn");
                 }
+                if (refund) refunds.requireNoOpenRequest(body.getOrderId());
             }
             if (body.getCategory() == IssueReport.Category.MACHINE_ERROR && body.getMachineId() == null && body.getOrderId() == null) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Chọn máy hoặc đơn bị lỗi");
@@ -358,6 +413,7 @@ public final class IssueControllers {
         private final MachineRepository machines;
         private final OrderRepository orders;
         private final IssueWorkflow workflow;
+        private final RefundTickets refunds;
 
         @Getter
         @EqualsAndHashCode
@@ -420,6 +476,10 @@ public final class IssueControllers {
             if (body.getOrderCode() != null && !body.getOrderCode().isBlank()) {
                 orderId = orders.findByCode(body.getOrderCode().strip().toUpperCase()).map(Order::getId)
                         .orElseThrow(() -> BusinessException.notFound("đơn"));
+                if (body.getCategory() == IssueReport.Category.REFUND) {
+                    orders.lock(orderId);
+                    refunds.requireNoOpenRequest(orderId);
+                }
             }
             IssueReport r = new IssueReport();
             r.setKioskId(Actor.kiosk().getId());
@@ -564,8 +624,14 @@ public final class IssueControllers {
             private final String note;
             private final String transferReference;
             private final UUID proofAttachmentId;
+            /** Bắt buộc với CASH. */
+            private final String recipientName;
+            /** true: bỏ luôn lượt đang bị gián đoạn của đơn; bỏ trống như false (bản web cũ). */
+            private final Boolean closeInterrupted;
 
-            public CompensationBody(Long amount, IssueCompensation.Method method, String note, String transferReference, UUID proofAttachmentId) {
+            public CompensationBody(Long amount, IssueCompensation.Method method, String note, String transferReference, UUID proofAttachmentId, String recipientName, Boolean closeInterrupted) {
+                this.recipientName = recipientName;
+                this.closeInterrupted = closeInterrupted;
                 this.amount = amount;
                 this.method = method;
                 this.note = note;
@@ -576,13 +642,15 @@ public final class IssueControllers {
 
         @PostMapping("/api/owner/issues/{id}/compensation")
         @Operation(summary = "Chủ cửa hàng ghi MỘT khoản hoàn tiền / bồi thường cho phiếu gửi cửa hàng (chưa từ chối): cộng ví (phiếu có"
-                + " tài khoản người gửi) hoặc chuyển khoản tay (mã giao dịch bắt buộc, chứng từ ownerType ISSUE_COMPENSATION tùy chọn)."
+                + " tài khoản người gửi), chuyển khoản tay (mã giao dịch bắt buộc, chứng từ ownerType ISSUE_COMPENSATION tùy chọn) hoặc"
+                + " tiền mặt (recipientName bắt buộc). closeInterrupted: bỏ luôn lượt đang bị gián đoạn của đơn."
                 + " Ghi chú bắt buộc; phiếu gắn đơn thì không quá tiền đã trả của đơn (giặt hộ nhân hệ số bồi thường). Phiếu chuyển"
                 + " Đã xử lý; lần hai trả 409")
         @Transactional
         public IssueView compensate(@PathVariable UUID id, @Valid @RequestBody CompensationBody body) {
             IssueReport r = service.compensate(id, new IssueCompensationService.Request(body.getAmount(), body.getMethod(),
-                    body.getNote(), body.getTransferReference(), body.getProofAttachmentId()));
+                    body.getNote(), body.getTransferReference(), body.getProofAttachmentId(), body.getRecipientName(),
+                    Boolean.TRUE.equals(body.getCloseInterrupted())));
             return views.storeViews(List.of(r)).get(0);
         }
     }
@@ -904,6 +972,8 @@ public final class IssueControllers {
         private final AuditLogRepository auditLogs;
         private final IssueCompensationRepository compensations;
         private final ObjectMapper mapper;
+        private final IssueCompensationService refunds;
+        private final com.laundry.order.OrderLegRepository legs;
 
         /** Các câu trả lời theo báo lỗi, cũ trước. issue_reports chỉ giữ câu cuối; nhật ký ISSUE_UPDATED giữ đủ. */
         Map<UUID, List<Reply>> replies(List<IssueReport> reports) {
@@ -952,7 +1022,10 @@ public final class IssueControllers {
             }
             return reports.stream().map(r -> {
                 IssueCompensation c = paid.get(r.getId());
+                IssueCompensationService.Allowance a = refunds.allowance(r);
                 return base(r).withCompensation(c == null ? null : CompensationView.forStore(c, names.get(c.getDecidedBy())))
+                        .withRefundContext(PayoutAccount.of(r), a == null ? null : a.getRefunded() - (c == null ? 0 : c.getAmount()),
+                                a == null ? null : a.getRefundable(), interrupted(r))
                         .withHistory(byIssue.getOrDefault(r.getId(), List.of()), names.get(r.getHandledBy()));
             }).toList();
         }
@@ -965,6 +1038,13 @@ public final class IssueControllers {
         /** Ticket kèm khoản hoàn / bồi thường ở dạng khách được xem (không tên người quyết, không chứng từ). */
         public IssueView view(IssueReport r) {
             return base(r).withCompensation(compensations.findByIssueId(r.getId()).map(CompensationView::forCustomer).orElse(null));
+        }
+
+        private boolean interrupted(IssueReport r) {
+            if (r.getOrderId() == null) return false;
+            return orders.findById(r.getOrderId()).filter(Order::isOpen).isPresent()
+                    && legs.findByOrderIdOrderByLegNo(r.getOrderId()).stream()
+                    .anyMatch(l -> l.getStatus() == com.laundry.order.OrderLeg.Status.INTERRUPTED);
         }
 
         private IssueView base(IssueReport r) {
@@ -1011,7 +1091,8 @@ public final class IssueControllers {
             return new IssueView(r.getId(), r.getCategory(), r.getMachineId(), machineCode, r.getOrderId(), orderCode,
                     r.getDescription(), r.getStatus(), r.getResponse(), r.getResolvedAt(), r.getCreatedAt(),
                     r.getUpdatedAt(), r.getReporterRole(), r.getTarget(), name, contact, orderPaid,
-                    r.getReporterId() != null && (reporter == null || !reporter.isDeleted()));
+                    r.getReporterId() != null && (reporter == null || !reporter.isDeleted()))
+                    .withSuggestion(r.getSuggestedAmount());
         }
     }
 }

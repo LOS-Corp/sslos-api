@@ -71,6 +71,24 @@ public class TrackLookup {
         throw BusinessException.notFound("đơn có mã và số điện thoại này");
     }
 
+    /**
+     * Người đang mở trang theo dõi phải nhập đúng số điện thoại của đơn mới đổi được nơi nhận tiền: có link (ảnh chụp, lịch sử
+     * trình duyệt) là chưa đủ. Chung bộ đếm lần sai với {@link #find}.
+     */
+    void requirePhone(Order o, String rawPhone, String address) {
+        if (limiter.blocked(address)) {
+            throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS,
+                    "Nhập sai quá nhiều lần. Vui lòng thử lại sau " + WINDOW_MINUTES + " phút.");
+        }
+        if (o.getGuestPhone() == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    "Đơn này không có số điện thoại. Điền tài khoản nhận tiền ở kiosk hoặc gặp nhân viên.");
+        }
+        if (matches(o, null, Phones.normalizeForLookup(rawPhone))) return;
+        limiter.fail(address);
+        throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Số điện thoại không khớp với đơn");
+    }
+
     /** Số khách nhập ở kiosk, hoặc số của tài khoản đặt đơn. */
     static boolean matches(Order o, String accountPhone, String phone) {
         if (phone == null) {

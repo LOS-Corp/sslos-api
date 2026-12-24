@@ -75,6 +75,8 @@ public final class OrderControllers {
         private final OrderLegRepository legs;
         private final DryerExtensionService extensions;
         private final MachineSwitchService switcher;
+        private final CheckoutService checkout;
+        private final VoucherService vouchers;
         private final OrderRepository orders;
         private final OrderViews views;
         private final MachineRunService runs;
@@ -325,6 +327,31 @@ public final class OrderControllers {
         @Operation(summary = "Lượt bị gián đoạn do máy hỏng: khách bỏ lượt đó thay vì chạy lại (không hoàn tiền)")
         public OrderViews.OrderView cancelInterrupted(@PathVariable UUID id, @PathVariable int legNo) {
             return views.view(switcher.cancelInterrupted(id, legNo, new MachineSwitchService.Requester(Actor.userId(), null)), true);
+        }
+
+        @PostMapping("/api/orders/{id}/legs/{legNo}/skip")
+        @Operation(summary = "Giặt + sấy: khách không sấy nữa khi máy giặt đã chạy, máy sấy chưa chạy; nhả máy sấy ngay, không hoàn tiền."
+                + " Đã check-out máy giặt ở kiosk thì đơn hoàn tất và trả luôn mã giảm giá")
+        public SkipDryerView skipDryer(@PathVariable UUID id, @PathVariable int legNo) {
+            CheckoutService.Result r = checkout.skipDryer(id, legNo, new MachineSwitchService.Requester(Actor.userId(), null));
+            return new SkipDryerView(views.view(r.getOrder(), true), r.getVoucher() == null ? null : vouchers.viewOf(r.getVoucher()),
+                    r.getNoRewardReason());
+        }
+
+        /** {@code voucher}: mã giảm giá vừa nhận vì đơn hoàn tất; null thì {@code noRewardReason} nói vì sao (null = chưa tới lúc nhận). */
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class SkipDryerView {
+            private final OrderViews.OrderView order;
+            private final VoucherService.VoucherView voucher;
+            private final String noRewardReason;
+
+            public SkipDryerView(OrderViews.OrderView order, VoucherService.VoucherView voucher, String noRewardReason) {
+                this.order = order;
+                this.voucher = voucher;
+                this.noRewardReason = noRewardReason;
+            }
         }
 
         @PostMapping("/api/orders/{id}/unloaded")

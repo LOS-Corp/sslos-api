@@ -41,7 +41,8 @@ class IssueRepliesTest {
     private final IssueReportRepository issues = mock(IssueReportRepository.class);
     private final AuditLogRepository logs = mock(AuditLogRepository.class);
     private final IssueControllers.IssueViews views = new IssueControllers.IssueViews(mock(MachineRepository.class),
-            mock(OrderRepository.class), mock(UserRepository.class), mock(KioskRepository.class), logs, mock(IssueCompensationRepository.class), new ObjectMapper());
+            mock(OrderRepository.class), mock(UserRepository.class), mock(KioskRepository.class), logs, mock(IssueCompensationRepository.class), new ObjectMapper(), mock(IssueCompensationService.class),
+            mock(com.laundry.order.OrderLegRepository.class));
 
     private static void login(UUID id, Role role) {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
@@ -84,7 +85,7 @@ class IssueRepliesTest {
 
         List<IssueControllers.IssueView> mine = new IssueControllers.CustomerIssueController(issues, views,
                 mock(MachineRepository.class), mock(OrderRepository.class),
-                mock(IssueControllers.IssueWorkflow.class)).mine(0, 20).getItems();
+                mock(IssueControllers.IssueWorkflow.class), mock(RefundTickets.class)).mine(0, 20).getItems();
 
         assertThat(mine.get(0).getReplies()).containsExactly(
                 new IssueControllers.Reply(Instant.parse("2026-12-09T17:26:36Z"), IssueReport.Status.IN_PROGRESS, "Đang kiểm tra"),

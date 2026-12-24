@@ -258,8 +258,8 @@ public final class StoreDtos {
             this.reason = reason;
         }
 
-        static ClosureView of(StoreClosure c) {
-            return new ClosureView(c.getId(), c.getStartsAt(), c.getEndsAt(), c.getReason());
+        static ClosureView of(StoreClosure c, java.time.ZoneId zone) {
+            return new ClosureView(c.getId(), c.getStartsAt(), StoreCalendar.closureEnd(c.getEndsAt(), zone), c.getReason());
         }
     }
 
@@ -291,11 +291,14 @@ public final class StoreDtos {
     @EqualsAndHashCode
     @ToString
     public static final class ImpactItem {
+        /** Để mở đúng đơn từ danh sách (HT7-09). */
+        private final UUID orderId;
         private final String code;
         private final String state;
         private final Instant at;
 
-        public ImpactItem(String code, String state, Instant at) {
+        public ImpactItem(UUID orderId, String code, String state, Instant at) {
+            this.orderId = orderId;
             this.code = code;
             this.state = state;
             this.at = at;
@@ -375,10 +378,27 @@ public final class StoreDtos {
         /** Tiền giữ chỗ làm tròn lên theo mức này; mỗi lần thu tối thiểu {@code minPaymentVnd}. */
         private final int depositRoundingVnd;
         private final long minPaymentVnd;
+        /** Báo trước cho khách (HT5-09): số phút lấy đồ khi máy xong, số phút chuyển đồ của giặt + sấy, số ngày giữ đồ bỏ quên. */
+        private final int unloadMinutes;
+        private final int transferMinutes;
+        private final int lostItemDisposeDays;
+        /** Luật không đến (HT8-06): đủ số lần trong số ngày này thì phải trả đủ khi đặt trước trong {@code violationPenaltyDays} ngày. */
+        private final int violationThreshold;
+        private final int violationWindowDays;
+        private final int violationPenaltyDays;
+        /** Cửa hàng đủ điều kiện nhận khách, chỉ là mọi máy đang mất kết nối: khách nên thử lại sau, ra kiosk cũng không dùng được. */
+        private final boolean machinesOffline;
 
         public PublicStore(String name, String address, String phone, String timezone, boolean washEnabled, boolean dryEnabled, boolean washDryEnabled, boolean laundryServiceEnabled, boolean ready, boolean openNow, List<HourView> openingHours, List<ClosureView> upcomingClosures, int maxAdvanceBookingHours, int depositPercent, int graceMinutes, int startWindowMinutes, int rescheduleBeforeMinutes, int kioskMaxWaitMinutes, /** Mã giảm giá thưởng check-out ở kiosk (0: chương trình đang tắt). */
                               long checkoutRewardVnd, /** Đơn tối thiểu để dùng mã giảm giá. */
-                              long voucherMinOrderVnd, int depositRoundingVnd, long minPaymentVnd) {
+                              long voucherMinOrderVnd, int depositRoundingVnd, long minPaymentVnd, int unloadMinutes, int transferMinutes, int lostItemDisposeDays, int violationThreshold, int violationWindowDays, int violationPenaltyDays, boolean machinesOffline) {
+            this.machinesOffline = machinesOffline;
+            this.violationThreshold = violationThreshold;
+            this.violationWindowDays = violationWindowDays;
+            this.violationPenaltyDays = violationPenaltyDays;
+            this.unloadMinutes = unloadMinutes;
+            this.transferMinutes = transferMinutes;
+            this.lostItemDisposeDays = lostItemDisposeDays;
             this.name = name;
             this.address = address;
             this.phone = phone;

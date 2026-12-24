@@ -25,6 +25,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -65,7 +66,7 @@ public class StoreService {
         List<StoreHour> all = hours.findAll();
         List<StoreCalendar.Closure> cs = new ArrayList<>();
         for (StoreClosure c : closures.upcoming(clock.instant().minusSeconds(86_400))) {
-            cs.add(new StoreCalendar.Closure(c.getStartsAt(), c.getEndsAt()));
+            cs.add(new StoreCalendar.Closure(c.getStartsAt(), StoreCalendar.closureEnd(c.getEndsAt(), s.zone())));
         }
         return new StoreCalendar(s.zone(), all, cs);
     }
@@ -205,55 +206,55 @@ public class StoreService {
         List<StoreDtos.ImpactItem> inUse;
         List<StoreDtos.ImpactItem> upcoming;
         if (service.equals("LAUNDRY")) {
-            inUse = jdbc.query("select o.code, j.stage, coalesce(j.dropped_off_at, o.scheduled_start_at)"
+            inUse = jdbc.query("select o.id, o.code, j.stage, coalesce(j.dropped_off_at, o.scheduled_start_at)"
                     + " from laundry_jobs j\n"
                     + "join orders o on o.id = j.order_id\n"
                     + "where j.stage in ('DROPPED_OFF', 'RECEIVED', 'QUOTED', 'PROCESSING', 'READY')\n"
-                    + "order by 3\n", new RowMapper<StoreDtos.ImpactItem>() {
+                    + "order by 4\n", new RowMapper<StoreDtos.ImpactItem>() {
                 @Override
                 public StoreDtos.ImpactItem mapRow(ResultSet rs, int rowNum) throws SQLException {
-                    String code = rs.getString(1);
-                    String note = laundryStageNote(rs.getString(2));
-                    return new StoreDtos.ImpactItem(code, note, rs.getTimestamp(3).toInstant());
+                    String code = rs.getString(2);
+                    String note = laundryStageNote(rs.getString(3));
+                    return new StoreDtos.ImpactItem(rs.getObject(1, UUID.class), code, note, rs.getTimestamp(4).toInstant());
                 }
             });
-            upcoming = jdbc.query("select o.code, o.status, o.scheduled_start_at from laundry_jobs j"
+            upcoming = jdbc.query("select o.id, o.code, o.status, o.scheduled_start_at from laundry_jobs j"
                     + " join orders o on o.id = j.order_id\n"
                     + "where j.stage = 'AWAITING_DROP_OFF' and o.status in ('HOLD', 'CONFIRMED')\n"
                     + "order by o.scheduled_start_at limit 500\n", new RowMapper<StoreDtos.ImpactItem>() {
                 @Override
                 public StoreDtos.ImpactItem mapRow(ResultSet rs, int rowNum) throws SQLException {
-                    String code = rs.getString(1);
-                    String note = rs.getString(2).equals("HOLD") ? "Đang thanh toán" : "Chờ gửi đồ";
-                    return new StoreDtos.ImpactItem(code, note, rs.getTimestamp(3).toInstant());
+                    String code = rs.getString(2);
+                    String note = rs.getString(3).equals("HOLD") ? "Đang thanh toán" : "Chờ gửi đồ";
+                    return new StoreDtos.ImpactItem(rs.getObject(1, UUID.class), code, note, rs.getTimestamp(4).toInstant());
                 }
             });
         } else {
-            inUse = jdbc.query("select o.code, min(l.status), o.scheduled_start_at from orders o"
+            inUse = jdbc.query("select o.id, o.code, min(l.status), o.scheduled_start_at from orders o"
                     + " join order_legs l on l.order_id = o.id\n"
                     + "where o.service = ? and o.status in ('CONFIRMED', 'IN_PROGRESS')\n"
                     + "  and l.status in ('ACTIVATED', 'RUNNING', 'AWAITING_UNLOAD')\n"
-                    + "group by o.code, o.scheduled_start_at order by o.scheduled_start_at\n",
+                    + "group by o.id, o.code, o.scheduled_start_at order by o.scheduled_start_at\n",
                     new RowMapper<StoreDtos.ImpactItem>() {
                         @Override
                         public StoreDtos.ImpactItem mapRow(ResultSet rs, int rowNum) throws SQLException {
-                            String code = rs.getString(1);
-                            String note = legStatusNote(rs.getString(2));
-                            return new StoreDtos.ImpactItem(code, note, rs.getTimestamp(3).toInstant());
+                            String code = rs.getString(2);
+                            String note = legStatusNote(rs.getString(3));
+                            return new StoreDtos.ImpactItem(rs.getObject(1, UUID.class), code, note, rs.getTimestamp(4).toInstant());
                         }
                     }, service);
             java.util.Set<String> busy = new java.util.HashSet<>();
             for (StoreDtos.ImpactItem item : inUse) {
                 busy.add(item.getCode());
             }
-            List<StoreDtos.ImpactItem> booked = jdbc.query("select code, status, scheduled_start_at from orders\n"
+            List<StoreDtos.ImpactItem> booked = jdbc.query("select id, code, status, scheduled_start_at from orders\n"
                     + "where service = ? and status in ('HOLD', 'CONFIRMED', 'IN_PROGRESS') and scheduled_start_at >= ?\n"
                     + "order by scheduled_start_at limit 500\n", new RowMapper<StoreDtos.ImpactItem>() {
                 @Override
                 public StoreDtos.ImpactItem mapRow(ResultSet rs, int rowNum) throws SQLException {
-                    String code = rs.getString(1);
-                    String note = rs.getString(2).equals("HOLD") ? "Đang thanh toán" : "Đã đặt";
-                    return new StoreDtos.ImpactItem(code, note, rs.getTimestamp(3).toInstant());
+                    String code = rs.getString(2);
+                    String note = rs.getString(3).equals("HOLD") ? "Đang thanh toán" : "Đã đặt";
+                    return new StoreDtos.ImpactItem(rs.getObject(1, UUID.class), code, note, rs.getTimestamp(4).toInstant());
                 }
             }, service, now);
             // Bỏ các đơn đã nằm trong danh sách đang dùng.
@@ -348,15 +349,18 @@ public class StoreService {
     }
 
     public List<ClosureView> upcomingClosures() {
+        ZoneId zone = settings().zone();
         List<ClosureView> views = new ArrayList<>();
         for (StoreClosure c : closures.upcoming(clock.instant())) {
-            views.add(ClosureView.of(c));
+            views.add(ClosureView.of(c, zone));
         }
         return views;
     }
 
     @Transactional
-    public ClosureView addClosure(Instant startsAt, Instant endsAt, String reason) {
+    public ClosureView addClosure(Instant startsAt, Instant requestedEnd, String reason) {
+        ZoneId zone = settings().zone();
+        Instant endsAt = StoreCalendar.closureEnd(requestedEnd, zone);
         if (!endsAt.isAfter(startsAt)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
         }
@@ -376,7 +380,7 @@ public class StoreService {
         }
         audit.user("STORE_CLOSURE_ADDED", "store_closure", c.getId().toString(), c.getReason(), null,
                 Map.of("startsAt", startsAt.toString(), "endsAt", endsAt.toString()));
-        return ClosureView.of(c);
+        return ClosureView.of(c, zone);
     }
 
     @Transactional
@@ -438,13 +442,27 @@ public class StoreService {
     public StoreDtos.PublicStore publicView() {
         StoreSettings s = settings();
         StoreCalendar cal = calendar();
+        StoreDtos.Readiness readiness = readiness();
         return new StoreDtos.PublicStore(s.getName(), s.getAddress(), s.getPhone(), s.getTimezone(),
                 s.isWashEnabled(), s.isDryEnabled(), s.isWashDryEnabled(), s.isLaundryServiceEnabled(),
-                readiness().isReady(), cal.isOpen(clock.instant()), hours(StoreHour.Kind.OPEN), upcomingClosures(),
+                readiness.isReady(), cal.isOpen(clock.instant()), hours(StoreHour.Kind.OPEN), upcomingClosures(),
                 s.getMaxAdvanceBookingHours(), s.getDepositPercent(), s.getGraceMinutes(),
                 s.getStartWindowMinutes(), s.getRescheduleBeforeMinutes(),
                 s.getKioskMaxWaitMinutes(), s.isCheckoutRewardEnabled() ? s.getCheckoutRewardVnd() : 0,
-                s.getVoucherMinOrderVnd(), s.getDepositRoundingVnd(), MIN_PAYMENT_VND);
+                s.getVoucherMinOrderVnd(), s.getDepositRoundingVnd(), MIN_PAYMENT_VND,
+                s.getUnloadMinutes(), s.getTransferMinutes(), s.getLostItemDisposeDays(),
+                s.getViolationThreshold(), s.getViolationWindowDays(), s.getViolationPenaltyDays(), onlyOffline(readiness));
+    }
+
+    /** Mọi điều kiện đều đạt trừ việc có máy đang kết nối (L5-18). */
+    static boolean onlyOffline(StoreDtos.Readiness readiness) {
+        boolean offline = false;
+        for (StoreDtos.ReadinessCheck check : readiness.getChecks()) {
+            if (check.isOk()) continue;
+            if (!"ONLINE_MACHINE".equals(check.getKey())) return false;
+            offline = true;
+        }
+        return offline;
     }
 
     /** Khóa lịch dùng chung với luồng đặt đơn (BookingSupport.lockSchedule): đơn đang đặt dở phải xong trước khi kiểm. */

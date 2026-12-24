@@ -35,7 +35,8 @@ class OfflineHoldNoticeTest {
             mock(OrderLegRepository.class), machines, mock(BookingSupport.class), mock(BookingService.class),
             mock(ActivationService.class), notifications, mock(DeviceCommandService.class), events,
             mock(MachineSwitchRepository.class), mock(PaymentService.class),
-            Clock.fixed(Instant.parse("2026-12-05T03:00:00Z"), ZoneOffset.UTC), mock(PriceProfileService.class));
+            Clock.fixed(Instant.parse("2026-12-05T03:00:00Z"), ZoneOffset.UTC), mock(PriceProfileService.class),
+            com.laundry.issue.TestRefunds.saying(""));
 
     @Test
     void announcingTwiceKeepsOneNoticeKeyAndOneEvent() {

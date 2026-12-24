@@ -44,6 +44,8 @@ class LaundryFlowTest extends OrderFlowTestBase {
     @Autowired
     LaundryJobRepository jobs;
     @Autowired
+    com.laundry.assisted.LaundryMachineRunRepository machineRuns;
+    @Autowired
     LockerAssignmentRepository assignments;
     @Autowired
     LockerAllocator allocator;
@@ -56,6 +58,10 @@ class LaundryFlowTest extends OrderFlowTestBase {
     @Autowired
     PaymentIntentRepository intents;
     @Autowired
+    OrderViews views;
+    @Autowired
+    com.laundry.assisted.KioskPayWatch payWatch;
+    @Autowired
     CheckInService checkIn;
     @Autowired
     QrCodes qr;
@@ -63,6 +69,8 @@ class LaundryFlowTest extends OrderFlowTestBase {
     TrackController track;
     @Autowired
     EntityManager em;
+    @Autowired
+    com.laundry.issue.RefundTickets refunds;
 
     final UUID kiosk = UUID.randomUUID();
     UUID lockerId;
@@ -149,6 +157,62 @@ class LaundryFlowTest extends OrderFlowTestBase {
         return o;
     }
 
+    /** L4-05: xong sấy qua bước gấp thì máy sấy được nhả ngay, không giữ hết khung lấy đồ. */
+    @Test
+    void movingOnFromDryingFreesTheMachines() {
+        Order o = paidOrder();
+        received(o);
+        quote(o, "4");
+        java.util.List<UUID> held = new java.util.ArrayList<>();
+        for (Object[] x : new Object[][]{{LaundryJob.Step.WASHING, w1, -60}, {LaundryJob.Step.DRYING, d1, -30}}) {
+            com.laundry.machine.Machine m = (com.laundry.machine.Machine) x[1];
+            com.laundry.assisted.LaundryMachineRun r = new com.laundry.assisted.LaundryMachineRun();
+            r.setOrderId(o.getId());
+            r.setStep((LaundryJob.Step) x[0]);
+            r.setMachineId(m.getId());
+            r.setReservationId(support.reserve(m.getId(), in((Integer) x[2]), in(20)).getId());
+            r.setAuthorizationId(UUID.randomUUID());
+            r.setCycleMinutes(30);
+            r.setAuthorizedUntil(now);
+            r.setStatus(com.laundry.assisted.LaundryMachineRun.Status.DONE);
+            machineRuns.saveAndFlush(r);
+            held.add(r.getReservationId());
+        }
+        LaundryJob j = job(o);
+        j.setStage(LaundryJob.Stage.PROCESSING);
+        j.setProcessingStep(LaundryJob.Step.DRYING);
+        jobs.saveAndFlush(j);
+        assertThat(reservations.findById(held.get(1)).get().isActive()).isTrue();
+        laundry.progress(o.getId(), LaundryJob.Step.FOLDING);
+        for (UUID id : held) assertThat(reservations.findById(id).get().isActive()).isFalse();
+    }
+
+    /** L5-16: xong giặt qua bước sấy thì máy giặt được nhả ngay; máy sấy của đơn không bị đụng tới. */
+    @Test
+    void movingOnFromWashingFreesTheWasher() {
+        Order o = paidOrder();
+        received(o);
+        quote(o, "4");
+        com.laundry.assisted.LaundryMachineRun r = new com.laundry.assisted.LaundryMachineRun();
+        r.setOrderId(o.getId());
+        r.setStep(LaundryJob.Step.WASHING);
+        r.setMachineId(w1.getId());
+        r.setReservationId(support.reserve(w1.getId(), in(-60), in(10)).getId());
+        r.setAuthorizationId(UUID.randomUUID());
+        r.setCycleMinutes(30);
+        r.setAuthorizedUntil(now);
+        r.setStatus(com.laundry.assisted.LaundryMachineRun.Status.DONE);
+        machineRuns.saveAndFlush(r);
+        LaundryJob j = job(o);
+        j.setStage(LaundryJob.Stage.PROCESSING);
+        j.setProcessingStep(LaundryJob.Step.WASHING);
+        jobs.saveAndFlush(j);
+        assertThat(reservations.findById(r.getReservationId()).get().isActive()).isTrue();
+        laundry.progress(o.getId(), LaundryJob.Step.DRYING);
+        assertThat(job(o).getProcessingStep()).isEqualTo(LaundryJob.Step.DRYING);
+        assertThat(reservations.findById(r.getReservationId()).get().isActive()).isFalse();
+    }
+
     private static void assertState(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String text) {
         assertThatThrownBy(call).isInstanceOf(BusinessException.class).hasMessageContaining(text)
                 .satisfies(e -> assertThat(((BusinessException) e).code()).isEqualTo(ErrorCode.ORDER_STATE));
@@ -197,6 +261,27 @@ class LaundryFlowTest extends OrderFlowTestBase {
         assertThat(o.getStatus()).isEqualTo(Order.Status.CANCELLED);
         assertThat(o.getCancellationKind()).isEqualTo(Order.CancellationKind.STORE_FAULT);
         assertThat(violation(o)).isFalse();
+    }
+
+    /** Khách kiosk đưa mã đơn hoặc vé tủ của đơn đã hủy vì lỗi cửa hàng: thấy mã phiếu và điền được tài khoản nhận tiền. */
+    @Test
+    void aClosedKioskOrderTellsTheGuestAboutTheRefund() {
+        Order o = paidOrder();
+        o.setChannel(Order.Channel.KIOSK);
+        o.setCustomerId(null);
+        o.setKioskId(kiosk);
+        o.setGuestPhone("+84901234567");
+        orders.saveAndFlush(o);
+        String ticket = qr.lockerTicketToken(ticket(o, LockerAssignment.Purpose.DROP_OFF).getId());
+        booking.cancelByStaff(o.getId(), true, "Máy giặt hỏng");
+
+        com.laundry.issue.RefundTickets.RefundView refund = refunds.view(o.getId());
+        assertThat(refund.isPayoutEditable()).isTrue();
+        for (LaundryService.LockerScan r : List.of(laundry.scan(kiosk, null, o.getCode(), "4567"), laundry.scan(kiosk, ticket, null, null))) {
+            assertThat(r.getOutcome()).isEqualTo(LaundryService.LockerOutcome.USED);
+            assertThat(r.getMessage()).startsWith("Đơn " + o.getCode() + " đã bị huỷ")
+                    .contains("mã phiếu " + refund.getRequest().getReference());
+        }
     }
 
     @Test
@@ -267,6 +352,9 @@ class LaundryFlowTest extends OrderFlowTestBase {
         assertThat(owing.getPayment().getAmount()).isEqualTo(40_000);
 
         TrackController.TrackView followed = track.get(o.getId(), qr.trackToken(o.getId()));
+        // Đơn ở kiosk không gắn tài khoản: trang theo dõi phải biết để nói đúng cách liên hệ (HT5-10).
+        assertThat(followed.isGuest()).isEqualTo(o.getCustomerId() == null);
+        assertThat(followed.getLaundry().getStorageFeeAmount()).isEqualTo(20_000);
         assertThat(followed.getQuotedAmount()).isEqualTo(80_000);
         assertThat(followed.getRemainingAmount()).isEqualTo(40_000);
         assertState(() -> laundry.confirmPickedUp(o.getId(), "Giao tại quầy"), "chưa trả đủ");
@@ -276,6 +364,86 @@ class LaundryFlowTest extends OrderFlowTestBase {
         assertThat(scan(o, LockerAssignment.Purpose.PICK_UP).getMessage()).isEqualTo("Đồ đã chuyển ra kho, mời gặp nhân viên");
         laundry.confirmPickedUp(o.getId(), "Giao tại quầy");
         assertThat(o.getStatus()).isEqualTo(Order.Status.COMPLETED);
+    }
+
+    private long opened(Order o) {
+        orders.flush();
+        return jdbc.queryForObject("select count(*) from order_events where order_id = ? and event_type = 'LOCKER_OPENED'", Long.class, o.getId());
+    }
+
+    /** Khách quét vé nhận đồ ở kiosk khi còn nợ; phiếu thu mang mã kiosk như khi kiosk gọi API. */
+    private PaymentIntent billAtKiosk(Order o) {
+        PaymentIntent i = scan(o, LockerAssignment.Purpose.PICK_UP).getPayment();
+        i.setKioskId(kiosk);
+        intents.saveAndFlush(i);
+        return i;
+    }
+
+    private void money(PaymentIntent i) {
+        payments.onGatewayPaid(i.getPayosOrderCode(), i.getGatewayAmount(), "FT-" + i.getPayosOrderCode(), null, null, null, null);
+    }
+
+    /** HT4-21: khách bấm "Để sau" ở kiosk rồi trả trên điện thoại (web khách hiện lại chính phiếu kiosk đang chờ). */
+    @Test
+    void payingLaterOnThePhoneDoesNotOpenTheLocker() {
+        Order o = ready("4", -5);
+        long before = opened(o);
+        PaymentIntent atKiosk = billAtKiosk(o);
+        laundry.leftPayScreen(kiosk, atKiosk.getId());
+        PaymentIntent shown = views.view(o, true).getPendingPayment() == null ? laundry.pay(customer, o.getId(), false)
+                : intents.findById(views.view(o, true).getPendingPayment().getId()).get();
+        money(shown);
+        assertThat(o.fullyPaid()).isTrue();
+        assertThat(opened(o)).isEqualTo(before);
+    }
+
+    /** Còn đứng ở kiosk thì tiền về là ngăn mở như trước; kiosk khác hoặc phiếu của app thì không hủy được. */
+    @Test
+    void payingAtTheKioskStillOpensTheLocker() {
+        Order o = ready("4", -5);
+        PaymentIntent atKiosk = billAtKiosk(o);
+        laundry.leftPayScreen(UUID.randomUUID(), atKiosk.getId());
+        assertThat(atKiosk.getStatus()).isEqualTo(PaymentIntent.Status.PENDING);
+        long before = opened(o);
+        money(atKiosk);
+        assertThat(opened(o)).isEqualTo(before + 1);
+    }
+
+    /** Kiosk tắt màn mà không kịp báo: không còn ai chờ thì ngăn cũng không tự mở. */
+    @Test
+    void aKioskThatStoppedAskingNoLongerOpensTheLocker() {
+        Order o = ready("4", -5);
+        PaymentIntent atKiosk = billAtKiosk(o);
+        payWatch.left(o.getId());
+        long before = opened(o);
+        money(atKiosk);
+        assertThat(o.fullyPaid()).isTrue();
+        assertThat(opened(o)).isEqualTo(before);
+    }
+
+    /** HT4-23: khách bỏ đi khỏi màn trả tiền thì nhân viên chuyển đồ ra kho được ngay. */
+    @Test
+    void leavingThePayScreenLetsStaffMoveTheClothes() {
+        Order o = ready("4", 30);
+        PaymentIntent atKiosk = billAtKiosk(o);
+        laundry.leftPayScreen(kiosk, atKiosk.getId());
+        laundry.markUnclaimed(o.getId(), "Khách không tới");
+        assertThat(job(o).getStage()).isEqualTo(LaundryJob.Stage.UNCLAIMED);
+    }
+
+    /** HT4-23: khách còn nợ vẫn mở được ngăn để lấy đồ ra kho; đơn không đổi bước. */
+    @Test
+    void staffOpenTheCompartmentToMoveOverdueClothes() {
+        Order early = ready("4", -5);
+        assertState(() -> laundry.openForStorage(early.getId()), "lưu miễn phí");
+
+        Order o = ready("4", 30);
+        assertThat(o.fullyPaid()).isFalse();
+        long before = opened(o);
+        assertThat(staffApi.openForStorage(o.getId()).getCompartment())
+                .isEqualTo(allocator.place(ticket(o, LockerAssignment.Purpose.PICK_UP).getCompartmentId()).label());
+        assertThat(opened(o)).isEqualTo(before + 1);
+        assertThat(job(o).getStage()).isEqualTo(LaundryJob.Stage.READY);
     }
 
     @Test
@@ -593,6 +761,123 @@ class LaundryFlowTest extends OrderFlowTestBase {
         o.setGuestPhone("+84901234567");
         orders.saveAndFlush(o);
         assertState(() -> laundry.remindPickUp(o.getId()), "hãy gọi +84901234567");
+    }
+
+    // ---------------------------------------------------------------- test mù vòng 2, lô 3
+
+    @Autowired
+    com.laundry.locker.LockerAdminController lockerApi;
+
+    @Autowired
+    OrderEventLog eventLog;
+
+    private List<String> told(Order o, String type) {
+        em.flush();
+        return jdbc.queryForList("select distinct payload->>'title' from notifications where type = ? and dedupe_key like ?",
+                String.class, type, "%" + o.getId() + "%");
+    }
+
+    /** HT4-10: lúc đặt chỉ báo sắp có đồ, lúc đồ vào tủ mới báo nhân viên ra lấy. */
+    @Test
+    void staffAreToldWhenTheClothesAreInTheLocker() {
+        jdbc.update("insert into user_roles (user_id, role) values (?, 'STAFF') on conflict do nothing", anotherCustomer());
+        Order o = paidOrder();
+        assertThat(told(o, "LAUNDRY_ORDER_NEW")).containsExactly("Khách đã đặt giặt hộ " + o.getCode() + ", chưa gửi đồ");
+        assertThat(told(o, "LAUNDRY_IN_LOCKER_STORE")).isEmpty();
+        laundry.confirmDroppedOff(o.getId(), "Tủ không ghi nhận");
+        assertThat(told(o, "LAUNDRY_IN_LOCKER_STORE")).hasSize(1).first().asString()
+                .startsWith("Khách đã gửi đồ đơn " + o.getCode() + " vào ngăn T9-");
+    }
+
+    /** HT4-14: mã 6 số ai cầm cũng mở được, nên chủ đơn được báo khi đồ rời tủ. */
+    @Test
+    void theOwnerIsToldWhenTheClothesLeaveTheLocker() {
+        Order o = ready("4", -10);
+        o.setPaidAmount(o.getTotalAmount());
+        orders.saveAndFlush(o);
+        assertThat(told(o, "LAUNDRY_PICKED_UP")).isEmpty();
+        laundry.confirmPickedUp(o.getId(), "Tủ không báo đóng cửa");
+        assertThat(told(o, "LAUNDRY_PICKED_UP")).containsExactly("Đồ đã được lấy khỏi tủ");
+    }
+
+    @Test
+    void clothesHandedOverFromTheStoreroomNeedNoLockerNotice() {
+        Order o = ready("4", 30);
+        laundry.markUnclaimed(o.getId(), "Quá hạn, đã cất vào kho");
+        o.setPaidAmount(o.getTotalAmount());
+        orders.saveAndFlush(o);
+        laundry.confirmPickedUp(o.getId(), "Khách nhận tại quầy");
+        assertThat(told(o, "LAUNDRY_PICKED_UP")).isEmpty();
+    }
+
+    /** HT4-08: không chặn, nhưng diễn biến ghi ai làm thay ai; khách không thấy dòng này. */
+    @Test
+    void workingOnAColleaguesOrderIsWrittenDown() {
+        Order o = paidOrder();
+        laundry.confirmDroppedOff(o.getId(), "Tủ không ghi nhận");
+        staffApi.accept(o.getId());
+        staffApi.receive(o.getId());
+        assertThat(standIns(o)).isZero();
+
+        Actor.User colleague = new Actor.User(anotherCustomer(), "nv2@test.local", Set.of(Role.STAFF));
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(colleague, null, List.of()));
+        LaundryControllers.StaffLaundryController.QuoteBody body = new LaundryControllers.StaffLaundryController.QuoteBody(
+                new BigDecimal("4"), List.of(new LaundryControllers.StaffLaundryController.QuoteItemBody(kg, new BigDecimal("4"))),
+                null, null, null);
+        staffApi.quote(o.getId(), body);
+        staffApi.quote(o.getId(), body);
+        assertThat(standIns(o)).isEqualTo(1);
+        assertThat(job(o).getAcceptedBy()).isEqualTo(customer);
+        assertThat(eventLog.history(o.getId(), true).toString()).contains("LAUNDRY_STAND_IN");
+        assertThat(eventLog.history(o.getId(), false).toString()).doesNotContain("LAUNDRY_STAND_IN");
+    }
+
+    private int standIns(Order o) {
+        em.flush();
+        return jdbc.queryForObject("select count(*) from order_events where order_id = ? and event_type = 'LAUNDRY_STAND_IN'"
+                + " and data->>'handler' is not null", Integer.class, o.getId());
+    }
+
+    /** HT4-09: màn Tủ đồ cho biết ngăn đang giữ đồ của đơn nào. */
+    @Test
+    void theLockerListNamesTheOrderInEachCompartment() {
+        Order o = paidOrder();
+        em.flush();
+        assertThat(held(false)).containsExactly(o.getCode() + " DROP_OFF AWAITING_DROP_OFF");
+        assertThat(held(true)).isEmpty();
+        laundry.confirmDroppedOff(o.getId(), "Tủ không ghi nhận");
+        em.flush();
+        assertThat(held(true)).containsExactly(o.getCode() + " DROP_OFF DROPPED_OFF");
+        laundry.receive(o.getId());
+        em.flush();
+        assertThat(held(false)).isEmpty();
+    }
+
+    private List<String> held(boolean withItems) {
+        List<String> result = new java.util.ArrayList<>();
+        for (com.laundry.locker.LockerAdminController.LockerView l : lockerApi.list()) {
+            if (!l.getId().equals(lockerId)) continue;
+            for (com.laundry.locker.LockerAdminController.CompartmentView c : l.getCompartments()) {
+                if (c.getHolding() == null || (withItems && !c.getHolding().isHasItems())) continue;
+                result.add(c.getHolding().getOrderCode() + " " + c.getHolding().getPurpose() + " " + c.getHolding().getStage());
+            }
+        }
+        return result;
+    }
+
+    /** HT4-02: quét lại đơn chưa giặt xong thì kiosk nhận mã theo dõi để vẽ QR. */
+    @Test
+    void scanningAnUnfinishedOrderReturnsTheTrackingCode() {
+        Order o = paidOrder();
+        o.setChannel(Order.Channel.KIOSK);
+        o.setKioskId(kiosk);
+        o.setCustomerId(null);
+        o.setGuestPhone("+84901234567");
+        orders.saveAndFlush(o);
+        received(o);
+        LaundryService.LockerScan r = laundry.scan(kiosk, null, o.getCode(), "4567");
+        assertThat(r.getOutcome()).isEqualTo(LaundryService.LockerOutcome.NOT_READY);
+        assertThat(views.kiosk(r.getOrder()).getTrackToken()).isNotBlank();
     }
 
     @Test

@@ -20,7 +20,7 @@ class LockerOnlineViewTest {
     final LockerCompartmentRepository compartments = mock(LockerCompartmentRepository.class);
     final DeviceCommandService devices = mock(DeviceCommandService.class);
     final LockerAdminController controller = new LockerAdminController(lockers, compartments, mock(AuditService.class), devices,
-            mock(LockerAssignmentRepository.class), mock(BookingSupport.class), mock(RealtimePublisher.class));
+            mock(LockerAssignmentRepository.class), mock(BookingSupport.class), mock(RealtimePublisher.class), mock(org.springframework.jdbc.core.JdbcTemplate.class));
 
     static Locker locker(String code) {
         Locker l = new Locker();

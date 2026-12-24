@@ -63,7 +63,7 @@ class SessionEndTest {
             mock(AuditService.class), clock, events);
     final AuthService auth = new AuthService(users, userService, refreshTokens, resetTokens,
             encoder, jwt, mock(EmailSender.class), mock(LoginEventService.class), mock(EmailVerificationService.class),
-            clock);
+            mock(com.laundry.audit.AuditService.class), clock);
     final User user = new User();
 
     SessionEndTest() throws Exception {

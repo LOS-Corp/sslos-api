@@ -38,12 +38,14 @@ class OrderLifecycleTest {
     final BookingSupport support = mock(BookingSupport.class);
     final OrderEventLog events = mock(OrderEventLog.class);
     final ActivationService activation = mock(ActivationService.class);
+    final com.laundry.store.StoreService store = storeWithDefaults();
     final BookingService booking = new BookingService(orders, mock(OrderLegRepository.class), mock(MachineRepository.class),
-            support, mock(AvailabilityService.class), activation, mock(com.laundry.store.StoreService.class),
+            support, mock(AvailabilityService.class), activation, store,
             mock(PaymentService.class), mock(NotificationService.class), events, mock(AuditService.class), mock(QrCodes.class),
             mock(com.laundry.user.UserRepository.class), mock(com.laundry.assisted.LaundryService.class),
             mock(com.laundry.assisted.LockerAllocator.class), mock(VoucherService.class),
-            mock(com.laundry.device.DeviceCommandService.class), clock, com.laundry.machine.TestPricing.flat());
+            mock(com.laundry.device.DeviceCommandService.class), clock, com.laundry.machine.TestPricing.flat(), com.laundry.issue.TestRefunds.saying(""),
+            mock(DrumCheckService.class));
 
     final UUID customer = UUID.randomUUID();
     final Order o = new Order();
@@ -225,5 +227,12 @@ class OrderLifecycleTest {
         assertThat(o.getStatus()).isEqualTo(Order.Status.IN_PROGRESS);
         assertThat(washer.getStatus()).isEqualTo(OrderLeg.Status.INTERRUPTED);
         verify(support).release(washer);
+    }
+
+    /** Câu báo không đến đọc số lần và số ngày vi phạm từ cấu hình cửa hàng. */
+    private static com.laundry.store.StoreService storeWithDefaults() {
+        com.laundry.store.StoreService store = mock(com.laundry.store.StoreService.class);
+        org.mockito.Mockito.when(store.settings()).thenReturn(new com.laundry.store.StoreSettings());
+        return store;
     }
 }

@@ -83,7 +83,7 @@ class IssueCompensationFlowTest {
         login(boss, Role.OWNER);
         ReportController.RevenueReport before = reports.revenue(null, null);
         IssueControllers.IssueView view = owner.compensate(r.getId(), new IssueControllers.OwnerIssueCompensationController
-                .CompensationBody(25_000L, IssueCompensation.Method.WALLET, "Bồi thường túi đồ", null, null));
+                .CompensationBody(25_000L, IssueCompensation.Method.WALLET, "Bồi thường túi đồ", null, null, null, null));
         assertThat(view.getStatus()).isEqualTo(IssueReport.Status.RESOLVED);
         assertThat(view.getCompensation().getAmount()).isEqualTo(25_000);
         assertThat(view.getCompensation().getDecidedByName()).isEqualTo("Chủ A2");
@@ -94,7 +94,7 @@ class IssueCompensationFlowTest {
                 UUID.class, customer.getId())).isEqualTo(compensationId);
 
         assertThatThrownBy(() -> owner.compensate(r.getId(), new IssueControllers.OwnerIssueCompensationController
-                .CompensationBody(1_000L, IssueCompensation.Method.WALLET, "Lần hai", null, null)))
+                .CompensationBody(1_000L, IssueCompensation.Method.WALLET, "Lần hai", null, null, null, null)))
                 .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(ErrorCode.CONFLICT);
 
         ReportController.RevenueReport after = reports.revenue(null, null);

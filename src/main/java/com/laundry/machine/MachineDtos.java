@@ -62,6 +62,10 @@ public final class MachineDtos {
         private final int openFaultReports;
         /** Lúc khách gửi yêu cầu "Máy lỗi" còn mở gần nhất; null khi {@code openFaultReports = 0}. */
         private final Instant lastFaultReportedAt;
+        /** Máy đang chờ bấm START: mã đơn (danh sách cho nhân viên, chủ; danh sách cho khách luôn null, HT3-16). */
+        private final String startOrderCode;
+        /** Hạn bấm START của đơn đó. */
+        private final Instant startBy;
         /** V7: mốc phiên bản để màn sửa thông số gửi lại {@code expectedVersion}. */
         private final long version;
 
@@ -101,9 +105,12 @@ public final class MachineDtos {
             this.priceLabel = priceNowVnd == null ? null : priceLabel;
             this.openFaultReports = 0;
             this.lastFaultReportedAt = null;
+            this.startOrderCode = null;
+            this.startBy = null;
         }
 
-        private MachineView(MachineView v, int openFaultReports, Instant lastFaultReportedAt) {
+        private MachineView(MachineView v, String statusReason, int openFaultReports, Instant lastFaultReportedAt,
+                            String startOrderCode, Instant startBy) {
             this.id = v.id;
             this.code = v.code;
             this.displayName = v.displayName;
@@ -113,7 +120,7 @@ public final class MachineDtos {
             this.priceVnd = v.priceVnd;
             this.autoDosing = v.autoDosing;
             this.adminStatus = v.adminStatus;
-            this.statusReason = v.statusReason;
+            this.statusReason = statusReason;
             this.displayStatus = v.displayStatus;
             this.online = v.online;
             this.deviceId = v.deviceId;
@@ -132,18 +139,30 @@ public final class MachineDtos {
             this.priceLabel = v.priceLabel;
             this.openFaultReports = openFaultReports;
             this.lastFaultReportedAt = openFaultReports > 0 ? lastFaultReportedAt : null;
+            this.startOrderCode = startOrderCode;
+            this.startBy = startBy;
         }
 
         /** Bản sao kèm số yêu cầu "Máy lỗi" còn mở (UAT N4). */
         public MachineView withFaults(int openFaultReports, Instant lastFaultReportedAt) {
-            return new MachineView(this, openFaultReports, lastFaultReportedAt);
+            return new MachineView(this, statusReason, openFaultReports, lastFaultReportedAt, startOrderCode, startBy);
+        }
+
+        /** Bản sao kèm đơn đang chờ bấm START và hạn của đơn đó. */
+        MachineView withStart(String orderCode, Instant by) {
+            return new MachineView(this, statusReason, openFaultReports, lastFaultReportedAt, orderCode, by);
+        }
+
+        /** Bản cho khách: không kèm ghi chú nhân viên gõ khi khóa máy. */
+        MachineView withoutStaffNote() {
+            return statusReason == null ? this : new MachineView(this, null, openFaultReports, lastFaultReportedAt, null, null);
         }
 
         /** {@code now}: giá của máy tại thời điểm trả lời (H7), từ {@code PriceProfileService.quote}/{@code Pricer.quote}. */
         static MachineView of(Machine m, MachineStatusResolver.Live live, List<PackView> packs, String profileName,
                               TimePricing.Applied now) {
             return new MachineView(m.getId(), m.getCode(), m.getDisplayName(), m.getMachineType(), m.getCapacityKg(), m.getCycleMinutes(),
-                    m.getPriceVnd(), m.isAutoDosing(), m.getAdminStatus(), m.getStatusReason(), live.getStatus(),
+                    m.getPriceVnd(), m.isAutoDosing(), m.getAdminStatus(), com.laundry.device.BoardErrors.reason(m.getStatusReason()), live.getStatus(),
                     live.isOnline(), live.getDeviceId(), live.getRemainingSeconds(), live.getBusyUntil(), m.getDisplayOrder(),
                     packs, m.getPriceProfileId(), profileName, m.getDeploymentStatus(), m.getLastSelfTestAt(),
                     m.getLastSelfTestPassed(), m.getMaintenanceSince(), m.getVersion(),

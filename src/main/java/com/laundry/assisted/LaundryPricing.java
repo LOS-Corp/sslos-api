@@ -169,7 +169,7 @@ public final class LaundryPricing {
 
     private static String topupText(BigDecimal minimumKg) {
         if (minimumKg == null || minimumKg.signum() <= 0) return "Bù mức tối thiểu";
-        return "Bù mức tối thiểu " + minimumKg.stripTrailingZeros().toPlainString() + " kg";
+        return "Bù mức tối thiểu " + com.laundry.common.Kilograms.format(minimumKg);
     }
 
     /** Một dòng báo giá: nhóm theo kg làm tròn lên theo bước; theo món phải là số nguyên; món không nhận giặt bằng 0. */
@@ -178,7 +178,7 @@ public final class LaundryPricing {
         if (i.getType() == LineType.WEIGHT) {
             BigDecimal kg = billableWeight(i.getQuantity(), stepKg);
             long amount = weightAmount(kg, i.getUnitPrice());
-            String text = i.getDescription() + " " + kg.stripTrailingZeros().toPlainString() + " kg";
+            String text = i.getDescription() + " " + com.laundry.common.Kilograms.format(kg);
             return new Line(LineType.WEIGHT, text, kg, i.getUnitPrice(), amount);
         }
         if (i.getType() == LineType.REJECTED_ITEM) {

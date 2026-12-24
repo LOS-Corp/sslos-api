@@ -32,8 +32,9 @@ class DrumCheckNoticeTest {
     private final MachineRepository machines = mock(MachineRepository.class);
     private final NotificationService notifications = mock(NotificationService.class);
     private final OrderEventLog events = mock(OrderEventLog.class);
+    private final AuditService audit = mock(AuditService.class);
     private final DrumCheckService service = new DrumCheckService(legs, orders, machines, mock(BookingSupport.class), events,
-            mock(AuditService.class), notifications, mock(JdbcTemplate.class), mock(com.laundry.realtime.RealtimePublisher.class), Clock.fixed(Instant.parse("2026-12-10T01:44:25Z"), ZoneOffset.UTC));
+            audit, notifications, mock(JdbcTemplate.class), mock(com.laundry.realtime.RealtimePublisher.class), Clock.fixed(Instant.parse("2026-12-10T01:44:25Z"), ZoneOffset.UTC));
     private final UUID machineId = UUID.randomUUID();
     private final Order order = new Order();
 
@@ -55,6 +56,19 @@ class DrumCheckNoticeTest {
         verify(events).record(eq(order.getId()), eq("DRUM_CHECKED"), any(), any(), argThat(d -> "EMPTY".equals(d.get("result"))));
         verify(notifications).order(eq(order), eq(Notification.Type.UNLOAD_OVERDUE), eq("Lồng máy W-004 đã được kiểm tra"),
                 argThat(body -> body.contains("9MMWSW") && body.contains("không còn đồ của bạn")), any(), any());
+    }
+
+    /** HT5-01: khách sau báo trống thì nói đúng là lời báo của khách, không phải cửa hàng đã kiểm. */
+    @Test
+    void theNextCustomersAnswerIsReportedAsTheirs() {
+        Order next = new Order();
+        next.setCode("NEXT01");
+        service.emptyByCustomer(machineId, next);
+        verify(notifications).order(eq(order), eq(Notification.Type.UNLOAD_OVERDUE), eq("Khách sau báo lồng máy W-004 trống"),
+                argThat(body -> body.contains("khách dùng máy sau bạn báo lồng máy W-004 trống. Nếu bạn còn để quên đồ, gửi báo lỗi")
+                        && !body.contains("NEXT01")), any(), any());
+        verify(audit).user(eq("MACHINE_DRUM_EMPTY_BY_CUSTOMER"), eq("machine"), eq(machineId.toString()), org.mockito.ArgumentMatchers.contains("NEXT01"),
+                any(), argThat(d -> "NEXT01".equals(((java.util.Map<?, ?>) d).get("order"))));
     }
 
     @Test

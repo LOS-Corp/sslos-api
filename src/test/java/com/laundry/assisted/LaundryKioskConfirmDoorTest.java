@@ -51,6 +51,7 @@ class LaundryKioskConfirmDoorTest {
     private final LockerCompartmentRepository compartments = mock(LockerCompartmentRepository.class);
     private final StoreService store = mock(StoreService.class);
     private final OrderEventLog events = mock(OrderEventLog.class);
+    private final KioskCodeAlert codeAlert = mock(KioskCodeAlert.class);
     private LaundryService service;
 
     private final UUID lockerId = UUID.randomUUID();
@@ -66,7 +67,9 @@ class LaundryKioskConfirmDoorTest {
                 assignments, allocator, mock(BookingSupport.class), store, mock(PaymentService.class),
                 mock(NotificationService.class), events, mock(AuditService.class), devices, compartments,
                 mock(UserRepository.class), mock(QrCodes.class), mock(JdbcTemplate.class), JsonMapper.builder().build(),
-                Clock.fixed(NOW, ZoneOffset.UTC), new LockerCodeThrottle(Clock.fixed(NOW, ZoneOffset.UTC)));
+                Clock.fixed(NOW, ZoneOffset.UTC), new LockerCodeThrottle(Clock.fixed(NOW, ZoneOffset.UTC)), codeAlert,
+                new KioskPayWatch(Clock.fixed(NOW, ZoneOffset.UTC)),
+                com.laundry.issue.TestRefunds.saying(""));
         order = new Order();
         order.setId(UUID.randomUUID());
         order.setService(Order.Service.LAUNDRY);
@@ -207,9 +210,37 @@ class LaundryKioskConfirmDoorTest {
         assertThat(job.getStage()).isEqualTo(LaundryJob.Stage.DROPPED_OFF);
     }
 
+    private void refusedOnPhone(String message) {
+        assertThatThrownBy(() -> service.confirmByCustomer(customerId, order.getId(), LockerAssignment.Purpose.DROP_OFF))
+                .isInstanceOf(BusinessException.class).hasMessage(message);
+        assertThat(job.getStage()).isEqualTo(LaundryJob.Stage.AWAITING_DROP_OFF);
+    }
+
+    /** L3-01: báo đã gửi đồ trên điện thoại cũng phải khớp công tắc cửa; câu nói không nhắc kiosk. */
     @Test
-    void appConfirmIsUnchanged() {
+    void aPhoneDropOffMustMatchTheDoorToo() {
         door(true, true);
+        refusedOnPhone("Ngăn L01-3 đang mở khóa. Kéo cửa ra, bỏ đồ vào, đóng chặt cửa rồi bấm lại.");
+        door(false, true);
+        refusedOnPhone("Cửa ngăn L01-3 còn mở. Đóng chặt cửa rồi bấm lại.");
+        door(true, false);
+        refusedOnPhone("Tủ chưa thấy cửa ngăn L01-3 được kéo ra. Bấm mở lại ngăn, bỏ đồ vào, đóng chặt cửa rồi bấm lại;"
+                + " đã bỏ đồ rồi thì gọi cửa hàng.");
+        assignment.setLastClosedAt(OPENED.plusSeconds(20));
+        service.confirmByCustomer(customerId, order.getId(), LockerAssignment.Purpose.DROP_OFF);
+        assertThat(job.getStage()).isEqualTo(LaundryJob.Stage.DROPPED_OFF);
+    }
+
+    @Test
+    void aPhoneDropOffIsTrustedWhenTheDoorCannotBeChecked() {
+        door(false, true);
+        when(devices.isLockerOnline(lockerId)).thenReturn(false);
+        service.confirmByCustomer(customerId, order.getId(), LockerAssignment.Purpose.DROP_OFF);
+        assertThat(job.getStage()).isEqualTo(LaundryJob.Stage.DROPPED_OFF);
+        job.setStage(LaundryJob.Stage.AWAITING_DROP_OFF);
+        job.setDroppedOffAt(null);
+        when(devices.isLockerOnline(lockerId)).thenReturn(true);
+        compartment.setDoorSeenClosedAt(null);
         service.confirmByCustomer(customerId, order.getId(), LockerAssignment.Purpose.DROP_OFF);
         assertThat(job.getStage()).isEqualTo(LaundryJob.Stage.DROPPED_OFF);
     }

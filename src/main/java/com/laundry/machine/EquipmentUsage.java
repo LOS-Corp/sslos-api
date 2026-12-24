@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -34,8 +35,8 @@ public class EquipmentUsage {
         List<String> booked = jdbc.queryForList("select distinct o.code from order_legs l join orders o on o.id = l.order_id\n"
                 + "where l.machine_id = ? and l.status = 'SCHEDULED' order by o.code", String.class, machineId);
         if (!booked.isEmpty()) {
-            throw refused("Máy " + code(machineId) + " còn đơn đã đặt: " + join(booked)
-                    + ". Đợi xong hoặc chuyển các đơn này sang máy khác rồi thử lại.");
+            throw new BusinessException(ErrorCode.DEVICE_STATE, "Máy " + code(machineId) + " còn đơn đã đặt: " + join(booked)
+                    + ". Đợi xong hoặc chuyển các đơn này sang máy khác rồi thử lại.", Map.of("orders", booked));
         }
     }
 

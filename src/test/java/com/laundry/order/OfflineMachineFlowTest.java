@@ -31,11 +31,6 @@ class OfflineMachineFlowTest extends OrderFlowTestBase {
         when(devices.isOnline(any())).thenReturn(false);
     }
 
-    private void allUp() {
-        when(devices.link(any())).thenReturn(Link.ONLINE);
-        when(devices.isOnline(any())).thenReturn(true);
-    }
-
     /** Đơn đã trả đủ, chưa đến; giờ bắt đầu 5 phút trước, hạn check-in còn {@code deadline} phút. */
     private Order paid(int deadline) {
         Order o = order(Order.Service.WASH, in(deadline));
@@ -177,7 +172,7 @@ class OfflineMachineFlowTest extends OrderFlowTestBase {
         OrderLeg l = leg(o, 1, w1, OrderLeg.Status.SCHEDULED, 10, 70);
         allDown(Link.RECONNECTING);
         job.reassign(l.getId());
-        allUp();
+        ownMachinesOnline();
         job.reassign(l.getId());
         assertThat(o.getStatus()).isEqualTo(Order.Status.CONFIRMED);
         assertThat(l.getMachineId()).isEqualTo(w1.getId());
