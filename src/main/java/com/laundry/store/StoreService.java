@@ -26,6 +26,7 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -115,6 +116,8 @@ public class StoreService {
                 if (value instanceof String) {
                     String text = (String) value;
                     value = text.trim();
+                    // Số cũ gửi lại nguyên thì giữ, không bắt sửa khi đang đổi trường khác.
+                    if (c.getName().equals("phone") && !value.equals(old)) value = StorePhone.normalize((String) value);
                 }
                 boolean same;
                 if (value instanceof BigDecimal && old instanceof BigDecimal) {
@@ -364,7 +367,16 @@ public class StoreService {
         if (!endsAt.isAfter(startsAt)) {
             throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Giờ kết thúc phải sau giờ bắt đầu");
         }
+        Instant now = clock.instant();
+        if (!endsAt.isAfter(now)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Ngày nghỉ này đã qua");
+        }
         lockSchedule();
+        // Chỉ xét phần còn lại của khoảng nghỉ: ngày nghỉ đã hết không còn trong danh sách nên chủ cửa hàng không xóa được.
+        List<StoreClosure> taken = closures.overlapping(startsAt.isAfter(now) ? startsAt : now, endsAt);
+        if (!taken.isEmpty()) {
+            throw new BusinessException(ErrorCode.CONFLICT, "Khoảng này đã có ngày nghỉ (" + closureDays(taken.get(0), zone) + ")");
+        }
         StoreClosure c = new StoreClosure();
         c.setStartsAt(startsAt);
         c.setEndsAt(endsAt);
@@ -381,6 +393,14 @@ public class StoreService {
         audit.user("STORE_CLOSURE_ADDED", "store_closure", c.getId().toString(), c.getReason(), null,
                 Map.of("startsAt", startsAt.toString(), "endsAt", endsAt.toString()));
         return ClosureView.of(c, zone);
+    }
+
+    /** "01/03/2028" hoặc "01/03/2028 đến 03/03/2028"; nghỉ tới 00:00 là hết ngày hôm trước. */
+    private static String closureDays(StoreClosure c, ZoneId zone) {
+        DateTimeFormatter day = DateTimeFormatter.ofPattern("dd/MM/yyyy").withZone(zone);
+        String first = day.format(c.getStartsAt());
+        String last = day.format(c.getEndsAt().minusSeconds(1));
+        return first.equals(last) ? first : first + " đến " + last;
     }
 
     @Transactional

@@ -1,5 +1,6 @@
 package com.laundry.device;
 
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -22,6 +23,13 @@ public interface DeviceCommandRepository extends JpaRepository<DeviceCommand, UU
 
     java.util.Optional<DeviceCommand> findFirstByDeviceIdAndCommandTypeAndSourceAndStatusNotAndCreatedAtAfterOrderByCreatedAtDesc(
             String deviceId, String commandType, DeviceCommand.Source source, DeviceCommand.Status status, Instant after);
+
+    /** Lệnh STOP nhân viên gửi tới bo sau {@code after}, mới nhất trước: kể cả lệnh bo từ chối, trừ lệnh không gửi được. */
+    @Query("select c from DeviceCommand c where c.deviceId = :deviceId and c.commandType = 'STOP'\n"
+            + "  and c.source = com.laundry.device.DeviceCommand.Source.STAFF\n"
+            + "  and (c.status <> com.laundry.device.DeviceCommand.Status.FAILED or c.ackedAt is not null)\n"
+            + "  and c.createdAt > :after order by c.createdAt desc\n")
+    List<DeviceCommand> staffStops(String deviceId, Instant after, Limit limit);
 
     /** Bo đã trả lời từ chối (khác với lệnh không gửi được vì mất kết nối). */
     boolean existsByOrderLegIdAndCommandTypeAndAckedAtAfter(UUID orderLegId, String commandType, Instant after);

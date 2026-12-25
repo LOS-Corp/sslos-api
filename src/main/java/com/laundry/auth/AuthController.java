@@ -112,6 +112,19 @@ public class AuthController {
         }
     }
 
+    /** Mọi trường tùy chọn: client cũ không gửi thân yêu cầu. */
+    @Getter
+    @EqualsAndHashCode
+    public static final class LogoutRequest {
+        private final String refreshToken;
+        private final Boolean allDevices;
+
+        public LogoutRequest(String refreshToken, Boolean allDevices) {
+            this.refreshToken = refreshToken;
+            this.allDevices = allDevices;
+        }
+    }
+
     @Getter
     @EqualsAndHashCode
     @ToString
@@ -187,8 +200,9 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public Map<String, String> logout() {
-        service.logout(Actor.userId());
+    @Operation(summary = "Đăng xuất thiết bị giữ refreshToken gửi kèm; allDevices = true hoặc không gửi token hợp lệ thì mọi thiết bị")
+    public Map<String, String> logout(@RequestBody(required = false) LogoutRequest body) {
+        service.logout(Actor.userId(), body == null ? null : body.getRefreshToken(), body != null && Boolean.TRUE.equals(body.getAllDevices()));
         return Map.of("message", "Đã đăng xuất");
     }
 

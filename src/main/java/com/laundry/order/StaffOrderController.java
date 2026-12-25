@@ -159,7 +159,7 @@ public class StaffOrderController {
     }
 
     /**
-     * Đơn có sự cố cần xử lý trong `days` ngày gần nhất: lượt bị gián đoạn (máy hỏng giữa chừng), lượt kích hoạt hết
+     * Đơn còn mở có sự cố cần xử lý trong `days` ngày gần nhất: lượt bị gián đoạn (máy hỏng giữa chừng), lượt kích hoạt hết
      * hạn mà máy chưa chạy.
      */
     @GetMapping("/api/staff/machines/{id}/booked-orders")
@@ -175,7 +175,7 @@ public class StaffOrderController {
         Instant since = Instant.now().minusSeconds(86_400L * Math.max(1, Math.min(days, 60)));
         String sql = "select distinct o.id from orders o\n"
                 + "left join order_legs l on l.order_id = o.id\n"
-                + "where o.updated_at >= ? and (\n"
+                + "where o.status in ('CONFIRMED', 'IN_PROGRESS') and o.updated_at >= ? and (\n"
                 + "      l.status = 'INTERRUPTED'\n"
                 + "   or (l.status = 'ACTIVATED' and l.activation_expires_at < now()))\n"
                 + "limit 200\n";

@@ -299,7 +299,7 @@ class VoucherServiceTest {
 
         // Giặt + sấy: xác nhận ở máy giặt (đơn chưa xong) chưa có mã.
         o.setStatus(Order.Status.IN_PROGRESS);
-        assertThat(service.rewardCheckout(o).getReason()).contains("máy sấy");
+        assertThat(service.rewardCheckout(o).getReason()).contains("máy sấy").contains("nhập mã đơn và 4 số cuối");
         o.setStatus(Order.Status.COMPLETED);
 
         when(foundItems.findByOrderIdOrderByFoundAt(o.getId())).thenReturn(List.of(new FoundItem()));

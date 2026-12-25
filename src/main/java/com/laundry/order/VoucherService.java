@@ -262,8 +262,8 @@ public class VoucherService {
         if (!printed && !s.isCheckoutRewardEnabled()) return new Reward(null, null);
         if (o.getStatus() != Order.Status.COMPLETED) {
             return new Reward(null, printed
-                    ? "Lấy đồ ở máy sấy xong, quét lại QR đơn để kích hoạt mã giảm giá in trên hoá đơn."
-                    : "Lấy đồ ở máy sấy xong, quét lại QR đơn để nhận mã giảm giá.");
+                    ? "Lấy đồ ở máy sấy xong, quét vé hoặc nhập mã đơn và 4 số cuối điện thoại ở kiosk để kích hoạt mã giảm giá in trên hoá đơn."
+                    : "Lấy đồ ở máy sấy xong, quét vé hoặc nhập mã đơn và 4 số cuối điện thoại ở kiosk để nhận mã giảm giá.");
         }
         if (!foundItems.findByOrderIdOrderByFoundAt(o.getId()).isEmpty()) {
             if (printed) revoke(existing, o, "Đơn có đồ bỏ quên nhân viên đã cất giữ");

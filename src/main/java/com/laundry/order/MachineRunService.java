@@ -240,14 +240,15 @@ public class MachineRunService {
             String runId = b.path("runId").asString("");
             if (!runId.isEmpty() && !runId.equals(leg.getId().toString())) continue;
             if ("COMPLETED".equals(phase) || "COMPLETED".equals(status)) {
-                finishOrStopped(leg, true);
+                completed(leg);
             } else if ("ERROR".equals(status)) {
                 deviceFault(leg, BoardErrors.text(b.path("error").asString("")));
             } else if (!running && IDLE_PHASES.contains(phase) && leg.getStartedAt() != null
                     && leg.getStartedAt().isBefore(now.minusSeconds(30))) {
-                // Khách không tự dừng được máy: về rảnh khi chưa xong là mất điện / khởi động lại / lệnh STOP (UAT G4).
+                if (stoppedAtStaffRequest(leg)) continue;
+                // Khách không tự dừng được máy: về rảnh khi chưa xong là mất điện / khởi động lại (UAT G4).
                 boolean restarted = DeviceRestart.since(b, leg.getStartedAt(), now);
-                if (DeviceRestart.nearEnd(restarted, leg.getExpectedEndAt(), leg.getUpdatedAt(), now)) finishOrStopped(leg, false);
+                if (DeviceRestart.nearEnd(restarted, leg.getExpectedEndAt(), leg.getUpdatedAt(), now)) finish(leg);
                 else interrupted(leg, restarted ? OrderLeg.RESTARTED : "Máy bị dừng trước khi xong");
             } else if (running && b.has("remainingSeconds")) {
                 leg.setExpectedEndAt(now.plusSeconds(b.path("remainingSeconds").asLong(0)));
@@ -272,25 +273,46 @@ public class MachineRunService {
     }
 
     /**
-     * Máy kết thúc lượt. Nhân viên đã bấm "Dừng máy" ở trang Máy (lệnh không gắn lượt) trong lúc lượt chạy thì đó là dừng sớm chứ
-     * không phải giặt xong: ghi như khi dừng từ đơn (HT1-14). Bo báo đã chạy hết chu trình ({@code completed}) thì chỉ tính là dừng
-     * khi bo đã nhận lệnh.
+     * Bo báo đã chạy hết chu trình. Nhân viên đã bấm "Dừng máy" ở trang Máy (lệnh không gắn lượt) trong lúc lượt chạy và bo đã
+     * nhận lệnh thì đó là dừng sớm chứ không phải giặt xong: ghi như khi dừng từ đơn (HT1-14). Bo lắp thêm từ chối lệnh dừng và
+     * báo "xong" ngay khi nhân viên dừng tại máy (mất tín hiệu chạy), nên xong sớm sau khi từ chối cũng là nhân viên dừng (VN-08).
      */
-    private void finishOrStopped(OrderLeg leg, boolean completed) {
+    private void completed(OrderLeg leg) {
         if (leg.getStatus() != OrderLeg.Status.RUNNING) return;
         DeviceCommand stop = leg.getStartedAt() == null ? null : commands.staffStopSince(leg.getMachineId(), leg.getStartedAt());
-        if (stop == null || (completed && stop.getStatus() != DeviceCommand.Status.ACKED)) {
-            finish(leg);
+        if (stop != null && stop.getStatus() == DeviceCommand.Status.ACKED) {
+            stoppedByStaff(leg, stopReason(stop), false);
             return;
         }
-        stoppedByStaff(leg, stop.getReason() == null || stop.getReason().isBlank() ? "Nhân viên dừng máy" : stop.getReason());
+        DeviceCommand refused = leg.getStartedAt() == null ? null : commands.staffStopAskedSince(leg.getMachineId(), leg.getStartedAt());
+        if (refused != null && refused.getStatus() == DeviceCommand.Status.FAILED
+                && !DeviceRestart.nearEnd(false, leg.getExpectedEndAt(), null, clock.instant())) {
+            stoppedByStaff(leg, stopReason(refused), true);
+        } else {
+            finish(leg);
+        }
+    }
+
+    /**
+     * Máy về rảnh khi chưa chạy hết chu trình mà nhân viên đã yêu cầu dừng trong lúc lượt chạy: ghi nhân viên dừng, không phải
+     * lỗi cửa hàng. Bo từ chối lệnh thì nhân viên đã ra dừng tại máy (VN-08).
+     */
+    private boolean stoppedAtStaffRequest(OrderLeg leg) {
+        DeviceCommand stop = commands.staffStopAskedSince(leg.getMachineId(), leg.getStartedAt());
+        if (stop == null) return false;
+        stoppedByStaff(leg, stopReason(stop), stop.getStatus() == DeviceCommand.Status.FAILED);
+        return true;
+    }
+
+    private static String stopReason(DeviceCommand stop) {
+        return stop.getReason() == null || stop.getReason().isBlank() ? "Nhân viên dừng máy" : stop.getReason();
     }
 
     /**
      * Nhân viên dừng máy, không phải lỗi cửa hàng: lượt coi như đã dùng như {@link #finish}, nhưng lịch sử chỉ có một dòng "nhân viên
-     * dừng máy" (kèm số giây còn lại), không có dòng "máy chạy xong" (L4-11).
+     * dừng máy" (kèm số giây còn lại), không có dòng "máy chạy xong" (L4-11). {@code atMachine}: dừng tại máy, không phải từ xa.
      */
-    void stoppedByStaff(OrderLeg leg, String reason) {
+    void stoppedByStaff(OrderLeg leg, String reason, boolean atMachine) {
         if (leg.getStatus() != OrderLeg.Status.RUNNING) return;
         Order o = orders.lock(leg.getOrderId()).get();
         Map<String, Object> data = new LinkedHashMap<>();
@@ -298,6 +320,7 @@ public class MachineRunService {
         data.put("machine", machineCode(leg));
         data.put("storeFault", false);
         data.put("reason", reason);
+        if (atMachine) data.put("atMachine", true);
         if (leg.getExpectedEndAt() != null) {
             data.put("remainingSeconds", Math.max(0, Duration.between(clock.instant(), leg.getExpectedEndAt()).toSeconds()));
         }
@@ -348,7 +371,7 @@ public class MachineRunService {
             for (OrderLeg l : legs.onMachine(e.getMachineId(), List.of(OrderLeg.Status.RUNNING))) {
                 if (runId.isEmpty() || runId.equals(l.getId().toString())) {
                     OrderLeg locked = legs.lock(l.getId()).get();
-                    finishOrStopped(locked, true);
+                    completed(locked);
                 }
             }
         }
@@ -824,7 +847,7 @@ public class MachineRunService {
             notifications.notifyRole(Set.of(Role.STAFF), Notification.Type.LOCKER_OVERDUE_STORE,
                     "Máy " + machineCode(leg) + " quá giờ lấy đồ",
                     "Đơn " + o.getCode() + ": khách chưa xác nhận đã lấy đồ. Kiểm tra lồng, còn đồ thì cất vào Đồ bỏ quên.",
-                    "/found-items", NotificationService.INFO, "overdue:" + o.getId() + ":" + leg.getLegNo());
+                    "/orders?order=" + o.getId(), NotificationService.INFO, "overdue:" + o.getId() + ":" + leg.getLegNo());
         }
         completeUnload(legId, false);
     }

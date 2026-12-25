@@ -66,7 +66,7 @@ public class StaffOrderService {
             leg.setFinishedAt(clock.instant());
         } else {
             // Lượt coi như đã dùng xong: báo khách lấy đồ, giặt + sấy thì mở máy sấy (UAT G6).
-            runs.stoppedByStaff(leg, reason);
+            runs.stoppedByStaff(leg, reason, false);
         }
         leg.setInterruptionReason(reason);
         if (online) {

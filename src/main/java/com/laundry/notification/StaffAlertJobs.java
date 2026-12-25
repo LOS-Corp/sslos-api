@@ -96,7 +96,7 @@ public class StaffAlertJobs {
             what = "Tủ " + l.get().getCode();
             links = new EnumMap<>(Role.class);
             links.put(Role.OWNER, "/owner/iot");
-            links.put(Role.STAFF, "/operations/machines");
+            links.put(Role.STAFF, "/lockers");
         } else {
             return;
         }

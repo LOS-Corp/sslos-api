@@ -2,6 +2,7 @@ package com.laundry.store;
 
 import com.laundry.common.Money;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -73,43 +74,61 @@ public final class StoreDtos {
         @Max(100)
         private final Integer depositPercent;
         @Min(1)
+        @Max(100_000)
         private final Integer depositRoundingVnd;
         @Min(0)
+        @Max(1440)
         private final Integer rescheduleBeforeMinutes;
         @Min(1)
+        @Max(10)
         private final Integer violationThreshold;
         @Min(1)
+        @Max(365)
         private final Integer violationWindowDays;
         @Min(0)
+        @Max(365)
         private final Integer violationPenaltyDays;
         @Min(0)
+        @Max(720)
         private final Integer lostItemFreeHours;
         @Min(0)
+        @Max(5_000_000)
         private final Long lostItemFeePerDay;
         @Min(1)
+        @Max(365)
         private final Integer lostItemDisposeDays;
         @Min(0)
+        @Max(10)
         private final Integer lostItemNoticeCount;
         @Min(1)
+        @Max(1440)
         private final Integer laundryDropOffWindowMinutes;
         @DecimalMin("0.1")
+        @DecimalMax("50")
         private final BigDecimal laundryMinWeightKg;
         @DecimalMin("0.1")
+        @DecimalMax("10")
         private final BigDecimal laundryWeightStepKg;
         @Min(1)
+        @Max(720)
         private final Integer laundryStandardHours;
         @Min(1)
+        @Max(720)
         private final Integer laundryExpressHours;
         @Min(0)
         @Max(value = Money.MAX_UNIT_PRICE_VND, message = Money.MAX_UNIT_PRICE_MESSAGE)
         private final Long laundryExpressFeeVnd;
         @Min(0)
+        @Max(720)
         private final Integer laundryFreeStorageHours;
         @Min(0)
+        @Max(5_000_000)
         private final Long laundryStorageFeePerDay;
         @Min(0)
+        @Max(20)
         private final Integer laundryCompensationMultiplier;
         @Min(0)
+        @Max(720)
         private final Integer laundryComplaintWindowHours;
         private final Boolean checkoutRewardEnabled;
         @Min(1000)

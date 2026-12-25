@@ -19,6 +19,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
@@ -130,6 +131,13 @@ public class DeviceCommandService {
         return devices.findByMachineId(machineId)
                 .flatMap(d -> commands.findFirstByDeviceIdAndCommandTypeAndSourceAndStatusNotAndCreatedAtAfterOrderByCreatedAtDesc(
                         d.getId(), "STOP", DeviceCommand.Source.STAFF, DeviceCommand.Status.FAILED, after))
+                .orElse(null);
+    }
+
+    /** Như {@link #staffStopSince} nhưng tính cả lệnh bo từ chối: nhân viên phải ra dừng tại máy (VN-08). */
+    public DeviceCommand staffStopAskedSince(UUID machineId, Instant after) {
+        return devices.findByMachineId(machineId)
+                .flatMap(d -> commands.staffStops(d.getId(), after, Limit.of(1)).stream().findFirst())
                 .orElse(null);
     }
 

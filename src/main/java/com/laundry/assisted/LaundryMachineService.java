@@ -13,6 +13,7 @@ import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
 import com.laundry.machine.MachineReservation;
 import com.laundry.machine.MachineReservationRepository;
+import com.laundry.machine.MachineStatusResolver;
 import com.laundry.order.BookingSupport;
 import com.laundry.order.Order;
 import com.laundry.order.OrderEventLog;
@@ -132,7 +133,8 @@ public class LaundryMachineService {
         List<Machine> allOfType = machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(type);
         List<Machine> list = new ArrayList<>();
         for (Machine m : allOfType) {
-            if (m.getAdminStatus() != Machine.AdminStatus.RETIRED) {
+            // Máy đang lắp đặt chưa mở cho khách, trang Máy cũng không hiện (VN-17).
+            if (m.getAdminStatus() != Machine.AdminStatus.RETIRED && MachineStatusResolver.opened(m.getDeploymentStatus())) {
                 list.add(m);
             }
         }

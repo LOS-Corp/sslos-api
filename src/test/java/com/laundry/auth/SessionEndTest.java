@@ -150,10 +150,11 @@ class SessionEndTest {
     }
 
     @Test
-    void logoutEndsEveryDevice() {
-        String token = auth.login("an@gmail.com", "OldPass1", "A", "1.1.1.1").getAccessToken();
-        auth.logout(user.getId());
-        assertThat(usable(token)).isFalse();
+    void logoutOfAllDevicesEndsEveryDevice() {
+        AuthService.AuthTokens a = auth.login("an@gmail.com", "OldPass1", "A", "1.1.1.1");
+        auth.logout(user.getId(), a.getRefreshToken(), true);
+        assertThat(usable(a.getAccessToken())).isFalse();
+        verify(refreshTokens).revokeAll(eq(user.getId()), any(Instant.class));
     }
 
     @Test

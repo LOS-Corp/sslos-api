@@ -58,7 +58,7 @@ public final class FaultHold {
 
     /** Câu cho nhân viên và chủ cửa hàng, có dấu chấm cuối. */
     static String staffNote(int orders, Instant nearest, Instant now) {
-        return "Còn " + orders + " đơn đặt trước đang được giữ. Sửa máy, chạy self-test và đưa vào hoạt động trước "
+        return "Còn " + orders + " đơn đặt trước đang được giữ. Chủ cửa hàng cần kiểm tra và mở lại máy trước "
                 + CheckInService.when(nearest, now) + " để giữ đơn gần nhất.";
     }
 }

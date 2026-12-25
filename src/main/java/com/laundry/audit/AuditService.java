@@ -1,5 +1,6 @@
 package com.laundry.audit;
 
+import com.laundry.common.Search;
 import com.laundry.security.Actor;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -15,6 +16,8 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 
 /**
  * Ghi nhật ký thao tác nhạy cảm (§2): ai, lúc nào, làm gì, vì sao, trước/sau.
@@ -23,6 +26,8 @@ import java.time.Clock;
 @Service
 @RequiredArgsConstructor
 public class AuditService {
+
+    private static final Instant FAR_FUTURE = Instant.parse("9999-01-01T00:00:00Z");
 
     private final AuditLogRepository repository;
     private final ObjectMapper mapper;
@@ -63,14 +68,17 @@ public class AuditService {
         repository.save(log);
     }
 
+    /** Mới nhất trước; tham số null = không lọc. {@code from} tính cả, {@code until} không tính. */
     @Transactional(readOnly = true)
-    public Page<AuditLog> search(String entityType, String entityId, int page, int size) {
+    public Page<AuditLog> search(String entityType, String entityId, Instant from, Instant until, String actor, List<String> actions,
+                                 int page, int size) {
         PageRequest pageable = PageRequest.of(page, Math.min(size, 200), Sort.by(Sort.Direction.DESC, "id"));
-        if (entityType != null && entityId != null) {
-            return repository.findByEntityTypeAndEntityId(entityType, entityId, pageable);
-        }
-        if (entityType != null) return repository.findByEntityType(entityType, pageable);
-        return repository.findAll(pageable);
+        boolean anyAction = actions == null || actions.isEmpty();
+        String name = Search.fold(actor);
+        // Không truyền null: Postgres không suy được kiểu tham số null.
+        return repository.search(entityType == null ? "" : entityType, entityType == null || entityId == null ? "" : entityId,
+                from == null ? Instant.EPOCH : from, until == null ? FAR_FUTURE : until, anyAction, anyAction ? List.of("") : actions,
+                name, "he thong".contains(name), pageable);
     }
 
     private AuditLog base(String action, String entityType, String entityId, String reason, Object before, Object after) {

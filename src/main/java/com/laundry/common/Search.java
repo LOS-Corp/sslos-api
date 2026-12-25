@@ -37,6 +37,21 @@ public final class Search {
         return digits.matches("0\\d+") ? digits.substring(1) : fold(text);
     }
 
+    /** Mã khách đọc (mã đơn, mã yêu cầu), viết thường; bỏ dấu # ở đầu như trên màn hình. */
+    public static String code(String text) {
+        return fold(text).replaceFirst("^#\\s*(?=\\S)", "");
+    }
+
+    /**
+     * Mẫu LIKE tìm theo số điện thoại; rỗng = không tìm theo số. Đúng 4 chữ số là 4 số cuối: so đuôi số, giữ cả số 0 đầu
+     * (VN-13). Dưới 4 số thì không tìm, vì khớp quá nhiều.
+     */
+    public static String phoneLike(String text) {
+        String digits = code(text).replaceAll("[\\s.\\-()]", "");
+        if (digits.matches("\\d{4}")) return "%" + digits;
+        return digits.matches("\\+?\\d{4,}") ? "%" + phone(digits) + "%" : "";
+    }
+
     /** Mẫu LIKE "%chữ đã bỏ dấu%". */
     public static String like(String text) {
         return "%" + fold(text) + "%";

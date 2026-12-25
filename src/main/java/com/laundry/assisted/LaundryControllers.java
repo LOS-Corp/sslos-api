@@ -5,6 +5,7 @@ import com.laundry.audit.AuditService;
 import com.laundry.common.Money;
 import com.laundry.common.PageResponse;
 import com.laundry.common.Reasons;
+import com.laundry.common.Search;
 import com.laundry.common.error.BusinessException;
 import com.laundry.common.error.ErrorCode;
 import com.laundry.order.Order;
@@ -547,8 +548,10 @@ public final class LaundryControllers {
             private final LaundryJob.Stage stage;
             private final String problem;
             private final Instant since;
+            private final OrderViews.CustomerView customer;
 
-            public AttentionItem(UUID orderId, String code, LaundryJob.Stage stage, String problem, Instant since) {
+            public AttentionItem(UUID orderId, String code, LaundryJob.Stage stage, String problem, Instant since, OrderViews.CustomerView customer) {
+                this.customer = customer;
                 this.orderId = orderId;
                 this.code = code;
                 this.stage = stage;
@@ -558,13 +561,16 @@ public final class LaundryControllers {
         }
 
         @GetMapping("/api/staff/laundry-jobs")
-        @Operation(summary = "Đơn giặt hộ, lọc theo giai đoạn (bỏ trống = mọi đơn)")
+        @Operation(summary = "Đơn giặt hộ, lọc theo giai đoạn (bỏ trống = mọi đơn); q = mã đơn hoặc số điện thoại khách, đúng 4 chữ số là 4 số cuối")
         public PageResponse<JobView> list(@RequestParam(required = false) List<LaundryJob.Stage> stage,
+                                          @RequestParam(required = false) String q,
                                           @RequestParam(defaultValue = "0") int page,
                                           @RequestParam(defaultValue = "30") int size) {
             PageRequest req = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 100));
-            Page<LaundryJob> result = stage == null || stage.isEmpty() ? jobs.findAllByOrderByCreatedAtDesc(req)
-                    : jobs.findByStageInOrderByCreatedAtDesc(stage, req);
+            boolean everyStage = stage == null || stage.isEmpty();
+            Page<LaundryJob> result = q != null && !q.isBlank()
+                    ? jobs.search(everyStage ? EnumSet.allOf(LaundryJob.Stage.class) : stage, Search.code(q), Search.phoneLike(q), req)
+                    : everyStage ? jobs.findAllByOrderByCreatedAtDesc(req) : jobs.findByStageInOrderByCreatedAtDesc(stage, req);
             return PageResponse.of(result, new Function<LaundryJob, JobView>() {
                 @Override
                 public JobView apply(LaundryJob j) {
@@ -590,30 +596,26 @@ public final class LaundryControllers {
                 boolean openedLongAgo = a.getOpenCount() > 0 && a.getLastOpenedAt() != null
                         && a.getLastOpenedAt().plus(OPENED_ATTENTION).isBefore(now);
                 if (openedLongAgo) {
-                    out.add(new AttentionItem(j.getOrderId(), orderCode(j.getOrderId()), j.getStage(),
-                            "Đã mở ngăn nhưng tủ chưa ghi nhận khách bỏ đồ: kiểm tra ngăn rồi xác nhận",
+                    out.add(attentionItem(j, "Đã mở ngăn nhưng tủ chưa ghi nhận khách bỏ đồ: kiểm tra ngăn rồi xác nhận",
                             a.getLastOpenedAt()));
                     continue;
                 }
                 Instant fault = laundry.lockerFaultAt(j.getOrderId());
                 if (fault != null) {
-                    out.add(new AttentionItem(j.getOrderId(), orderCode(j.getOrderId()), j.getStage(),
-                            "Khách tới gửi đồ nhưng tủ không mở được: liên hệ khách để nhận đồ tại quầy hoặc hủy đơn", fault));
+                    out.add(attentionItem(j, "Khách tới gửi đồ nhưng tủ không mở được: liên hệ khách để nhận đồ tại quầy hoặc hủy đơn", fault));
                 }
             }
             for (LaundryJob j : jobs.findByStageIn(EnumSet.of(LaundryJob.Stage.DROPPED_OFF, LaundryJob.Stage.RECEIVED,
                     LaundryJob.Stage.QUOTED, LaundryJob.Stage.PROCESSING, LaundryJob.Stage.READY))) {
-                String code = orderCode(j.getOrderId());
                 if (j.getStage() == LaundryJob.Stage.DROPPED_OFF && j.getDroppedOffAt() != null
                         && j.getDroppedOffAt().plus(COLLECT_ATTENTION).isBefore(now)) {
-                    out.add(new AttentionItem(j.getOrderId(), code, j.getStage(), "Đồ đã gửi vào tủ, chưa lấy đi giặt",
+                    out.add(attentionItem(j, "Đồ đã gửi vào tủ, chưa lấy đi giặt",
                             j.getDroppedOffAt()));
                 } else if (j.getStage() != LaundryJob.Stage.READY && j.getDueAt() != null && j.getDueAt().isBefore(now)) {
-                    out.add(new AttentionItem(j.getOrderId(), code, j.getStage(), "Trễ hạn trả đồ", j.getDueAt()));
+                    out.add(attentionItem(j, "Trễ hạn trả đồ", j.getDueAt()));
                 } else if (j.getStage() == LaundryJob.Stage.READY && j.getFreeStorageUntil() != null
                         && j.getFreeStorageUntil().isBefore(now)) {
-                    out.add(new AttentionItem(j.getOrderId(), code, j.getStage(),
-                            "Đồ để trong tủ quá thời gian lưu miễn phí", j.getFreeStorageUntil()));
+                    out.add(attentionItem(j, "Đồ để trong tủ quá thời gian lưu miễn phí", j.getFreeStorageUntil()));
                 }
             }
             Collections.sort(out, new Comparator<AttentionItem>() {
@@ -625,17 +627,11 @@ public final class LaundryControllers {
             return out;
         }
 
-        /** Mã đơn, không tìm thấy thì "?". */
-        private String orderCode(UUID orderId) {
-            Optional<Order> found = orders.findById(orderId);
-            if (!found.isPresent()) {
-                return "?";
-            }
-            String code = found.get().getCode();
-            if (code == null) {
-                return "?";
-            }
-            return code;
+        /** Một việc cần xử lý kèm mã đơn (không tìm thấy thì "?") và khách của đơn. */
+        private AttentionItem attentionItem(LaundryJob j, String problem, Instant since) {
+            Order o = orders.findById(j.getOrderId()).orElse(null);
+            return new AttentionItem(j.getOrderId(), o == null || o.getCode() == null ? "?" : o.getCode(), j.getStage(), problem, since,
+                    o == null ? null : views.customer(o));
         }
 
         @GetMapping("/api/staff/laundry-jobs/{orderId}")

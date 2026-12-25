@@ -360,6 +360,16 @@ public class OrderViews {
         return result;
     }
 
+    /** Khách của một đơn, cho danh sách của nhân viên không cần cả {@link OrderView}. */
+    @Transactional(readOnly = true)
+    public CustomerView customer(Order o) {
+        Map<UUID, User> people = new HashMap<>();
+        if (o.getCustomerId() != null) {
+            users.findById(o.getCustomerId()).ifPresent(u -> people.put(u.getId(), u));
+        }
+        return customerOf(o, people);
+    }
+
     /** Đơn gắn tài khoản: tên và số của tài khoản. Không gắn: khách vãng lai, số khách nhập ở kiosk. */
     static CustomerView customerOf(Order o, Map<UUID, User> people) {
         User u = null;

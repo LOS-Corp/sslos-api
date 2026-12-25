@@ -96,12 +96,12 @@ class IssueStaffFlowTest {
     }
 
     private List<UUID> listed(String q) {
-        return store.list(null, q, 0, 100).getItems().stream().map(IssueControllers.IssueView::getId).toList();
+        return store.list(null, null, q, 0, 100).getItems().stream().map(IssueControllers.IssueView::getId).toList();
     }
 
     /** Danh mục của các ticket test này tạo trong danh sách cửa hàng; DB có thể có sẵn ticket của khách khác. */
     private List<Category> mineListed(Set<UUID> mine) {
-        return store.list(null, null, 0, 100).getItems().stream().filter(v -> mine.contains(v.getId()))
+        return store.list(null, null, null, 0, 100).getItems().stream().filter(v -> mine.contains(v.getId()))
                 .map(IssueControllers.IssueView::getCategory).toList();
     }
 
@@ -112,11 +112,26 @@ class IssueStaffFlowTest {
         login(staff, Role.STAFF);
         assertThat(mineListed(mine)).containsExactlyInAnyOrder(Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE);
         // Ticket có sẵn trong DB cũng không được lọt danh mục khác tới nhân viên.
-        assertThat(store.list(null, null, 0, 100).getItems()).extracting(IssueControllers.IssueView::getCategory)
+        assertThat(store.list(null, null, null, 0, 100).getItems()).extracting(IssueControllers.IssueView::getCategory)
                 .containsOnly(Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE);
         login(owner, Role.OWNER);
         assertThat(mineListed(mine)).containsExactlyInAnyOrder(Category.REFUND, Category.LAUNDRY, Category.SERVICE,
                 Category.MACHINE_ERROR, Category.LOCKER, Category.DEVICE, Category.PAYMENT, Category.OTHER);
+    }
+
+    /** VC-19: lọc theo loại chỉ thu hẹp phần được thấy; nhân viên chọn loại ngoài phạm vi thì không ra gì. */
+    @Test
+    void theCategoryFilterNeverShowsMoreThanTheRoleMaySee() {
+        IssueReport locker = ticket(Category.LOCKER);
+        IssueReport refund = ticket(Category.REFUND);
+        login(owner, Role.OWNER);
+        assertThat(store.list(null, List.of(Category.REFUND), null, 0, 100).getItems()).isNotEmpty()
+                .allMatch(v -> v.getCategory() == Category.REFUND).anyMatch(v -> v.getId().equals(refund.getId()));
+        assertThat(store.list(null, List.of(Category.REFUND), IssueControllers.reference(locker.getId()), 0, 100).getItems()).isEmpty();
+        login(staff, Role.STAFF);
+        assertThat(store.list(null, List.of(Category.REFUND), null, 0, 100).getItems()).isEmpty();
+        assertThat(store.list(null, List.of(Category.LOCKER, Category.REFUND), null, 0, 100).getItems())
+                .extracting(IssueControllers.IssueView::getCategory).containsOnly(Category.LOCKER);
     }
 
     @Test
@@ -222,6 +237,27 @@ class IssueStaffFlowTest {
         // Dưới 4 số không tìm theo số điện thoại: khớp quá nhiều.
         assertThat(found("987")).doesNotContain(kiosk.getId());
         assertThat(admin.list(List.of(Status.OPEN), null, null, "0987654321", 0, 20).getItems()).isEmpty();
+    }
+
+    /** VN-13: 4 số cuối bắt đầu bằng 0, và mã chép nguyên cả dấu # trên màn hình. */
+    @Test
+    void searchTakesLastDigitsStartingWithZeroAndTheReferenceWithItsHash() {
+        IssueReport kiosk = ticket(Category.PAYMENT);
+        kiosk.setContactPhone("+84987650401");
+        issues.saveAndFlush(kiosk);
+        IssueReport middle = ticket(Category.PAYMENT);
+        middle.setContactPhone("+84904012345");
+        issues.saveAndFlush(middle);
+        login(owner, Role.ADMIN);
+        // Đúng 4 chữ số là 4 số cuối: số chỉ chứa 0401 ở giữa hoặc đuôi 401 khác không ra.
+        assertThat(found("0401")).contains(kiosk.getId()).doesNotContain(middle.getId());
+        assertThat(found("2345")).contains(middle.getId());
+        assertThat(found("04012")).contains(middle.getId());
+        assertThat(found("#" + IssueControllers.reference(kiosk.getId()))).contains(kiosk.getId());
+        assertThat(found("# " + IssueControllers.reference(kiosk.getId()).toLowerCase())).contains(kiosk.getId());
+        // Dưới 4 số vẫn không tìm theo số điện thoại; chỉ gõ dấu # không ra mọi yêu cầu.
+        assertThat(found("040")).doesNotContain(kiosk.getId());
+        assertThat(found("#")).isEmpty();
     }
 
     private List<UUID> found(String q) {

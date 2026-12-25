@@ -98,6 +98,18 @@ class RequestValidationTest {
                 "A"))).containsExactly("accountNumber", "bankBin");
     }
 
+    /** VK-05: tên chủ tài khoản theo quy tắc họ tên, nhận tên in hoa không dấu như trên thẻ. */
+    @Test
+    void withdrawalAccountNameIsAName() {
+        for (String ok : new String[]{"NGUYEN VAN A", "Nguyễn Văn Ánh", "O'NEIL J.", "CONG TY 36"}) {
+            assertThat(invalidFields(new WalletControllers.WithdrawBody(50_000L, null, "970436", null, "0123456789", ok))).as(ok).isEmpty();
+        }
+        for (String wrong : new String[]{"12 34", "@@@", "-A", "NGUYEN <b>"}) {
+            assertThat(invalidFields(new WalletControllers.WithdrawBody(50_000L, null, "970436", null, "0123456789", wrong))).as(wrong)
+                    .containsExactly("accountName");
+        }
+    }
+
     @Test
     void machineCodeCapacityAndCycleAreBounded() {
         assertThat(invalidFields(new MachineDtos.CreateMachine("W-01", Machine.Type.WASHER, new BigDecimal("1.0"),

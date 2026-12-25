@@ -83,11 +83,13 @@ public final class UserControllers {
         private final LoginEventService loginEvents;
 
         @GetMapping
+        @Operation(summary = "Tài khoản, mới tạo trước; lọc theo vai trò, trạng thái (tài khoản đã xóa là DISABLED); q = tên, email, số điện thoại")
         public PageResponse<UserView> search(@RequestParam(required = false) Role role,
+                                             @RequestParam(required = false) User.Status status,
                                              @RequestParam(required = false) String q,
                                              @RequestParam(defaultValue = "0") int page,
                                              @RequestParam(defaultValue = "20") int size) {
-            Page<User> users = service.search(role, q, page, size);
+            Page<User> users = service.search(role, status, q, page, size);
             Map<UUID, Instant> locks = loginEvents.lockedUntil(ids(users));
             return PageResponse.of(users, user -> UserView.of(user, locks.get(user.getId())));
         }

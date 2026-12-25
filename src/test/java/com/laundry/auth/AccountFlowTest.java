@@ -5,6 +5,7 @@ import com.laundry.common.error.ErrorCode;
 import com.laundry.notification.EmailContent;
 import com.laundry.notification.EmailSender;
 import com.laundry.security.Role;
+import com.laundry.user.User;
 import com.laundry.user.UserDtos.UserView;
 import com.laundry.user.UserService;
 import org.junit.jupiter.api.AfterEach;
@@ -135,10 +136,21 @@ class AccountFlowTest {
     @Test
     void searchingWithALeadingZeroFindsTheAccount() {
         auth.register("An", "tim@g79.test", PHONE, PASSWORD);
-        assertThat(userService.search(Role.CUSTOMER, PHONE, 0, 10).getTotalElements()).isEqualTo(1);
-        assertThat(userService.search(Role.CUSTOMER, "0987 650 001", 0, 10).getTotalElements()).isEqualTo(1);
-        assertThat(userService.search(Role.CUSTOMER, "0987650009", 0, 10).getTotalElements()).isZero();
-        assertThat(userService.search(null, "tim@g79", 0, 10).getTotalElements()).isEqualTo(1);
+        assertThat(userService.search(Role.CUSTOMER, null, PHONE, 0, 10).getTotalElements()).isEqualTo(1);
+        assertThat(userService.search(Role.CUSTOMER, null, "0987 650 001", 0, 10).getTotalElements()).isEqualTo(1);
+        assertThat(userService.search(Role.CUSTOMER, null, "0987650009", 0, 10).getTotalElements()).isZero();
+        assertThat(userService.search(null, null, "tim@g79", 0, 10).getTotalElements()).isEqualTo(1);
+    }
+
+    /** VQ-13: lọc theo trạng thái, kết hợp được với vai trò và chữ tìm. */
+    @Test
+    void searchFiltersByStatus() {
+        UserView u = auth.register("An", "khoa@g79.test", PHONE, PASSWORD);
+        assertThat(userService.search(null, User.Status.ACTIVE, "khoa@g79", 0, 10).getTotalElements()).isEqualTo(1);
+        jdbc.update("update users set status = 'LOCKED' where id = ?", u.getId());
+        assertThat(userService.search(null, User.Status.ACTIVE, "khoa@g79", 0, 10).getTotalElements()).isZero();
+        assertThat(userService.search(Role.CUSTOMER, User.Status.LOCKED, "khoa@g79", 0, 10).getTotalElements()).isEqualTo(1);
+        assertThat(userService.search(Role.STAFF, User.Status.LOCKED, "khoa@g79", 0, 10).getTotalElements()).isZero();
     }
 
     // ---- G77 ----

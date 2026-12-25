@@ -221,9 +221,22 @@ public class AuthService {
         return replacement.isPresent() && replacement.get().getRevokedAt() == null;
     }
 
-    /** Đăng xuất mọi thiết bị: refresh token bị thu hồi, access token đang dùng bị từ chối ngay. */
+    /**
+     * Đăng xuất. Mặc định chỉ thiết bị gửi kèm refresh token của mình: thu hồi chuỗi token của lần đăng nhập đó, thiết bị khác vẫn
+     * dùng được (VN-22); access token vừa bỏ còn hạn tối đa 15 phút phía máy chủ. {@code allDevices}, hoặc không
+     * có refresh token của đúng người gọi (client cũ): đăng xuất mọi thiết bị, access token bị từ chối ngay.
+     */
     @Transactional
-    public void logout(UUID userId) {
+    public void logout(UUID userId, String rawRefreshToken, boolean allDevices) {
+        if (!allDevices && rawRefreshToken != null) {
+            String hash = Tokens.sha256Hex(rawRefreshToken);
+            if (refreshTokens.findUserId(hash).filter(userId::equals).isPresent()) {
+                // Khóa tài khoản trước như refresh: token đang được làm mới cùng lúc cũng nằm trong chuỗi bị thu hồi.
+                users.lockRow(userId);
+                refreshTokens.findByTokenHash(hash).ifPresent(t -> refreshTokens.revokeFamily(t.getFamilyId(), clock.instant()));
+                return;
+            }
+        }
         userService.endSessions(userService.get(userId));
     }
 

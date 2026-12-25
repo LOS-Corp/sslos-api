@@ -221,8 +221,8 @@ class MachineFaultHoldFlowTest extends OrderFlowTestBase {
         Order later = booked(Order.Service.WASH, 300);
         leg(later, 1, w1, OrderLeg.Status.SCHEDULED, 300, 363);
         fault(w1);
-        assertThat(reassignment.faultHoldSummary(w1.getId())).isEqualTo(" Còn 2 đơn đặt trước đang được giữ. Sửa máy, chạy self-test và"
-                + " đưa vào hoạt động trước " + at(90) + " để giữ đơn gần nhất.");
+        assertThat(reassignment.faultHoldSummary(w1.getId())).isEqualTo(" Còn 2 đơn đặt trước đang được giữ. Chủ cửa hàng cần kiểm tra"
+                + " và mở lại máy trước " + at(90) + " để giữ đơn gần nhất.");
         assertThat(reassignment.lockImpact(w1.getId())).extracting(ReassignmentService.LockImpact::getFaultHoldUntil)
                 .containsExactly(in(90), in(270));
         backInService(w1);

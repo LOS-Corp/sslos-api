@@ -172,7 +172,7 @@ class RefreshReuseGraceTest {
     @Test
     void aTokenRevokedByLogoutIsRejectedEvenWithinTheGrace() {
         String a = login();
-        auth.logout(user.getId());
+        auth.logout(user.getId(), a, false);
         clock.advance(Duration.ofSeconds(2));
 
         assertThat(row(a).getReplacedBy()).isNull();
@@ -183,11 +183,48 @@ class RefreshReuseGraceTest {
     void logoutRightAfterARotationAlsoBlocksTheGraceReplay() {
         String a = login();
         refresh(a); // A có replacedBy
-        auth.logout(user.getId()); // B bị thu hồi, replacedBy trống: cả chuỗi chết
+        auth.logout(user.getId(), a, false); // gửi A đã bị thay vẫn thu hồi cả chuỗi: B bị thu hồi, replacedBy trống
         clock.advance(Duration.ofSeconds(2));
 
         assertThat(codeOf(() -> refresh(a))).isEqualTo(ErrorCode.INVALID_TOKEN);
         assertThat(table.values()).allMatch(t -> t.getRevokedAt() != null);
+    }
+
+    /** VN-22: đăng xuất một thiết bị, thiết bị kia vẫn làm mới phiên được. */
+    @Test
+    void logoutEndsOnlyTheDeviceThatSentItsToken() {
+        String phone = login();
+        String laptop = login();
+        auth.logout(user.getId(), phone, false);
+
+        assertThat(codeOf(() -> refresh(phone))).isEqualTo(ErrorCode.INVALID_TOKEN);
+        assertThat(row(refresh(laptop)).getRevokedAt()).isNull();
+    }
+
+    @Test
+    void logoutOfAllDevicesEndsTheOtherOneToo() {
+        String phone = login();
+        String laptop = login();
+        auth.logout(user.getId(), phone, true);
+
+        assertThat(codeOf(() -> refresh(phone))).isEqualTo(ErrorCode.INVALID_TOKEN);
+        assertThat(codeOf(() -> refresh(laptop))).isEqualTo(ErrorCode.INVALID_TOKEN);
+    }
+
+    /** Client cũ không gửi token, token lạ hoặc của người khác: như đăng xuất mọi thiết bị, không đụng phiên người kia. */
+    @Test
+    void logoutWithoutAValidOwnTokenEndsEveryDevice() {
+        RefreshToken other = new RefreshToken();
+        other.setUserId(UUID.randomUUID());
+        other.setFamilyId(UUID.randomUUID());
+        other.setTokenHash(Tokens.sha256Hex("cua-nguoi-khac"));
+        table.put(other.getId(), other);
+        for (String sent : new String[]{null, "khong-co", "cua-nguoi-khac"}) {
+            String laptop = login();
+            auth.logout(user.getId(), sent, false);
+            assertThat(codeOf(() -> refresh(laptop))).as(sent).isEqualTo(ErrorCode.INVALID_TOKEN);
+        }
+        assertThat(other.getRevokedAt()).isNull();
     }
 
     @Test

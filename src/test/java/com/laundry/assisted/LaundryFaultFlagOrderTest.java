@@ -41,7 +41,11 @@ class LaundryFaultFlagOrderTest {
         IssueReportRepository issues = mock(IssueReportRepository.class);
         ScheduleSnapshot snapshot = mock(ScheduleSnapshot.class);
         Machine w1 = washer("W-001"), w2 = washer("UAT-W2"), w3 = washer("W-003"), w4 = washer("W-004");
-        when(machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(Machine.Type.WASHER)).thenReturn(List.of(w1, w2, w3, w4));
+        // Máy đang lắp đặt không hiện, như trang Máy (VN-17); máy đang bảo trì vẫn hiện kèm lý do.
+        Machine setup = washer("W-005"), repairing = washer("W-006");
+        setup.setDeploymentStatus(Machine.DeploymentStatus.TEST_PASSED);
+        repairing.setDeploymentStatus(Machine.DeploymentStatus.MAINTENANCE);
+        when(machines.findByMachineTypeOrderByDisplayOrderAscCodeAsc(Machine.Type.WASHER)).thenReturn(List.of(w1, w2, w3, w4, setup, repairing));
         when(support.snapshot(anyCollection(), any(), any())).thenReturn(snapshot);
         when(snapshot.free(any(), any(), any(), any())).thenReturn(true);
         when(commands.isOnline(any())).thenReturn(true);
@@ -59,10 +63,11 @@ class LaundryFaultFlagOrderTest {
         List<LaundryMachineService.MachineOption> options = service.options(UUID.randomUUID(), LaundryJob.Step.WASHING);
 
         assertThat(options).extracting(LaundryMachineService.MachineOption::getCode)
-                .containsExactly("W-003", "W-004", "W-001", "UAT-W2");
-        assertThat(options).extracting(LaundryMachineService.MachineOption::getOpenFaultReports).containsExactly(0, 0, 1, 3);
-        assertThat(options).allMatch(LaundryMachineService.MachineOption::isAvailable);
-        assertThat(options.get(3).getUnavailableReason()).isNull();
+                .containsExactly("W-003", "W-004", "W-006", "W-001", "UAT-W2");
+        assertThat(options).extracting(LaundryMachineService.MachineOption::getOpenFaultReports).containsExactly(0, 0, 0, 1, 3);
+        assertThat(options).filteredOn(o -> !o.getCode().equals("W-006")).allMatch(LaundryMachineService.MachineOption::isAvailable);
+        assertThat(options.get(2).getUnavailableReason()).isEqualTo("Máy đang lỗi / bảo trì");
+        assertThat(options.get(4).getUnavailableReason()).isNull();
     }
 
     private static Machine washer(String code) {

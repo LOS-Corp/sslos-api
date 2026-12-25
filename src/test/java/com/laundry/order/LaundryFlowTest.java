@@ -508,6 +508,51 @@ class LaundryFlowTest extends OrderFlowTestBase {
         return messages;
     }
 
+    private List<UUID> listed(String q, LaundryJob.Stage... stages) {
+        return staffApi.list(List.of(stages), q, 0, 100).getItems().stream()
+                .map(v -> v.getOrder().getId()).toList();
+    }
+
+    /** VC-18, VN-03: tìm đơn giặt hộ theo mã đơn, số điện thoại tài khoản hoặc số khách nhập ở kiosk. */
+    @Test
+    void staffFindALaundryJobByCodeOrPhone() {
+        jdbc.update("update users set phone = '+84905550417' where id = ?", customer);
+        em.clear();
+        Order app = paidOrder();
+        Order walkIn = paidOrder();
+        walkIn.setChannel(Order.Channel.KIOSK);
+        walkIn.setCustomerId(null);
+        walkIn.setGuestPhone("+84906660428");
+        orders.saveAndFlush(walkIn);
+
+        assertThat(listed(app.getCode().toLowerCase())).containsExactly(app.getId());
+        assertThat(listed("0905 550 417")).containsExactly(app.getId());
+        assertThat(listed("0417")).contains(app.getId()).doesNotContain(walkIn.getId());
+        assertThat(listed("0428")).contains(walkIn.getId()).doesNotContain(app.getId());
+        assertThat(listed("6660")).as("4 chữ số chỉ khớp đuôi số").doesNotContain(walkIn.getId());
+        assertThat(listed("417")).doesNotContain(app.getId());
+        assertThat(listed(app.getCode(), job(app).getStage())).containsExactly(app.getId());
+        assertThat(listed(app.getCode(), LaundryJob.Stage.READY)).isEmpty();
+        assertThat(listed(" ")).contains(app.getId(), walkIn.getId());
+    }
+
+    /** VC-18: việc cần xử lý có tên và số điện thoại để nhân viên gọi khách. */
+    @Test
+    void attentionItemsCarryTheCustomer() {
+        jdbc.update("update users set phone = '+84905550417', full_name = 'Lan Giặt Hộ' where id = ?", customer);
+        em.clear();
+        Order o = paidOrder();
+        LaundryJob j = job(o);
+        j.setStage(LaundryJob.Stage.PROCESSING);
+        j.setDueAt(in(-30));
+        jobs.saveAndFlush(j);
+        assertThat(staffApi.attention()).filteredOn(i -> i.getOrderId().equals(o.getId())).singleElement().satisfies(i -> {
+            assertThat(i.getCode()).isEqualTo(o.getCode());
+            assertThat(i.getCustomer().getName()).isEqualTo("Lan Giặt Hộ");
+            assertThat(i.getCustomer().getPhone()).isEqualTo("+84905550417");
+        });
+    }
+
     @Test
     void aPreBookedDropOffIsRefused() {
         assertThatThrownBy(() -> customerApi.create(new LaundryControllers.CustomerLaundryController.CreateBody(in(120), false, false, null)))
@@ -787,6 +832,18 @@ class LaundryFlowTest extends OrderFlowTestBase {
         laundry.confirmDroppedOff(o.getId(), "Tủ không ghi nhận");
         assertThat(told(o, "LAUNDRY_IN_LOCKER_STORE")).hasSize(1).first().asString()
                 .startsWith("Khách đã gửi đồ đơn " + o.getCode() + " vào ngăn T9-");
+    }
+
+    /** VN-01: bấm tin mở đúng đơn giặt hộ. */
+    @Test
+    void theStaffNoticesOpenTheirOwnLaundryOrder() {
+        jdbc.update("insert into user_roles (user_id, role) values (?, 'STAFF') on conflict do nothing", anotherCustomer());
+        Order o = paidOrder();
+        laundry.confirmDroppedOff(o.getId(), "Tủ không ghi nhận");
+        em.flush();
+        assertThat(jdbc.queryForList("select distinct payload->>'link' from notifications where dedupe_key like ?"
+                + " and type in ('LAUNDRY_ORDER_NEW', 'LAUNDRY_IN_LOCKER_STORE')", String.class, "%" + o.getId() + "%"))
+                .containsExactly("/service-jobs?order=" + o.getId());
     }
 
     /** HT4-14: mã 6 số ai cầm cũng mở được, nên chủ đơn được báo khi đồ rời tủ. */

@@ -578,7 +578,7 @@ class RefundTicketFlowTest extends OrderFlowTestBase {
 
     private IssueControllers.IssueView storeView(IssueReport r) {
         flush();
-        return storeIssues.list(null, reference(r), 0, 30).getItems().stream().filter(v -> v.getId().equals(r.getId())).findFirst().get();
+        return storeIssues.list(null, null, reference(r), 0, 30).getItems().stream().filter(v -> v.getId().equals(r.getId())).findFirst().get();
     }
 
     @Test

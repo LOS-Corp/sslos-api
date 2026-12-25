@@ -42,10 +42,10 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     boolean hasActivity(UUID id);
 
     @Query("select distinct u from User u left join u.roles r\n"
-            + "where (:role is null or r = :role)\n"
+            + "where (:role is null or r = :role) and (:status is null or u.status = :status)\n"
             + "  and (:q is null or cast(function('translate', lower(u.fullName), '" + Search.ACCENTED + "', '" + Search.PLAIN + "') as String) like concat('%', :q, '%')\n"
             + "       or lower(u.email) like lower(concat('%', :q, '%')) or u.phone like concat('%', :phone, '%'))\n")
-    Page<User> search(Role role, String q, String phone, Pageable pageable);
+    Page<User> search(Role role, User.Status status, String q, String phone, Pageable pageable);
 
     /**
      * Tài khoản đang hoạt động có ít nhất một vai trong {@code roles}: mỗi dòng {@code [id, vai]} (một tài khoản nhiều vai

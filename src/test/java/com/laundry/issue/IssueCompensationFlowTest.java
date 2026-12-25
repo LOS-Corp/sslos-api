@@ -103,7 +103,7 @@ class IssueCompensationFlowTest {
                 .isEqualTo(after.getTotals().getGrossVnd() - after.getTotals().getCompensationVnd());
 
         // Màn cửa hàng có người quyết; khách thấy số tiền nhưng không thấy tên người quyết.
-        assertThat(store.list(List.of(IssueReport.Status.RESOLVED), r.getId().toString().substring(0, 6), 0, 30).getItems())
+        assertThat(store.list(List.of(IssueReport.Status.RESOLVED), null, r.getId().toString().substring(0, 6), 0, 30).getItems())
                 .anySatisfy(v -> assertThat(v.getCompensation().getDecidedByName()).isEqualTo("Chủ A2"));
         login(customer, Role.CUSTOMER);
         IssueControllers.IssueView mine = customers.mine(0, 20).getItems().get(0);

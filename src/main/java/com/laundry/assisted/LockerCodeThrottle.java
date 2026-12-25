@@ -19,7 +19,8 @@ import java.util.UUID;
  *   <li>Mã mở tủ 6 số: đếm theo kiosk, vì mã không gắn với đơn nào khi gõ sai. Bị khóa thì khách vẫn quét QR hoặc nhập mã đơn
  *       và 4 số cuối điện thoại.</li>
  *   <li>Mã đơn + 4 số cuối điện thoại: đếm theo mã đơn đã gõ (ở mọi kiosk). Khách này gõ sai không chặn đơn của khách khác;
- *       mã không có thật cũng đếm như mã thật để không lộ mã nào tồn tại.</li>
+ *       mã không có thật cũng đếm như mã thật để không lộ mã nào tồn tại. Yêu cầu hoàn tiền ở kiosk nhập sai số điện thoại của
+ *       đơn cũng tính vào bộ đếm này (VO-01).</li>
  * </ul>
  * Sai {@link #MAX_FAILURES} lần trong {@link #WINDOW} thì khóa {@link #LOCKOUT}; quét QR không bị chặn vì mã QR không đoán được.
  * Tra đúng thì xóa đếm. Khởi động lại ứng dụng thì mất đếm: chấp nhận được, vì kẻ đoán mã vẫn chỉ thử được vài lần mỗi lần
@@ -152,8 +153,36 @@ public class LockerCodeThrottle {
     }
 
     private static String orderLocked(String orderCode, long minutes) {
-        return "Nhập sai mã đơn " + codeKey(orderCode) + " nhiều lần, chờ " + minutes
-                + " phút rồi thử lại, hoặc quét QR trên vé.";
+        return codeLocked(orderCode, minutes) + ", quét QR trên vé, hoặc gọi nhân viên.";
+    }
+
+    /** Bộ đếm chung cho tra đơn và yêu cầu hoàn tiền, nên không nói riêng cái nào sai (VO-12, T7-04). */
+    private static String codeLocked(String orderCode, long minutes) {
+        return "Nhập sai mã đơn hoặc số điện thoại nhiều lần nên mã " + codeKey(orderCode) + " tạm khóa. Chờ " + minutes
+                + " phút rồi thử lại";
+    }
+
+    // ---- Mã đơn + số điện thoại đầy đủ (yêu cầu hoàn tiền ở kiosk): chung bộ đếm theo mã đơn
+
+    /** Ném {@link ErrorCode#TOO_MANY_REQUESTS} khi mã đơn đang bị khóa. */
+    public synchronized void checkOrderPhone(String orderCode) {
+        long minutes = lockedMinutes(orderCodes.get(codeKey(orderCode)));
+        if (minutes > 0) throw new BusinessException(ErrorCode.TOO_MANY_REQUESTS, orderPhoneLocked(orderCode, minutes));
+    }
+
+    /** Sai số điện thoại của đơn; trả số lần thử còn lại, 0 = mã đơn vừa bị khóa. */
+    public synchronized int failedOrderPhone(String orderCode) {
+        return count(orderCodes.computeIfAbsent(codeKey(orderCode), k -> new State()));
+    }
+
+    /** Câu báo sai số điện thoại của đơn, theo số lần thử còn lại. */
+    public static String wrongOrderPhone(String orderCode, int left) {
+        return left > 0 ? "Số điện thoại không khớp với đơn này. Nhập số đã dùng khi đặt đơn, hoặc gọi nhân viên."
+                : orderPhoneLocked(orderCode, LOCKOUT.toMinutes());
+    }
+
+    private static String orderPhoneLocked(String orderCode, long minutes) {
+        return codeLocked(orderCode, minutes) + ", hoặc gọi nhân viên.";
     }
 
     // ---- Chung

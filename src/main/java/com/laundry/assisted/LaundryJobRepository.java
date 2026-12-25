@@ -34,6 +34,19 @@ public interface LaundryJobRepository extends JpaRepository<LaundryJob, UUID> {
 
     Page<LaundryJob> findAllByOrderByCreatedAtDesc(Pageable pageable);
 
+    /**
+     * Tìm trong các giai đoạn theo mã đơn hoặc số điện thoại khách (số của tài khoản, số khách nhập ở kiosk), mới trước.
+     *
+     * @param code  mã đơn, viết thường
+     * @param phone mẫu LIKE của số điện thoại; rỗng = không tìm theo số
+     */
+    @Query("select j from LaundryJob j where j.stage in :stages\n"
+            + "  and exists (select 1 from com.laundry.order.Order o where o.id = j.orderId\n"
+            + "    and (lower(o.code) = :code or o.guestPhone like :phone\n"
+            + "      or exists (select 1 from com.laundry.user.User u where u.id = o.customerId and u.phone like :phone)))\n"
+            + "order by j.createdAt desc")
+    Page<LaundryJob> search(Collection<LaundryJob.Stage> stages, String code, String phone, Pageable pageable);
+
     List<LaundryJob> findByStageIn(Collection<LaundryJob.Stage> stages);
 
     /** Đơn đã trả tiền tối thiểu nhưng quá hạn gửi đồ. */

@@ -6,6 +6,8 @@ import com.laundry.device.DeviceEvents;
 import com.laundry.machine.Machine;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import tools.jackson.databind.json.JsonMapper;
@@ -241,7 +243,9 @@ class LostMachineFlowTest extends OrderFlowTestBase {
         c.setCommandType("STOP");
         c.setReason("Máy kêu to");
         c.setStatus(status);
-        when(devices.staffStopSince(w1.getId(), in(-20))).thenReturn(c);
+        // Như DeviceCommandService: chỉ staffStopAskedSince tính cả lệnh bo từ chối.
+        if (status != com.laundry.device.DeviceCommand.Status.FAILED) when(devices.staffStopSince(w1.getId(), in(-20))).thenReturn(c);
+        when(devices.staffStopAskedSince(w1.getId(), in(-20))).thenReturn(c);
     }
 
     private long stops(Order o) {
@@ -273,6 +277,123 @@ class LostMachineFlowTest extends OrderFlowTestBase {
         assertThat(l.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
         assertThat(stops(o)).isZero();
         assertThat(log.stoppedByStaff(l)).isFalse();
+    }
+
+    private long stopsAtMachine(Order o) {
+        return jdbc.queryForObject("select count(*) from order_events where order_id = ? and event_type = 'LEG_STOPPED_BY_STAFF'"
+                + " and data->>'atMachine' = 'true'", Long.class, o.getId());
+    }
+
+    /** VN-08: bo từ chối lệnh dừng, nhân viên ra dừng tại máy khi còn nhiều phút: nhân viên dừng, khách không được chạy lại. */
+    @Test
+    void aStopAtTheMachineAfterTheBoardRefusedIsNotAStoreFault() {
+        Order o = order(Order.Service.WASH, in(-40));
+        OrderLeg l = running(o, 10, 1);
+        staffStop(com.laundry.device.DeviceCommand.Status.FAILED);
+        snapshot(w1, IDLE.formatted(90_000));
+        assertThat(l.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
+        assertThat(l.getInterruptionReason()).isEqualTo("Máy kêu to");
+        assertThat(stops(o)).isEqualTo(1);
+        assertThat(stopsAtMachine(o)).isEqualTo(1);
+        assertThat(eventCount(o, "LEG_INTERRUPTED")).isZero();
+        assertThat(eventCount(o, "LEG_FINISHED")).isZero();
+    }
+
+    /** VN-08: rút điện để dừng thì bo khởi động lại, vẫn là nhân viên dừng. */
+    @Test
+    void aStopByCuttingThePowerAfterTheBoardRefusedIsAlsoAStaffStop() {
+        Order o = order(Order.Service.WASH, in(-40));
+        OrderLeg l = running(o, 10, 1);
+        staffStop(com.laundry.device.DeviceCommand.Status.FAILED);
+        snapshot(w1, IDLE.formatted(20));
+        assertThat(l.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
+        assertThat(stopsAtMachine(o)).isEqualTo(1);
+    }
+
+    @Test
+    void aRemoteStopTheBoardTookIsNotMarkedAsAtTheMachine() {
+        Order o = order(Order.Service.WASH, in(-40));
+        OrderLeg l = running(o, 10, 1);
+        staffStop(com.laundry.device.DeviceCommand.Status.ACKED);
+        snapshot(w1, IDLE.formatted(90_000));
+        assertThat(l.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
+        assertThat(stops(o)).isEqualTo(1);
+        assertThat(stopsAtMachine(o)).isZero();
+    }
+
+    /** VN-08: bo từ chối rồi máy vẫn chạy hết chu trình thì là máy chạy xong. */
+    @Test
+    void aFullCycleAfterARefusedStopIsFinished() {
+        Order o = order(Order.Service.WASH, in(-40));
+        OrderLeg l = running(o, 0, 0);
+        staffStop(com.laundry.device.DeviceCommand.Status.FAILED);
+        snapshot(w1, "{\"status\":\"COMPLETED\",\"phase\":\"COMPLETED\",\"running\":false,\"runId\":\"" + l.getId() + "\"}");
+        assertThat(l.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
+        assertThat(stops(o)).isZero();
+        assertThat(eventCount(o, "LEG_FINISHED")).isEqualTo(1);
+    }
+
+    private void completedSnapshot(OrderLeg l) {
+        snapshot(w1, "{\"status\":\"COMPLETED\",\"phase\":\"COMPLETED\",\"running\":false,\"runId\":\"" + l.getId() + "\"}");
+    }
+
+    private void completedEvent(OrderLeg l) {
+        runs.onEvent(new DeviceEvents.Event("ESP-TEST", w1.getId(), null, "STATE_CHANGED", JsonMapper.builder().build()
+                .readTree("{\"phase\":\"COMPLETED\",\"runId\":\"" + l.getId() + "\"}")));
+        legs.flush();
+    }
+
+    /** VN-08: bo lắp thêm báo COMPLETED ngay khi nhân viên dừng tại máy (firmware RETROFIT, RUN_SIGNAL_OFF). */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anEarlyCompletionAfterARefusedStopIsAStopAtTheMachine(boolean byEvent) {
+        Order o = order(Order.Service.WASH, in(-40));
+        OrderLeg l = running(o, 10, 1);
+        staffStop(com.laundry.device.DeviceCommand.Status.FAILED);
+        if (byEvent) completedEvent(l);
+        else completedSnapshot(l);
+        assertThat(l.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
+        assertThat(stops(o)).isEqualTo(1);
+        assertThat(stopsAtMachine(o)).isEqualTo(1);
+        assertThat(eventCount(o, "LEG_FINISHED")).isZero();
+    }
+
+    /** Quanh giờ dự kiến xong (trong một phút) hoặc không rõ giờ xong thì vẫn là máy chạy xong. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aCompletionOnTimeOrWithoutAnExpectedEndAfterARefusedStopIsFinished(boolean unknownEnd) {
+        Order o = order(Order.Service.WASH, in(-40));
+        OrderLeg l = running(o, 1, 0);
+        if (unknownEnd) l.setExpectedEndAt(null);
+        staffStop(com.laundry.device.DeviceCommand.Status.FAILED);
+        completedEvent(l);
+        assertThat(stops(o)).isZero();
+        assertThat(eventCount(o, "LEG_FINISHED")).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anEarlyCompletionWithoutAStopCommandIsFinished(boolean byEvent) {
+        Order o = order(Order.Service.WASH, in(-40));
+        OrderLeg l = running(o, 10, 1);
+        if (byEvent) completedEvent(l);
+        else completedSnapshot(l);
+        assertThat(l.getStatus()).isEqualTo(OrderLeg.Status.AWAITING_UNLOAD);
+        assertThat(eventCount(o, "LEG_STOPPED_BY_STAFF")).isZero();
+        assertThat(eventCount(o, "LEG_FINISHED")).isEqualTo(1);
+    }
+
+    /** VN-01: tin máy quá giờ lấy đồ mở đúng đơn. */
+    @Test
+    void theOverdueMachineNoticeOpensItsOrder() {
+        jdbc.update("insert into user_roles (user_id, role) values (?, 'STAFF') on conflict do nothing", anotherCustomer());
+        Order o = order(Order.Service.WASH, in(-40));
+        OrderLeg l = running(o, 0, 0);
+        runs.finish(l);
+        runs.unloadTimedOut(l.getId());
+        em.flush();
+        assertThat(jdbc.queryForList("select distinct payload->>'link' from notifications where type = 'LOCKER_OVERDUE_STORE'"
+                + " and dedupe_key like ?", String.class, "%" + o.getId() + "%")).containsExactly("/orders?order=" + o.getId());
     }
 
     @Test

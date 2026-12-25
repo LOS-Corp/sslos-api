@@ -1,6 +1,9 @@
 package com.laundry.audit;
 
 import com.laundry.common.PageResponse;
+import com.laundry.common.error.BusinessException;
+import com.laundry.common.error.ErrorCode;
+import com.laundry.store.StoreService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.EqualsAndHashCode;
@@ -14,6 +17,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -24,6 +30,7 @@ public class AuditController {
 
     private final AuditService service;
     private final AuditNames names;
+    private final StoreService store;
 
     /**
      * actorName: tên tài khoản (hoặc kiosk) đã làm; entityLabel: tên dễ đọc của đối tượng (mã máy, tên profile, mã đơn…).
@@ -71,13 +78,23 @@ public class AuditController {
     }
 
     @GetMapping({"/api/owner/audit-logs", "/api/admin/audit-logs"})
-    @Operation(summary = "Nhật ký thao tác, mới nhất trước; kèm tên người làm và tên đối tượng")
+    @Operation(summary = "Nhật ký thao tác, mới nhất trước; kèm tên người làm và tên đối tượng. Lọc theo ngày của cửa hàng (from, to đều tính),"
+            + " actor = một phần tên người làm, action = một hoặc nhiều mã thao tác")
     @Transactional(readOnly = true)
     public PageResponse<AuditView> search(@RequestParam(required = false) String entityType,
                                           @RequestParam(required = false) String entityId,
+                                          @RequestParam(required = false) LocalDate from,
+                                          @RequestParam(required = false) LocalDate to,
+                                          @RequestParam(required = false) String actor,
+                                          @RequestParam(required = false) List<String> action,
                                           @RequestParam(defaultValue = "0") int page,
                                           @RequestParam(defaultValue = "50") int size) {
-        Page<AuditLog> result = service.search(entityType, entityId, page, size);
+        if (from != null && to != null && to.isBefore(from)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Ngày kết thúc phải từ ngày bắt đầu trở đi");
+        }
+        ZoneId zone = store.settings().zone();
+        Page<AuditLog> result = service.search(entityType, entityId, from == null ? null : from.atStartOfDay(zone).toInstant(),
+                to == null ? null : to.plusDays(1).atStartOfDay(zone).toInstant(), actor, action, page, size);
         AuditNames.Names n = names.of(result.getContent());
         return PageResponse.of(result, new Function<AuditLog, AuditView>() {
             @Override

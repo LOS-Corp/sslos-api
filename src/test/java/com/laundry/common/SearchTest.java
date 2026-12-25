@@ -27,6 +27,19 @@ class SearchTest {
         assertThat(Search.phone(null)).isEmpty();
     }
 
+    /** VN-13, VN-03: đúng 4 chữ số là đuôi số; dưới 4 số hoặc có chữ thì không tìm theo số. */
+    @Test
+    void aPhonePatternNeedsAtLeastFourDigits() {
+        assertThat(Search.phoneLike("0401")).isEqualTo("%0401");
+        assertThat(Search.phoneLike("0901.234-567")).isEqualTo("%901234567%");
+        assertThat(Search.phoneLike("+84901234567")).isEqualTo("%+84901234567%");
+        assertThat(Search.phoneLike("040")).isEmpty();
+        assertThat(Search.phoneLike("GH12345")).isEmpty();
+        assertThat(Search.phoneLike(null)).isEmpty();
+        assertThat(Search.code(" # AB12 ")).isEqualTo("ab12");
+        assertThat(Search.code("#")).isEqualTo("#");
+    }
+
     @Test
     void sqlTableMapsEveryAccentedLetterToItsPlainLetter() {
         assertThat(Search.ACCENTED).hasSameSizeAs(Search.PLAIN);

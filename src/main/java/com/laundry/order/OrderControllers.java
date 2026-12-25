@@ -13,6 +13,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -69,6 +71,9 @@ public final class OrderControllers {
     @RequiredArgsConstructor
     @Tag(name = "Khách · Đơn đặt trước")
     public static class CustomerOrderController {
+        /** Trần an toàn của danh sách đơn còn mở; khách thật chỉ có vài đơn. */
+        private static final int MAX_OPEN = 100;
+
         private final com.laundry.payment.PaymentService payments;
         private final BookingService booking;
         private final AvailabilityService availability;
@@ -244,6 +249,17 @@ public final class OrderControllers {
                 }
             };
             return PageResponse.of(found, toView);
+        }
+
+        @GetMapping("/api/orders/open")
+        @Operation(summary = "Mọi đơn khách còn việc, không chia trang: chờ trả tiền, đã đặt, đang làm, chờ kiểm lồng, còn đồ cửa hàng giữ")
+        public List<OrderViews.OrderView> stillOpen() {
+            List<OrderViews.OrderView> result = new ArrayList<>();
+            for (Order o : orders.stillOpen(Actor.userId(), List.of(Order.Status.HOLD, Order.Status.CONFIRMED,
+                    Order.Status.IN_PROGRESS), Limit.of(MAX_OPEN))) {
+                result.add(views.view(o, true));
+            }
+            return result;
         }
 
         @GetMapping("/api/orders/booking-terms")

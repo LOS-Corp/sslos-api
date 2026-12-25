@@ -28,6 +28,17 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     Page<Order> findByCustomerIdOrderByCreatedAtDesc(UUID customerId, Pageable pageable);
 
+    /**
+     * Đơn khách còn việc (VK-01), dù đã tạo từ lâu: đơn chưa đóng trước, rồi đơn đã xong mà lồng còn chờ kiểm
+     * ({@link OrderViews#drumCheckPending}) hoặc cửa hàng còn giữ đồ; mỗi nhóm mới nhất trước.
+     */
+    @Query("select o from Order o where o.customerId = :customerId and (o.status in :open\n"
+            + "  or o.status = com.laundry.order.Order.Status.COMPLETED and exists (select l.id from OrderLeg l\n"
+            + "      where l.orderId = o.id and l.drumCheckDueAt is not null and l.drumCheckedAt is null)\n"
+            + "  or exists (select f.id from FoundItem f where f.orderId = o.id and f.status = com.laundry.order.FoundItem.Status.STORED))\n"
+            + "order by case when o.status in :open then 0 else 1 end, o.createdAt desc\n")
+    List<Order> stillOpen(UUID customerId, Collection<Order.Status> open, Limit limit);
+
     @Query("select o from Order o where (:status is null or o.status = :status)\n"
             + "  and o.scheduledStartAt >= :from and o.scheduledStartAt < :to\n"
             + "order by o.scheduledStartAt\n")

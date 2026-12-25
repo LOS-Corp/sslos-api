@@ -229,6 +229,14 @@ class StaffInboxTest {
                 new IssueControllers.ForwardBody("Cửa hàng tự xử lý"));
         verify(notifications).notifyRole(eq(Set.of(Role.OWNER)), eq(Notification.Type.TICKET_FORWARDED), anyString(),
                 anyString(), eq("/support"), eq(NotificationService.MEDIUM), anyString());
+
+        IssueReport back = ticket(IssueReport.ReporterRole.CUSTOMER, IssueReport.Target.ADMIN, IssueReport.Category.PAYMENT);
+        when(issues.lock(back.getId())).thenReturn(Optional.of(back));
+        new IssueControllers.AdminTicketController(issues, views, workflow).forward(back.getId(),
+                new IssueControllers.ForwardBody("Cửa hàng tự xử lý"));
+        verify(notifications).notifyRole(eq(Set.of(Role.OWNER)), eq(Notification.Type.TICKET_FORWARDED), anyString(),
+                anyString(), eq("/customer-issues?q=" + back.getId().toString().substring(0, 6).toUpperCase()),
+                eq(NotificationService.MEDIUM), eq("ticket-forward:" + back.getId() + ":0"));
     }
 
     @Test
@@ -239,7 +247,8 @@ class StaffInboxTest {
                 mock(AuditService.class), clock);
         IssueControllers.KioskIssueController kiosk = new IssueControllers.KioskIssueController(issues,
                 mock(MachineRepository.class), mock(com.laundry.order.OrderRepository.class), workflow,
-                mock(com.laundry.issue.RefundTickets.class));
+                mock(com.laundry.issue.RefundTickets.class), mock(com.laundry.user.UserRepository.class),
+                mock(com.laundry.assisted.LockerCodeThrottle.class));
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                 new Actor.Kiosk(UUID.randomUUID(), "Kiosk 1"), null, List.of()));
 
@@ -251,7 +260,7 @@ class StaffInboxTest {
                 "Ứng dụng không mở", null, null));
 
         verify(notifications).notifyRole(eq(Set.of(Role.STAFF, Role.OWNER)), eq(Notification.Type.CUSTOMER_ISSUE_NEW),
-                eq("Yêu cầu mới: tủ đồ"), anyString(), eq("/customer-issues?status=OPEN"),
+                eq("Yêu cầu mới: tủ đồ"), anyString(), eq("/customer-issues?q=" + machine.getId().toString().substring(0, 6).toUpperCase()),
                 eq(NotificationService.MEDIUM), eq("issue-new:" + machine.getId()));
         verify(notifications).notifyRole(eq(Set.of(Role.OWNER)), eq(Notification.Type.CUSTOMER_ISSUE_NEW),
                 eq("Yêu cầu mới: dịch vụ"), anyString(), anyString(), anyString(), anyString());
@@ -286,5 +295,26 @@ class StaffInboxTest {
         verify(notifications).notifyRoles(eq(Map.of(Role.OWNER, "/admin/machines/W-2", Role.STAFF, "/operations/machines")),
                 eq(Notification.Type.BOARD_OFFLINE), eq("Máy W-2 mất kết nối"), anyString(), eq(NotificationService.HIGH),
                 eq("board-offline:esp32-w2:" + NOW.minusSeconds(180).getEpochSecond()));
+    }
+
+    /** VN-02: tin tủ mất kết nối mở trang tủ, không mở trang máy. */
+    @Test
+    void anOfflineLockerOpensTheLockerPage() {
+        NotificationService notifications = mock(NotificationService.class);
+        LockerRepository lockers = mock(LockerRepository.class);
+        StaffAlertJobs jobs = new StaffAlertJobs(mock(DeviceRepository.class), mock(DeviceLinkHub.class), mock(MachineRepository.class),
+                lockers, mock(InsightService.class), mock(WalletWithdrawalRepository.class), notifications, clock);
+        com.laundry.locker.Locker l = new com.laundry.locker.Locker();
+        l.setCode("L-02");
+        when(lockers.findById(l.getId())).thenReturn(Optional.of(l));
+        Device d = new Device();
+        d.setId("esp32-l2");
+        d.setLinkState(Device.LinkState.BOUND);
+        d.setLockerId(l.getId());
+        d.setOnline(false);
+        d.setLastSeenAt(NOW.minusSeconds(180));
+        jobs.boardOffline(d, NOW);
+        verify(notifications).notifyRoles(eq(Map.of(Role.OWNER, "/owner/iot", Role.STAFF, "/lockers")),
+                eq(Notification.Type.BOARD_OFFLINE), eq("Tủ L-02 mất kết nối"), anyString(), eq(NotificationService.HIGH), anyString());
     }
 }

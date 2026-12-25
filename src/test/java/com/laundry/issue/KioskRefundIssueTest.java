@@ -1,16 +1,24 @@
 package com.laundry.issue;
 
+import com.laundry.assisted.LockerCodeThrottle;
 import com.laundry.common.error.BusinessException;
+import com.laundry.common.error.ErrorCode;
 import com.laundry.machine.MachineRepository;
 import com.laundry.order.Order;
 import com.laundry.order.OrderRepository;
 import com.laundry.security.Actor;
+import com.laundry.user.User;
+import com.laundry.user.UserRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -20,6 +28,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -29,9 +38,30 @@ class KioskRefundIssueTest {
     final IssueReportRepository issues = mock(IssueReportRepository.class);
     final OrderRepository orders = mock(OrderRepository.class);
     final RefundTickets refunds = mock(RefundTickets.class);
+    final UserRepository users = mock(UserRepository.class);
+    final MovableClock clock = new MovableClock();
     final IssueControllers.KioskIssueController controller =
             new IssueControllers.KioskIssueController(issues, mock(MachineRepository.class), orders,
-                    mock(IssueControllers.IssueWorkflow.class), refunds);
+                    mock(IssueControllers.IssueWorkflow.class), refunds, users, new LockerCodeThrottle(clock));
+
+    static final class MovableClock extends Clock {
+        Instant now = Instant.parse("2026-12-25T03:00:00Z");
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
 
     @BeforeEach
     void kiosk() {
@@ -67,6 +97,85 @@ class KioskRefundIssueTest {
         assertThat(saved.getValue().getContactPhone()).isEqualTo("+84900000001");
         verify(refunds).requireNoOpenRequest(order.getId());
         assertThat(created.getReference()).isEqualTo(IssueControllers.reference(saved.getValue().getId()));
+    }
+
+    private static final String MISMATCH = "Số điện thoại không khớp với đơn này. Nhập số đã dùng khi đặt đơn, hoặc gọi nhân viên.";
+
+    private IssueControllers.KioskIssueController.Created send(IssueReport.Category category, String phone, String code) {
+        return controller.create(new IssueControllers.KioskIssueController.CreateBody(category, null, "Máy không chạy", phone, code));
+    }
+
+    private Order walkIn(String code, String phone) {
+        Order order = new Order();
+        order.setCode(code);
+        order.setGuestPhone(phone);
+        when(orders.findByCode(code)).thenReturn(Optional.of(order));
+        return order;
+    }
+
+    /** VO-01: xin hoàn tiền phải đúng số của đơn kiosk; sai thì không tạo phiếu và không lộ đơn đã có phiếu nào. */
+    @Test
+    void refundNeedsThePhoneOfTheWalkInOrder() {
+        when(issues.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        walkIn("27CTP3", "+84900000001");
+        assertThatThrownBy(() -> send(IssueReport.Category.REFUND, "0900000002", "27CTP3"))
+                .isInstanceOf(BusinessException.class).hasMessage(MISMATCH);
+        verify(issues, never()).saveAndFlush(any());
+        verify(refunds, never()).requireNoOpenRequest(any());
+        send(IssueReport.Category.REFUND, "0900 000 001", "27CTP3");
+        verify(issues).saveAndFlush(any());
+    }
+
+    @Test
+    void refundOfAnAccountOrderNeedsTheAccountPhone() {
+        when(issues.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        User user = new User();
+        user.setPhone("+84907654321");
+        when(users.findById(user.getId())).thenReturn(Optional.of(user));
+        walkIn("27CTP3", null).setCustomerId(user.getId());
+        assertThatThrownBy(() -> send(IssueReport.Category.REFUND, "0900000002", "27CTP3")).hasMessage(MISMATCH);
+        send(IssueReport.Category.REFUND, "0907654321", "27CTP3");
+        verify(issues).saveAndFlush(any());
+    }
+
+    @Test
+    void tooManyWrongPhonesLockTheOrderForAWhile() {
+        when(issues.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        walkIn("27CTP3", "+84900000001");
+        walkIn("28CTP3", "+84900000001");
+        for (int i = 1; i < LockerCodeThrottle.MAX_FAILURES; i++) {
+            assertThatThrownBy(() -> send(IssueReport.Category.REFUND, "0900000002", "27CTP3")).hasMessage(MISMATCH);
+        }
+        assertThatThrownBy(() -> send(IssueReport.Category.REFUND, "0900000002", "27CTP3"))
+                .hasMessage("Nhập sai mã đơn hoặc số điện thoại nhiều lần nên mã 27CTP3 tạm khóa. Chờ 10 phút rồi thử lại, hoặc gọi nhân viên.");
+        // Đang khóa thì số đúng cũng bị chặn; đơn khác không bị ảnh hưởng.
+        assertThatThrownBy(() -> send(IssueReport.Category.REFUND, "0900000001", "27CTP3"))
+                .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(ErrorCode.TOO_MANY_REQUESTS);
+        verify(issues, never()).saveAndFlush(any());
+        send(IssueReport.Category.REFUND, "0900000001", "28CTP3");
+        clock.now = clock.now.plus(LockerCodeThrottle.LOCKOUT);
+        send(IssueReport.Category.REFUND, "0900000001", "27CTP3");
+        verify(issues, times(2)).saveAndFlush(any());
+    }
+
+    @Test
+    void refundWithoutAnOrderCodeIsStillTaken() {
+        when(issues.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        send(IssueReport.Category.REFUND, "0900000002", null);
+        verify(issues).saveAndFlush(any());
+    }
+
+    /** VO-02: lỗi thanh toán phải để số, gắn được mã đơn, không đối chiếu số với đơn. */
+    @Test
+    void paymentIssueNeedsAPhoneAndTakesTheOrderCodeWithoutComparingPhones() {
+        when(issues.saveAndFlush(any())).thenAnswer(i -> i.getArgument(0));
+        Order order = walkIn("27CTP3", "+84900000001");
+        assertThatThrownBy(() -> send(IssueReport.Category.PAYMENT, " ", "27CTP3"))
+                .isInstanceOf(BusinessException.class).hasMessage("Để lại số điện thoại để cửa hàng liên hệ về khoản thanh toán");
+        send(IssueReport.Category.PAYMENT, "0900000002", "27ctp3");
+        org.mockito.ArgumentCaptor<IssueReport> saved = org.mockito.ArgumentCaptor.forClass(IssueReport.class);
+        verify(issues).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getOrderId()).isEqualTo(order.getId());
     }
 
     /** UAT E1: cùng quy tắc số điện thoại với đặt máy (Phones.normalize). */

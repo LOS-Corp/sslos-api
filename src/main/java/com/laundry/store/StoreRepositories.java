@@ -27,6 +27,6 @@ interface StoreClosureRepository extends JpaRepository<StoreClosure, UUID> {
     @Query("select c from StoreClosure c where c.endsAt > :from order by c.startsAt")
     List<StoreClosure> upcoming(Instant from);
 
-    @Query("select c from StoreClosure c where c.startsAt < :to and c.endsAt > :from")
+    @Query("select c from StoreClosure c where c.startsAt < :to and c.endsAt > :from order by c.startsAt")
     List<StoreClosure> overlapping(Instant from, Instant to);
 }

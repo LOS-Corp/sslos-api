@@ -2,6 +2,7 @@ package com.laundry.issue;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.laundry.assisted.LockerCodeThrottle;
 import com.laundry.audit.AuditLog;
 import com.laundry.audit.AuditLogRepository;
 import com.laundry.audit.AuditService;
@@ -316,8 +317,7 @@ public final class IssueControllers {
         if (!searching) {
             return issues.findByStatusInAndTargetInAndReporterRoleInAndCategoryInOrderByCreatedAtDesc(filter, targets, reporters, categories, page);
         }
-        String phone = Search.phone(q);
-        return issues.search(filter, targets, reporters, categories, Search.fold(q), phone.matches("\\+?\\d{4,}") ? "%" + phone + "%" : "", page);
+        return issues.search(filter, targets, reporters, categories, Search.code(q), Search.phoneLike(q), page);
     }
 
     private static PageRequest page(int page, int size, int max) {
@@ -414,6 +414,8 @@ public final class IssueControllers {
         private final OrderRepository orders;
         private final IssueWorkflow workflow;
         private final RefundTickets refunds;
+        private final UserRepository users;
+        private final LockerCodeThrottle codeThrottle;
 
         @Getter
         @EqualsAndHashCode
@@ -459,7 +461,8 @@ public final class IssueControllers {
 
         @PostMapping("/api/kiosk/issues")
         @ResponseStatus(HttpStatus.CREATED)
-        @Operation(summary = "Khách báo lỗi tại kiosk (không cần tài khoản); số điện thoại không bắt buộc để được gọi lại")
+        @Operation(summary = "Khách báo lỗi tại kiosk (không cần tài khoản). Số điện thoại bắt buộc với REFUND, PAYMENT;"
+                + " REFUND có mã đơn thì phải đúng số đã đặt đơn, sai nhiều lần thì khóa tạm mã đơn đó (429)")
         @Transactional
         public Created create(@Valid @RequestBody CreateBody body) {
             if (body.getMachineId() != null && !machines.existsById(body.getMachineId())) throw BusinessException.notFound("máy");
@@ -472,11 +475,16 @@ public final class IssueControllers {
             if (body.getCategory() == IssueReport.Category.REFUND && phone == null) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Để lại số điện thoại để cửa hàng liên hệ hoàn tiền");
             }
+            if (body.getCategory() == IssueReport.Category.PAYMENT && phone == null) {
+                throw new BusinessException(ErrorCode.VALIDATION_FAILED, "Để lại số điện thoại để cửa hàng liên hệ về khoản thanh toán");
+            }
             UUID orderId = null;
             if (body.getOrderCode() != null && !body.getOrderCode().isBlank()) {
-                orderId = orders.findByCode(body.getOrderCode().strip().toUpperCase()).map(Order::getId)
+                Order order = orders.findByCode(body.getOrderCode().strip().toUpperCase())
                         .orElseThrow(() -> BusinessException.notFound("đơn"));
+                orderId = order.getId();
                 if (body.getCategory() == IssueReport.Category.REFUND) {
+                    requireOrderPhone(order, phone);
                     orders.lock(orderId);
                     refunds.requireNoOpenRequest(orderId);
                 }
@@ -493,6 +501,22 @@ public final class IssueControllers {
             issues.saveAndFlush(r);
             workflow.announce(r);
             return new Created(r.getId(), reference(r.getId()), r.getTarget());
+        }
+
+        /**
+         * Xin hoàn tiền cho một đơn phải đúng số đã đặt đơn (số khách vãng lai hoặc số của tài khoản), để người nhặt được mã đơn
+         * không xin hoàn thay (VO-01). Đơn không có số nào thì không có gì để so.
+         */
+        private void requireOrderPhone(Order o, String phone) {
+            String account = o.getCustomerId() == null ? null : users.findById(o.getCustomerId()).map(User::getPhone).orElse(null);
+            if (o.getGuestPhone() == null && account == null) return;
+            codeThrottle.checkOrderPhone(o.getCode());
+            if (phone.equals(o.getGuestPhone()) || phone.equals(account)) {
+                codeThrottle.orderSucceeded(null, o.getCode());
+                return;
+            }
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
+                    LockerCodeThrottle.wrongOrderPhone(o.getCode(), codeThrottle.failedOrderPhone(o.getCode())));
         }
     }
 
@@ -528,14 +552,17 @@ public final class IssueControllers {
 
         @GetMapping("/api/staff/issues")
         @Operation(summary = "Ticket gửi cửa hàng, kèm lịch sử xử lý và ghi chú nội bộ. Chủ cửa hàng thấy mọi danh mục; nhân viên chỉ thấy"
-                + " máy, tủ, kiosk. Bỏ trống trạng thái = đang mở và đang xử lý; q = mã yêu cầu, mã đơn hoặc số điện thoại (mọi trạng thái)")
+                + " máy, tủ, kiosk. Bỏ trống trạng thái = đang mở và đang xử lý; q = mã yêu cầu, mã đơn hoặc số điện thoại (mọi trạng thái); category = lọc theo loại trong phần được thấy")
         @Transactional(readOnly = true)
         public PageResponse<IssueView> list(@RequestParam(required = false) List<IssueReport.Status> status,
+                                            @RequestParam(required = false) List<IssueReport.Category> category,
                                             @RequestParam(required = false) String q,
                                             @RequestParam(defaultValue = "0") int page,
                                             @RequestParam(defaultValue = "30") int size) {
+            List<IssueReport.Category> categories = new ArrayList<>(visibleCategories());
+            if (category != null && !category.isEmpty()) categories.retainAll(category);
             Page<IssueReport> result = find(issues, q, status, List.of(IssueReport.Target.STORE),
-                    List.of(IssueReport.ReporterRole.values()), visibleCategories(), page(page, size, 100));
+                    List.of(IssueReport.ReporterRole.values()), categories, page(page, size, 100));
             Map<UUID, IssueView> byId = new HashMap<>();
             for (IssueView v : views.storeViews(result.getContent())) byId.put(v.getId(), v);
             return PageResponse.of(result, r -> byId.get(r.getId()));
@@ -873,7 +900,7 @@ public final class IssueControllers {
             notifications.notifyRole(roles, Notification.Type.CUSTOMER_ISSUE_NEW,
                     "Yêu cầu mới: " + categoryLabel(r.getCategory()), "Mã " + reference(r.getId()) + ": "
                             + shorten(r.getDescription()),
-                    "/customer-issues?status=OPEN", NotificationService.MEDIUM, "issue-new:" + r.getId());
+                    customerIssueLink(r), NotificationService.MEDIUM, "issue-new:" + r.getId());
         }
 
         /**
@@ -883,11 +910,16 @@ public final class IssueControllers {
         private void forwarded(IssueReport r, String note) {
             boolean toAdmin = r.getTarget() == IssueReport.Target.ADMIN;
             String link = toAdmin ? "/admin/support"
-                    : r.getReporterRole() == IssueReport.ReporterRole.CUSTOMER ? "/customer-issues?status=OPEN" : "/support";
+                    : r.getReporterRole() == IssueReport.ReporterRole.CUSTOMER ? customerIssueLink(r) : "/support";
             notifications.notifyRole(Set.of(toAdmin ? Role.ADMIN : Role.OWNER), Notification.Type.TICKET_FORWARDED,
                     (toAdmin ? "Ticket chuyển lên quản trị: " : "Ticket chuyển về cửa hàng: ") + categoryLabel(r.getCategory()),
                     "Mã " + reference(r.getId()) + ". Ghi chú: " + shorten(note), link, NotificationService.MEDIUM,
                     "ticket-forward:" + r.getId() + ":" + r.getVersion());
+        }
+
+        /** Mở đúng yêu cầu ở màn Yêu cầu của khách, dù đang ở trạng thái nào (VC-05). */
+        private static String customerIssueLink(IssueReport r) {
+            return "/customer-issues?q=" + reference(r.getId());
         }
 
         /** Nhãn loại yêu cầu ngắn cho tiêu đề tin; cùng câu chữ với web quản lý. */

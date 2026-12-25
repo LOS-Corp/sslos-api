@@ -78,7 +78,8 @@ class CheckInCodeThrottleTest {
         for (int i = 0; i < 2; i++) message(kiosk, "K6GY94", "0000");
         assertThat(message(kiosk, "K6GY94", "0000")).contains("Còn 1 lần thử");
         assertThat(message(kiosk, "K6GY94", "0000"))
-                .isEqualTo("Nhập sai mã đơn K6GY94 nhiều lần, chờ 10 phút rồi thử lại, hoặc quét QR trên vé.");
+                .isEqualTo("Nhập sai mã đơn hoặc số điện thoại nhiều lần nên mã K6GY94 tạm khóa. "
+                        + "Chờ 10 phút rồi thử lại, quét QR trên vé, hoặc gọi nhân viên.");
     }
 
     /** Đơn tự giặt gõ ở màn tủ: lần thứ năm gõ đúng vẫn tra được ở /lookup, vì màn tủ chỉ tìm đơn giặt hộ. */

@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Limit;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -323,6 +324,21 @@ class DeviceSafetyFlowTest extends OrderFlowTestBase {
         OrderLeg after = legs.findById(l.getId()).get();
         assertThat(after.getStatus()).isEqualTo(OrderLeg.Status.RUNNING);
         assertThat(after.getFinishedAt()).isNull();
+    }
+
+    /** VN-08: lệnh bo từ chối vẫn là yêu cầu dừng của nhân viên; lệnh không gửi được tới bo và lệnh của hệ thống thì không. */
+    @Test
+    void aRefusedStopCountsAsAskedButAnUnsentOneDoesNot() {
+        DeviceCommand unsent = commandRepository.findById(stopCommand(null)).get();
+        unsent.setStatus(DeviceCommand.Status.FAILED);
+        DeviceCommand system = commandRepository.findById(stopCommand(null)).get();
+        system.setSource(DeviceCommand.Source.SYSTEM);
+        em.flush();
+        assertThat(commandRepository.staffStops(BOARD, in(-5), Limit.of(1))).isEmpty();
+        UUID refused = stopCommand(null);
+        ackStop(refused, false);
+        assertThat(commandRepository.staffStops(BOARD, in(-5), Limit.of(1))).extracting(DeviceCommand::getId).containsExactly(refused);
+        assertThat(commandRepository.staffStops(BOARD, in(5), Limit.of(1))).isEmpty();
     }
 
     /** Bản vá SC-26: nhân viên dừng làm khoảng giữ máy rút lại; bo từ chối thì khoảng giữ dài lại đủ cho lượt còn chạy. */

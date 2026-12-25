@@ -4,11 +4,13 @@ import com.laundry.attachment.AttachmentController;
 import com.laundry.attachment.AttachmentService;
 import com.laundry.common.PageResponse;
 import com.laundry.security.Actor;
+import com.laundry.user.UserDtos;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
@@ -149,6 +151,10 @@ public final class WalletControllers {
     @EqualsAndHashCode
     @ToString
     public static final class WithdrawBody {
+        /** Cùng quy tắc với họ tên (VK-05); web khách và app chép lại câu này. */
+        static final String ACCOUNT_NAME_MESSAGE =
+                "Tên chủ tài khoản bắt đầu bằng chữ cái, chỉ gồm chữ, số, khoảng trắng và các dấu . ' -";
+
         /** Bỏ trống được khi {@link #withdrawAll}; WithdrawalService kiểm mức tối thiểu. */
         private final Long amount;
         /** Rút toàn bộ số dư (HT8-05); null như false (client cũ). */
@@ -163,6 +169,7 @@ public final class WalletControllers {
         private final String accountNumber;
         @NotBlank
         @Size(max = 120)
+        @Pattern(regexp = UserDtos.NAME_REGEX, message = ACCOUNT_NAME_MESSAGE)
         private final String accountName;
 
         public WithdrawBody(Long amount, Boolean withdrawAll, String bankBin, String bankName, String accountNumber, String accountName) {

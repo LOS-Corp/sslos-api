@@ -330,7 +330,7 @@ public class LaundryService {
                 "Khách đã đặt giặt hộ " + o.getCode() + ", chưa gửi đồ",
                 (o.getChannel() == Order.Channel.KIOSK ? "Đặt tại kiosk." : "Đặt trên ứng dụng.") + where + " Đã trả "
                         + Money.format(o.getPaidAmount()) + ".",
-                "/service-jobs", NotificationService.INFO, "laundry-new:" + o.getId());
+                "/service-jobs?order=" + o.getId(), NotificationService.INFO, "laundry-new:" + o.getId());
     }
 
     @EventListener
@@ -540,7 +540,7 @@ public class LaundryService {
             notifications.notifyRole(Set.of(Role.STAFF), Notification.Type.LOCKER_OVERDUE_STORE,
                     "Đồ giặt hộ " + o.getCode() + " quá hạn lưu tủ",
                     "Đã quá thời gian lưu miễn phí, đang tính phí " + Money.format(j.getStorageFeePerDay()) + " mỗi ngày.",
-                    "/service-jobs?view=attention", NotificationService.INFO, "overdue:" + o.getId() + ":locker");
+                    "/service-jobs?view=attention&order=" + o.getId(), NotificationService.INFO, "overdue:" + o.getId() + ":locker");
         }
     }
 
@@ -1605,7 +1605,7 @@ public class LaundryService {
         // HT4-10: lúc này nhân viên mới có việc, tin lúc đặt chỉ báo sắp có đồ.
         notifications.notifyRole(Set.of(Role.STAFF), Notification.Type.LAUNDRY_IN_LOCKER_STORE,
                 "Khách đã gửi đồ đơn " + o.getCode() + " vào ngăn " + compartment,
-                "Ra tủ lấy đồ, cân rồi báo giá cho khách.", "/service-jobs", NotificationService.MEDIUM, "laundry-in-locker:" + o.getId());
+                "Ra tủ lấy đồ, cân rồi báo giá cho khách.", "/service-jobs?order=" + o.getId(), NotificationService.MEDIUM, "laundry-in-locker:" + o.getId());
     }
 
     private void markReceived(Order o, LaundryJob j, UUID by) {
