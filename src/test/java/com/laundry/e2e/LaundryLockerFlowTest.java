@@ -234,11 +234,11 @@ class LaundryLockerFlowTest {
         assertThat(used.path("outcome").asString()).isEqualTo("USED");
 
         // Ảnh và tình trạng đồ lúc nhận (lưu ở backend đang cấu hình: đĩa hoặc R2). Ảnh 2,5 MB: quá mặc định 1 MB.
-        byte[] intake = randomBytes(2_500_000);
-        byte[] damage = randomBytes(40_000);
+        byte[] intake = jpegBytes(2_500_000);
+        byte[] damage = jpegBytes(40_000);
         JsonNode p1 = photo(id, "INTAKE_PHOTO", "Toàn bộ đồ lúc nhận", intake);
         JsonNode p2 = photo(id, "DAMAGE_PHOTO", "Vết ố sẵn ở cổ áo sơ mi trắng", damage);
-        JsonNode p3 = photo(id, "ITEM_PHOTO", "Chụp nhầm", randomBytes(1000));
+        JsonNode p3 = photo(id, "ITEM_PHOTO", "Chụp nhầm", jpegBytes(1000));
         assertThat(p2.path("note").asString()).isEqualTo("Vết ố sẵn ở cổ áo sơ mi trắng");
         assertUploadRejected(id, "INTAKE_PHOTO", "application/pdf", 400);
         assertUploadRejected(id, "TRANSFER_PROOF", "image/jpeg", 400);
@@ -282,7 +282,7 @@ class LaundryLockerFlowTest {
                 return "READY".equals(stage(id));
             }
         }, "READY");
-        photo(id, "RETURN_PHOTO", "Đồ sạch đã gấp, cất ngăn trả", randomBytes(30_000));
+        photo(id, "RETURN_PHOTO", "Đồ sạch đã gấp, cất ngăn trả", jpegBytes(30_000));
         assertThat(order(id).path("laundry").path("photos").size()).isEqualTo(3);
         String pickupTicket = ticket(order(id), "PICK_UP");
         assertThat(pickupTicket).isNotBlank();
@@ -657,7 +657,7 @@ class LaundryLockerFlowTest {
     static void assertUploadRejected(String id, String purpose, String contentType, int status) throws Exception {
         try {
             api.upload("/api/staff/laundry-jobs/" + id + "/photos", Api.bearer(owner), Map.of("purpose", purpose),
-                    "x.bin", contentType, randomBytes(100));
+                    "x.bin", contentType, jpegBytes(100));
             throw new IllegalStateException("upload should be rejected");
         } catch (AssertionError expected) {
             assertThat(api.lastStatus).as(expected.getMessage()).isEqualTo(status);
@@ -674,6 +674,15 @@ class LaundryLockerFlowTest {
                     : api.bytes("/api/laundry/orders/" + orderId + "/photos/" + photoId, Api.bearer(token));
         }
         return null;
+    }
+
+    /** Nội dung ngẫu nhiên có chữ ký JPEG: máy chủ kiểm đầu tệp (TC-01). */
+    static byte[] jpegBytes(int n) {
+        byte[] b = randomBytes(n);
+        b[0] = (byte) 0xFF;
+        b[1] = (byte) 0xD8;
+        b[2] = (byte) 0xFF;
+        return b;
     }
 
     static byte[] randomBytes(int n) {

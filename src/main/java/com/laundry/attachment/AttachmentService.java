@@ -15,6 +15,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -93,6 +94,13 @@ public class AttachmentService {
         } catch (IOException e) {
             throw new UncheckedIOException("Cannot read upload", e);
         }
+        // Lưu loại theo nội dung, không theo đuôi tệp trình duyệt gửi (TC-01).
+        contentType = detectType(bytes);
+        if (contentType == null || !(imagesOnly ? IMAGE_TYPES : CONTENT_TYPES).contains(contentType)) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED, imagesOnly
+                    ? "Tệp này không phải ảnh JPEG, PNG hoặc WebP. Vui lòng chọn ảnh khác"
+                    : "Tệp này không phải ảnh JPEG, PNG, WebP hoặc PDF. Vui lòng chọn tệp khác");
+        }
         UUID id = UUID.randomUUID();
         String key = ownerType.toLowerCase() + "/" + LocalDate.now() + "/" + id;
         primary.put(key, bytes, contentType);
@@ -118,6 +126,16 @@ public class AttachmentService {
         a.setSha256(sha256(bytes));
         a.setUploadedBy(Actor.userIdOrNull());
         return repository.saveAndFlush(a);
+    }
+
+    /** Loại tệp theo chữ ký đầu tệp; null khi không phải loại nào đang nhận. */
+    static String detectType(byte[] bytes) {
+        String head = new String(bytes, 0, Math.min(bytes.length, 12), StandardCharsets.ISO_8859_1);
+        if (head.startsWith("\u00FF\u00D8\u00FF")) return "image/jpeg";
+        if (head.startsWith("\u0089PNG\r\n\u001A\n")) return "image/png";
+        if (head.startsWith("RIFF") && head.startsWith("WEBP", 8)) return "image/webp";
+        if (head.startsWith("%PDF-")) return "application/pdf";
+        return null;
     }
 
     public Attachment get(UUID id) {

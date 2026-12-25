@@ -16,7 +16,9 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -49,8 +51,55 @@ class AttachmentServiceTest {
         return new AttachmentService(repo, List.of(storages), type);
     }
 
+    /** Tệp JPEG: chữ ký đầu tệp rồi tới {@code content}. */
     static MockMultipartFile image(byte[] content) {
-        return new MockMultipartFile("file", "a.jpg", "image/jpeg", content);
+        return file("image/jpeg", jpeg(content));
+    }
+
+    static byte[] jpeg(byte[] content) {
+        return bytes("FFD8FF", content);
+    }
+
+    static byte[] bytes(String hex, byte[] content) {
+        byte[] head = HexFormat.of().parseHex(hex);
+        byte[] all = Arrays.copyOf(head, head.length + content.length);
+        System.arraycopy(content, 0, all, head.length, content.length);
+        return all;
+    }
+
+    static MockMultipartFile file(String type, byte[] content) {
+        return new MockMultipartFile("file", "a.jpg", type, content);
+    }
+
+    private String stored(MockMultipartFile f, boolean imagesOnly) {
+        return service("local", new LocalFileStorage(dir.toString()))
+                .store("LAUNDRY_JOB", UUID.randomUUID(), "INTAKE_PHOTO", null, f, imagesOnly).getContentType();
+    }
+
+    /** TC-01: tệp chữ đổi đuôi .jpg bị từ chối, không lưu gì. */
+    @Test
+    void aTextFileRenamedToAnImageIsRefused() {
+        FakeR2 r2 = new FakeR2();
+        AttachmentService s = service("r2", r2);
+        for (byte[] content : List.of("day la tep chu 123".getBytes(), new byte[]{(byte) 0xFF, (byte) 0xD8}, "RIFF1234WAVE".getBytes())) {
+            assertThatThrownBy(() -> s.store("LAUNDRY_JOB", UUID.randomUUID(), "INTAKE_PHOTO", null, file("image/jpeg", content), true))
+                    .isInstanceOf(BusinessException.class).hasMessage("Tệp này không phải ảnh JPEG, PNG hoặc WebP. Vui lòng chọn ảnh khác");
+        }
+        assertThatThrownBy(() -> s.store("FOUND_ITEM", UUID.randomUUID(), "ITEM_PHOTO", file("application/pdf", "abc".getBytes())))
+                .isInstanceOf(BusinessException.class).hasMessage("Tệp này không phải ảnh JPEG, PNG, WebP hoặc PDF. Vui lòng chọn tệp khác");
+        assertThat(r2.objects).isEmpty();
+    }
+
+    /** Loại lưu theo nội dung: ảnh PNG / WebP mang đuôi .jpg vẫn nhận và mở đúng; PDF đổi đuôi thành ảnh thì không qua chỗ chỉ nhận ảnh. */
+    @Test
+    void theStoredTypeFollowsTheContent() {
+        byte[] none = new byte[0];
+        byte[] pdf = "%PDF-1.7".getBytes();
+        assertThat(stored(image(none), true)).isEqualTo("image/jpeg");
+        assertThat(stored(file("image/jpeg", bytes("89504E470D0A1A0A", none)), true)).isEqualTo("image/png");
+        assertThat(stored(file("image/jpeg", "RIFF1234WEBPVP8 ".getBytes()), true)).isEqualTo("image/webp");
+        assertThat(stored(file("application/pdf", pdf), false)).isEqualTo("application/pdf");
+        assertThatThrownBy(() -> stored(file("image/jpeg", pdf), true)).isInstanceOf(BusinessException.class);
     }
 
     @Test
@@ -63,7 +112,7 @@ class AttachmentServiceTest {
         assertThat(a.getStorageKey()).startsWith("laundry_job/");
         assertThat(a.getSha256()).hasSize(64);
         try (InputStream in = s.open(a)) {
-            assertThat(in.readAllBytes()).isEqualTo(content);
+            assertThat(in.readAllBytes()).isEqualTo(jpeg(content));
         }
         assertThat(s.directUrl(a)).isNull();
     }
@@ -103,7 +152,7 @@ class AttachmentServiceTest {
     @Test
     void laundryPhotosRejectPdfAndBadPurpose() {
         AttachmentService s = service("local", new LocalFileStorage(dir.toString()));
-        MockMultipartFile pdf = new MockMultipartFile("file", "a.pdf", "application/pdf", new byte[]{1});
+        MockMultipartFile pdf = new MockMultipartFile("file", "a.pdf", "application/pdf", "%PDF-1.7".getBytes());
         assertThatThrownBy(new ThrowingCallable() {
             @Override
             public void call() throws Throwable {
