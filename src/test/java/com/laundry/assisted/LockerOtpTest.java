@@ -219,9 +219,13 @@ class LockerOtpTest {
     }
 
     private void wrongOtp(String code) {
+        wrongOtp(code, ErrorCode.NOT_FOUND);
+    }
+
+    private void wrongOtp(String code, ErrorCode expected) {
         assertThatThrownBy(() -> service.scan(kiosk, null, null, null, code))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("ã mở tủ")
-                .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.NOT_FOUND);
+                .extracting(e -> ((BusinessException) e).code()).isEqualTo(expected);
     }
 
     @Test
@@ -238,7 +242,7 @@ class LockerOtpTest {
     void fiveWrongCodesLockTheKioskButQrStillWorks() {
         for (int i = 0; i < LockerCodeThrottle.MAX_FAILURES - 1; i++) wrongOtp();
         verify(codeAlert, never()).otpLocked(any());
-        wrongOtp();
+        wrongOtp(wrong(), ErrorCode.TOO_MANY_REQUESTS); // lần làm khóa đã là lỗi khóa (T9-01)
         verify(codeAlert).otpLocked(kiosk);
         String right = qr.lockerOtp(ticket.getId(), 0);
         assertThatThrownBy(() -> service.scan(kiosk, null, null, null, right))
@@ -254,6 +258,12 @@ class LockerOtpTest {
                 .hasMessageContaining("Còn 4 lần thử")
                 .extracting(e -> ((BusinessException) e).code()).isEqualTo(ErrorCode.NOT_FOUND);
         assertThat(service.scan(kiosk, null, "ABC234", "1234", null).getOrder()).isSameAs(order);
+        // Mã đơn sai lần thứ năm ở màn tủ: lỗi khóa ngay ở lần đó.
+        for (int i = 0; i < LockerCodeThrottle.MAX_FAILURES; i++) {
+            ErrorCode expected = i < LockerCodeThrottle.MAX_FAILURES - 1 ? ErrorCode.NOT_FOUND : ErrorCode.TOO_MANY_REQUESTS;
+            assertThatThrownBy(() -> service.scan(kiosk, null, "ABC234", "0000", null))
+                    .extracting(e -> ((BusinessException) e).code()).isEqualTo(expected);
+        }
         // Quét QR không bị chặn; kiosk khác không bị ảnh hưởng.
         assertThat(service.scan(kiosk, qr.lockerTicketToken(ticket.getId()), null, null, null).getOrder()).isSameAs(order);
         assertThat(service.scan(UUID.randomUUID(), null, null, null, right).getOrder()).isSameAs(order);
@@ -272,7 +282,7 @@ class LockerOtpTest {
         wrongOtp(code);
         wrongOtp(other);
         verify(codeAlert, never()).otpLocked(any());
-        wrongOtp(code);
+        wrongOtp(code, ErrorCode.TOO_MANY_REQUESTS);
         verify(codeAlert).otpLocked(kiosk);
     }
 

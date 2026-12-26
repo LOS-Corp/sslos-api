@@ -515,8 +515,7 @@ public final class IssueControllers {
                 codeThrottle.orderSucceeded(null, o.getCode());
                 return;
             }
-            throw new BusinessException(ErrorCode.VALIDATION_FAILED,
-                    LockerCodeThrottle.wrongOrderPhone(o.getCode(), codeThrottle.failedOrderPhone(o.getCode())));
+            throw LockerCodeThrottle.wrongOrderPhone(o.getCode(), codeThrottle.failedOrderPhone(o.getCode()));
         }
     }
 

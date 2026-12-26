@@ -23,6 +23,7 @@ import java.util.UUID;
  *       đơn cũng tính vào bộ đếm này (VO-01).</li>
  * </ul>
  * Sai {@link #MAX_FAILURES} lần trong {@link #WINDOW} thì khóa {@link #LOCKOUT}; quét QR không bị chặn vì mã QR không đoán được.
+ * Lần sai vừa làm khóa đã trả {@link ErrorCode#TOO_MANY_REQUESTS} như các lần sau, để kiosk báo tạm khóa ngay ở lần đó (T9-01).
  * Tra đúng thì xóa đếm. Khởi động lại ứng dụng thì mất đếm: chấp nhận được, vì kẻ đoán mã vẫn chỉ thử được vài lần mỗi lần
  * khởi động.
  */
@@ -88,10 +89,11 @@ public class LockerCodeThrottle {
         if (kioskId != null) kiosks.remove(kioskId);
     }
 
-    /** Câu báo sai mã mở tủ, theo số lần thử còn lại {@link #failed} trả về. */
-    public static String wrongOtp(int left) {
-        return left > 0 ? "Mã mở tủ không đúng hoặc đã hết hạn. Còn " + left + " lần thử. Bạn cũng có thể quét QR trên vé."
-                : otpLocked(LOCKOUT.toMinutes());
+    /** Lỗi sai mã mở tủ, theo số lần thử còn lại {@link #failed} trả về; hết lần thử là lỗi khóa. */
+    public static BusinessException wrongOtp(int left) {
+        return left > 0 ? new BusinessException(ErrorCode.NOT_FOUND,
+                "Mã mở tủ không đúng hoặc đã hết hạn. Còn " + left + " lần thử. Bạn cũng có thể quét QR trên vé.")
+                : new BusinessException(ErrorCode.TOO_MANY_REQUESTS, otpLocked(LOCKOUT.toMinutes()));
     }
 
     private static String otpLocked(long minutes) {
@@ -146,10 +148,11 @@ public class LockerCodeThrottle {
         if (orderCode != null) orderCodes.remove(codeKey(orderCode));
     }
 
-    /** Câu báo sai mã đơn / 4 số cuối, theo số lần thử còn lại. */
-    public static String wrongOrder(String orderCode, int left) {
-        return left > 0 ? "Mã đơn hoặc 4 số cuối điện thoại không đúng. Còn " + left + " lần thử. Bạn cũng có thể quét QR trên vé."
-                : orderLocked(orderCode, LOCKOUT.toMinutes());
+    /** Lỗi sai mã đơn / 4 số cuối, theo số lần thử còn lại; hết lần thử là lỗi khóa. */
+    public static BusinessException wrongOrder(String orderCode, int left) {
+        return left > 0 ? new BusinessException(ErrorCode.NOT_FOUND,
+                "Mã đơn hoặc 4 số cuối điện thoại không đúng. Còn " + left + " lần thử. Bạn cũng có thể quét QR trên vé.")
+                : new BusinessException(ErrorCode.TOO_MANY_REQUESTS, orderLocked(orderCode, LOCKOUT.toMinutes()));
     }
 
     private static String orderLocked(String orderCode, long minutes) {
@@ -175,10 +178,11 @@ public class LockerCodeThrottle {
         return count(orderCodes.computeIfAbsent(codeKey(orderCode), k -> new State()));
     }
 
-    /** Câu báo sai số điện thoại của đơn, theo số lần thử còn lại. */
-    public static String wrongOrderPhone(String orderCode, int left) {
-        return left > 0 ? "Số điện thoại không khớp với đơn này. Nhập số đã dùng khi đặt đơn, hoặc gọi nhân viên."
-                : orderPhoneLocked(orderCode, LOCKOUT.toMinutes());
+    /** Lỗi sai số điện thoại của đơn, theo số lần thử còn lại; hết lần thử là lỗi khóa. */
+    public static BusinessException wrongOrderPhone(String orderCode, int left) {
+        return left > 0 ? new BusinessException(ErrorCode.VALIDATION_FAILED,
+                "Số điện thoại không khớp với đơn này. Nhập số đã dùng khi đặt đơn, hoặc gọi nhân viên.")
+                : new BusinessException(ErrorCode.TOO_MANY_REQUESTS, orderPhoneLocked(orderCode, LOCKOUT.toMinutes()));
     }
 
     private static String orderPhoneLocked(String orderCode, long minutes) {

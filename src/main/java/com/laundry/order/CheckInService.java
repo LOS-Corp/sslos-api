@@ -160,8 +160,7 @@ public class CheckInService {
             o = lookup(qrToken, code, phoneLast4);
         } catch (BusinessException e) {
             if (e.code() == ErrorCode.NOT_FOUND) {
-                throw new BusinessException(ErrorCode.NOT_FOUND,
-                        LockerCodeThrottle.wrongOrder(code, codeThrottle.failedAtCheckIn(kioskId, code, phoneLast4)));
+                throw LockerCodeThrottle.wrongOrder(code, codeThrottle.failedAtCheckIn(kioskId, code, phoneLast4));
             }
             if (e.code() == ErrorCode.LAUNDRY_ORDER) {
                 codeThrottle.orderSucceeded(kioskId, code); // đúng mã và số điện thoại, chỉ là đơn giặt hộ

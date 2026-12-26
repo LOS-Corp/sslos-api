@@ -147,7 +147,8 @@ class KioskRefundIssueTest {
             assertThatThrownBy(() -> send(IssueReport.Category.REFUND, "0900000002", "27CTP3")).hasMessage(MISMATCH);
         }
         assertThatThrownBy(() -> send(IssueReport.Category.REFUND, "0900000002", "27CTP3"))
-                .hasMessage("Nhập sai mã đơn hoặc số điện thoại nhiều lần nên mã 27CTP3 tạm khóa. Chờ 10 phút rồi thử lại, hoặc gọi nhân viên.");
+                .hasMessage("Nhập sai mã đơn hoặc số điện thoại nhiều lần nên mã 27CTP3 tạm khóa. Chờ 10 phút rồi thử lại, hoặc gọi nhân viên.")
+                .extracting("code").isEqualTo(ErrorCode.TOO_MANY_REQUESTS);
         // Đang khóa thì số đúng cũng bị chặn; đơn khác không bị ảnh hưởng.
         assertThatThrownBy(() -> send(IssueReport.Category.REFUND, "0900000001", "27CTP3"))
                 .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(ErrorCode.TOO_MANY_REQUESTS);

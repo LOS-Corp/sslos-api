@@ -610,12 +610,11 @@ public class LaundryService {
         } catch (BusinessException e) {
             if (typed && e.code() == ErrorCode.NOT_FOUND) {
                 if (!typedOtp) {
-                    throw new BusinessException(ErrorCode.NOT_FOUND, LockerCodeThrottle.wrongOrder(orderCode,
-                            codeThrottle.failedAtLocker(kioskId, orderCode, phoneLast4)));
+                    throw LockerCodeThrottle.wrongOrder(orderCode, codeThrottle.failedAtLocker(kioskId, orderCode, phoneLast4));
                 }
                 int left = codeThrottle.failed(kioskId, otp);
                 if (left == 0) codeAlert.otpLocked(kioskId);
-                throw new BusinessException(ErrorCode.NOT_FOUND, LockerCodeThrottle.wrongOtp(left));
+                throw LockerCodeThrottle.wrongOtp(left);
             }
             throw e;
         }

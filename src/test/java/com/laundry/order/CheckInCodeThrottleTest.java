@@ -59,7 +59,8 @@ class CheckInCodeThrottleTest {
 
     @Test
     void theSixthTryOfOneOrderIsBlockedOnEveryKioskButItsQrWorks() {
-        for (int i = 0; i < 5; i++) refused(kiosk, "K6GY94", "000" + i, ErrorCode.NOT_FOUND);
+        for (int i = 0; i < 4; i++) refused(kiosk, "K6GY94", "000" + i, ErrorCode.NOT_FOUND);
+        refused(kiosk, "K6GY94", "0004", ErrorCode.TOO_MANY_REQUESTS); // lần làm khóa đã là lỗi khóa (T9-01)
         refused(kiosk, "K6GY94", "4567", ErrorCode.TOO_MANY_REQUESTS);
         refused(UUID.randomUUID(), "k6gy94 ", "4567", ErrorCode.TOO_MANY_REQUESTS);
         assertThat(checkIn.find(kiosk, "ve", null, null)).isSameAs(o);
@@ -67,7 +68,8 @@ class CheckInCodeThrottleTest {
 
     @Test
     void wrongTriesOfOneOrderNeverBlockAnotherOrder() {
-        for (int i = 0; i < 5; i++) refused(kiosk, "ABC234", "4567", ErrorCode.NOT_FOUND);
+        for (int i = 0; i < 4; i++) refused(kiosk, "ABC234", "4567", ErrorCode.NOT_FOUND);
+        refused(kiosk, "ABC234", "4567", ErrorCode.TOO_MANY_REQUESTS);
         refused(kiosk, "ABC234", "4567", ErrorCode.TOO_MANY_REQUESTS);
         assertThat(checkIn.find(kiosk, null, "K6GY94", "4567")).isSameAs(o);
     }
@@ -115,7 +117,15 @@ class CheckInCodeThrottleTest {
             throttle.failedAtLocker(kiosk, "k6gy94", "0000");
             refused(kiosk, "K6GY94", "0000", ErrorCode.NOT_FOUND);
         }
-        refused(kiosk, "K6GY94", "0000", ErrorCode.NOT_FOUND);
+        refused(kiosk, "K6GY94", "0000", ErrorCode.TOO_MANY_REQUESTS);
         refused(kiosk, "K6GY94", "4567", ErrorCode.TOO_MANY_REQUESTS);
+    }
+
+    /** Lần thứ năm sai ở màn tủ làm khóa; tra tiếp cùng mã ở /lookup cũng phải trả lỗi khóa, không trả "không đúng". */
+    @Test
+    void theLockingTryIsALockErrorOnBothPaths() {
+        for (int i = 0; i < 4; i++) refused(kiosk, "K6GY94", "0000", ErrorCode.NOT_FOUND);
+        assertThat(throttle.failedAtLocker(kiosk, "K6GY94", "0000")).isZero();
+        refused(kiosk, "K6GY94", "0000", ErrorCode.TOO_MANY_REQUESTS);
     }
 }
