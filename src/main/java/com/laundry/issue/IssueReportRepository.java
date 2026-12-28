@@ -28,6 +28,8 @@ public interface IssueReportRepository extends JpaRepository<IssueReport, UUID> 
     /** Yêu cầu một danh mục của một đơn, mới trước. */
     List<IssueReport> findByOrderIdAndCategoryOrderByCreatedAtDesc(UUID orderId, IssueReport.Category category);
 
+    List<IssueReport> findByOrderIdInAndCategoryOrderByCreatedAtDesc(Collection<UUID> orderIds, IssueReport.Category category);
+
     /** Đơn gắn với phiếu, không nạp phiếu: để khóa đơn trước khi khóa phiếu. */
     @Query("select r.orderId from IssueReport r where r.id = :id")
     Optional<UUID> orderIdOf(UUID id);

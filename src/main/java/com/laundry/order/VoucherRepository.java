@@ -23,6 +23,8 @@ public interface VoucherRepository extends JpaRepository<Voucher, UUID> {
 
     Optional<Voucher> findBySourceOrderId(UUID sourceOrderId);
 
+    List<Voucher> findBySourceOrderIdIn(java.util.Collection<UUID> sourceOrderIds);
+
     boolean existsByCode(String code);
 
     List<Voucher> findByCustomerIdOrderByIssuedAtDesc(UUID customerId);

@@ -9,17 +9,21 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.ToString;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /** Dữ liệu giặt hộ của một đơn, gắn vào {@code OrderView.laundry}. */
@@ -237,84 +241,166 @@ public class LaundryViews {
         }
     }
 
+    /** Vé tủ trong danh sách của nhân viên: phần của {@link TicketView} mà danh sách hiện. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class TicketRow {
+        private final boolean active;
+        private final LockerAssignment.Purpose purpose;
+        private final String compartment;
+
+        public TicketRow(boolean active, LockerAssignment.Purpose purpose, String compartment) {
+            this.active = active;
+            this.purpose = purpose;
+            this.compartment = compartment;
+        }
+    }
+
+    /** Một dòng trong danh sách của nhân viên: cùng tên và giá trị với {@link LaundryView}, chỉ các trường danh sách hiện. */
+    @Getter
+    @EqualsAndHashCode
+    @ToString
+    public static final class LaundryRow {
+        private final LaundryJob.Stage stage;
+        private final String acceptedByName;
+        private final Instant droppedOffAt;
+        private final Instant dueAt;
+        private final List<TicketRow> tickets;
+
+        public LaundryRow(LaundryJob.Stage stage, String acceptedByName, Instant droppedOffAt, Instant dueAt, List<TicketRow> tickets) {
+            this.stage = stage;
+            this.acceptedByName = acceptedByName;
+            this.droppedOffAt = droppedOffAt;
+            this.dueAt = dueAt;
+            this.tickets = tickets;
+        }
+    }
+
+    /** Dòng danh sách theo mã đơn, đọc vé, ngăn và người tiếp nhận một lần cho cả trang. */
+    @Transactional(readOnly = true)
+    public Map<UUID, LaundryRow> rows(List<LaundryJob> list) {
+        Map<UUID, List<LockerAssignment>> ticketsOf = new HashMap<>();
+        Set<UUID> compartmentIds = new HashSet<>();
+        for (LockerAssignment a : assignments.findByOrderIdInOrderByCreatedAt(list.stream().map(LaundryJob::getOrderId).toList())) {
+            ticketsOf.computeIfAbsent(a.getOrderId(), k -> new ArrayList<>()).add(a);
+            compartmentIds.add(a.getCompartmentId());
+        }
+        Map<UUID, String> labels = allocator.labels(compartmentIds);
+        Map<UUID, String> names = names(list);
+        Map<UUID, LaundryRow> result = new HashMap<>();
+        for (LaundryJob j : list) {
+            List<TicketRow> tickets = new ArrayList<>();
+            for (LockerAssignment a : ticketsOf.getOrDefault(j.getOrderId(), List.of())) {
+                tickets.add(new TicketRow(a.isActive(), a.getPurpose(), labels.get(a.getCompartmentId())));
+            }
+            result.put(j.getOrderId(), new LaundryRow(j.getStage(), names.get(j.getAcceptedBy()), j.getDroppedOffAt(), j.getDueAt(), tickets));
+        }
+        return result;
+    }
+
     /**
      * @param withTickets kèm nội dung QR của vé (chỉ chủ đơn)
      * @param withStaffNote kèm ghi chú nội bộ của nhân viên
      */
     @Transactional(readOnly = true)
     public LaundryView view(UUID orderId, boolean withTickets, boolean withStaffNote) {
-        Optional<LaundryJob> foundJob = jobs.findById(orderId);
-        if (!foundJob.isPresent()) return null;
-        LaundryJob j = foundJob.get();
-        String itemSql = "select line_type, description, quantity, unit_price, amount from laundry_job_items\n"
-                + "where order_id = ? order by created_at, id\n";
-        List<ItemView> items = jdbc.query(itemSql, new RowMapper<ItemView>() {
-            @Override
-            public ItemView mapRow(ResultSet rs, int rowNum) throws SQLException {
-                String type = rs.getString(1);
-                String description = rs.getString(2);
-                BigDecimal quantity = rs.getBigDecimal(3);
-                long unitPrice = rs.getLong(4);
-                long amount = rs.getLong(5);
-                return new ItemView(type, description, quantity, unitPrice, amount);
-            }
-        }, orderId);
-        List<LockerAssignment> assignmentList = assignments.findByOrderIdOrderByCreatedAt(orderId);
-        List<TicketView> tickets = new ArrayList<>();
-        for (LockerAssignment a : assignmentList) {
-            String compartment = allocator.place(a.getCompartmentId()).label();
-            String token = withTickets && a.isActive() ? qr.lockerTicketToken(a.getId()) : null;
-            String otp = withTickets && a.isActive() ? qr.lockerOtpOf(a.getId(), a.getOtpHash()) : null;
-            Optional<com.laundry.locker.LockerCompartment> comp = compartments.findById(a.getCompartmentId());
-            boolean known = comp.isPresent() && comp.get().getStateUpdatedAt() != null;
-            tickets.add(new TicketView(a.getId(), a.getPurpose(), compartment,
-                    a.getValidFrom(), a.getValidUntil(), a.isActive(), a.getUsedAt(),
-                    token, a.getOpenCount(),
-                    a.getLastOpenedAt(),
-                    known ? comp.get().getDoorClosed() : null, known ? comp.get().getUnlocked() : null,
-                    known ? comp.get().getStateUpdatedAt() : null, otp));
-        }
-        String acceptedByName = null;
-        if (j.getAcceptedBy() != null) {
-            Optional<User> acceptedBy = users.findById(j.getAcceptedBy());
-            if (acceptedBy.isPresent()) {
-                acceptedByName = acceptedBy.get().getFullName();
-            }
-        }
-        return new LaundryView(j.getStage(), j.getProcessingStep(), j.isExpress(), j.isIroningRequested(),
-                j.getCustomerNote(), j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(),
-                j.getMeasuredWeightKg(), j.getBillableWeightKg(), j.getPricePerKg(), j.getExpressSurchargePercent(), j.getExpressFeeAmount(),
-                j.getMinimumAmount(), j.getQuotedAmount(), j.getDueAt(), j.getReadyAt(), j.getFreeStorageUntil(),
-                j.getStorageFeePerDay(), j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
-                withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),
-                acceptedByName,
-                items, tickets, photos(orderId), machineRuns(orderId),
-                withStaffNote ? Long.valueOf(j.getVersion()) : null, withStaffNote ? j.getAcceptedBy() : null);
+        return views(List.of(orderId), withTickets, withStaffNote).get(orderId);
     }
 
-    private List<MachineRunView> machineRuns(UUID orderId) {
-        List<LaundryMachineRun> runList = runs.findByOrderIdOrderByCreatedAt(orderId);
-        List<MachineRunView> result = new ArrayList<>();
+    /** Như {@link #view} cho nhiều đơn, theo mã đơn; đơn không phải giặt hộ thì không có trong kết quả. */
+    @Transactional(readOnly = true)
+    public Map<UUID, LaundryView> views(Collection<UUID> orderIds, boolean withTickets, boolean withStaffNote) {
+        Map<UUID, LaundryView> result = new HashMap<>();
+        if (orderIds.isEmpty()) return result;
+        List<LaundryJob> list = jobs.findAllById(orderIds);
+        if (list.isEmpty()) return result;
+        List<UUID> ids = list.stream().map(LaundryJob::getOrderId).toList();
+        Map<UUID, List<ItemView>> items = items(ids);
+        Map<UUID, List<TicketView>> tickets = tickets(ids, withTickets);
+        Map<UUID, List<PhotoView>> photos = photos(ids);
+        Map<UUID, List<MachineRunView>> machineRuns = machineRuns(ids);
+        Map<UUID, String> names = names(list);
+        for (LaundryJob j : list) {
+            UUID id = j.getOrderId();
+            result.put(id, new LaundryView(j.getStage(), j.getProcessingStep(), j.isExpress(), j.isIroningRequested(),
+                    j.getCustomerNote(), j.getDropOffDeadlineAt(), j.getDroppedOffAt(), j.getReceivedAt(),
+                    j.getMeasuredWeightKg(), j.getBillableWeightKg(), j.getPricePerKg(), j.getExpressSurchargePercent(), j.getExpressFeeAmount(),
+                    j.getMinimumAmount(), j.getQuotedAmount(), j.getDueAt(), j.getReadyAt(), j.getFreeStorageUntil(),
+                    j.getStorageFeePerDay(), j.getStorageFeeAmount(), j.getPickedUpAt(), j.getComplaintDeadlineAt(),
+                    withStaffNote ? j.getStaffNote() : null, j.getConditionNote(), j.getAcceptedAt(),
+                    names.get(j.getAcceptedBy()),
+                    items.getOrDefault(id, List.of()), tickets.getOrDefault(id, List.of()), photos.getOrDefault(id, List.of()),
+                    machineRuns.getOrDefault(id, List.of()),
+                    withStaffNote ? Long.valueOf(j.getVersion()) : null, withStaffNote ? j.getAcceptedBy() : null));
+        }
+        return result;
+    }
+
+    /** Tên người tiếp nhận, theo mã tài khoản. */
+    private Map<UUID, String> names(List<LaundryJob> list) {
+        Map<UUID, String> names = new HashMap<>();
+        for (User u : users.findAllWithRoles(list.stream().map(LaundryJob::getAcceptedBy).filter(Objects::nonNull).distinct().toList())) {
+            names.put(u.getId(), u.getFullName());
+        }
+        return names;
+    }
+
+    private Map<UUID, List<ItemView>> items(List<UUID> orderIds) {
+        Map<UUID, List<ItemView>> result = new HashMap<>();
+        String sql = "select order_id, line_type, description, quantity, unit_price, amount from laundry_job_items\n"
+                + "where order_id in (" + String.join(",", Collections.nCopies(orderIds.size(), "?")) + ") order by created_at, id\n";
+        jdbc.query(sql, (RowCallbackHandler) rs -> result.computeIfAbsent(rs.getObject(1, UUID.class), k -> new ArrayList<>())
+                .add(new ItemView(rs.getString(2), rs.getString(3), rs.getBigDecimal(4), rs.getLong(5), rs.getLong(6))), orderIds.toArray());
+        return result;
+    }
+
+    private Map<UUID, List<TicketView>> tickets(List<UUID> orderIds, boolean withTickets) {
+        List<LockerAssignment> list = assignments.findByOrderIdInOrderByCreatedAt(orderIds);
+        Set<UUID> compartmentIds = new HashSet<>();
+        for (LockerAssignment a : list) compartmentIds.add(a.getCompartmentId());
+        Map<UUID, String> labels = allocator.labels(compartmentIds);
+        Map<UUID, com.laundry.locker.LockerCompartment> doors = new HashMap<>();
+        for (com.laundry.locker.LockerCompartment c : compartments.findAllById(compartmentIds)) {
+            if (c.getStateUpdatedAt() != null) doors.put(c.getId(), c);
+        }
+        Map<UUID, List<TicketView>> result = new HashMap<>();
+        for (LockerAssignment a : list) {
+            String token = withTickets && a.isActive() ? qr.lockerTicketToken(a.getId()) : null;
+            String otp = withTickets && a.isActive() ? qr.lockerOtpOf(a.getId(), a.getOtpHash()) : null;
+            com.laundry.locker.LockerCompartment door = doors.get(a.getCompartmentId());
+            result.computeIfAbsent(a.getOrderId(), k -> new ArrayList<>()).add(new TicketView(a.getId(), a.getPurpose(),
+                    labels.get(a.getCompartmentId()), a.getValidFrom(), a.getValidUntil(), a.isActive(), a.getUsedAt(),
+                    token, a.getOpenCount(), a.getLastOpenedAt(),
+                    door == null ? null : door.getDoorClosed(), door == null ? null : door.getUnlocked(),
+                    door == null ? null : door.getStateUpdatedAt(), otp));
+        }
+        return result;
+    }
+
+    private Map<UUID, List<MachineRunView>> machineRuns(List<UUID> orderIds) {
+        List<LaundryMachineRun> runList = runs.findByOrderIdInOrderByCreatedAt(orderIds);
+        Map<UUID, Machine> used = new HashMap<>();
+        for (Machine m : machines.findAllById(runList.stream().map(LaundryMachineRun::getMachineId).distinct().toList())) {
+            used.put(m.getId(), m);
+        }
+        Map<UUID, List<MachineRunView>> result = new HashMap<>();
         for (LaundryMachineRun r : runList) {
-            Optional<Machine> foundMachine = machines.findById(r.getMachineId());
-            Machine m = null;
-            if (foundMachine.isPresent()) {
-                m = foundMachine.get();
-            }
-            result.add(new MachineRunView(r.getId(), r.getStep(), r.getMachineId(), m == null ? "?" : m.getCode(),
+            Machine m = used.get(r.getMachineId());
+            result.computeIfAbsent(r.getOrderId(), k -> new ArrayList<>()).add(new MachineRunView(r.getId(), r.getStep(), r.getMachineId(),
+                    m == null ? "?" : m.getCode(),
                     m == null ? null : m.getDisplayName(), m == null ? null : m.getCapacityKg(), r.getStatus(), r.getCycleMinutes(), r.getAuthorizedUntil(),
                     r.getStartedAt(), r.getExpectedEndAt(), r.getFinishedAt(), r.getFailureReason()));
         }
         return result;
     }
 
-    private List<PhotoView> photos(UUID orderId) {
-        List<Attachment> all = attachments.of(LaundryPhotoService.OWNER_TYPE, orderId);
-        List<PhotoView> result = new ArrayList<>();
-        for (Attachment a : all) {
+    private Map<UUID, List<PhotoView>> photos(List<UUID> orderIds) {
+        Map<UUID, List<PhotoView>> result = new HashMap<>();
+        for (Attachment a : attachments.of(LaundryPhotoService.OWNER_TYPE, orderIds)) {
             if (LaundryPhotoService.PURPOSES.contains(a.getPurpose())) {
-                result.add(new PhotoView(a.getId(), a.getPurpose(), a.getNote(), a.getContentType(), a.getCreatedAt(),
-                        attachments.directUrl(a)));
+                result.computeIfAbsent(a.getOwnerId(), k -> new ArrayList<>()).add(new PhotoView(a.getId(), a.getPurpose(), a.getNote(),
+                        a.getContentType(), a.getCreatedAt(), attachments.directUrl(a)));
             }
         }
         return result;

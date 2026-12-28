@@ -19,8 +19,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Công cụ dùng chung của module đơn: khóa lịch, ảnh chụp lịch, giữ / nhả / chuyển khoảng giữ máy. */
@@ -41,18 +45,52 @@ public class BookingSupport {
      * đã hoạt động lại rồi sau đó ngừng vì việc khác thì không còn tính là đang giữ.
      */
     public Instant faultHoldUntil(OrderLeg leg) {
-        if (!leg.notStarted()) return null;
-        com.laundry.machine.Machine m = em.find(com.laundry.machine.Machine.class, leg.getMachineId());
-        if (m == null || m.inService() || !faultHeld(leg)) return null;
-        return FaultHold.until(reservation(leg).getStartsAt());
+        return faultHolds(List.of(leg)).get(leg.getId());
+    }
+
+    /** Như {@link #faultHoldUntil} cho nhiều lượt, theo mã lượt; lượt không giữ thì không có trong kết quả. */
+    public Map<UUID, Instant> faultHolds(Collection<OrderLeg> list) {
+        List<OrderLeg> stopped = new ArrayList<>();
+        for (OrderLeg leg : list) {
+            if (!leg.notStarted()) continue;
+            com.laundry.machine.Machine m = em.find(com.laundry.machine.Machine.class, leg.getMachineId());
+            if (m != null && !m.inService()) stopped.add(leg);
+        }
+        Set<UUID> held = faultHeld(stopped);
+        Map<UUID, Instant> result = new HashMap<>();
+        for (OrderLeg leg : stopped) {
+            if (held.contains(leg.getId())) result.put(leg.getId(), FaultHold.until(reservation(leg).getStartsAt()));
+        }
+        return result;
     }
 
     /** Lần gần nhất ghi về lỗi của máy này ở lượt là "giữ đơn", chưa có "máy hoạt động lại". Không xét máy lúc này ra sao. */
     boolean faultHeld(OrderLeg leg) {
-        List<String> last = jdbc.getJdbcTemplate().queryForList("select event_type from order_events where order_id = ?"
-                        + " and event_type in (?, ?) and data->>'legNo' = ? and data->>'machineId' = ? order by id desc limit 1", String.class,
-                leg.getOrderId(), FaultHold.HELD, FaultHold.OVER, String.valueOf(leg.getLegNo()), leg.getMachineId().toString());
-        return !last.isEmpty() && FaultHold.HELD.equals(last.get(0));
+        return faultHeld(List.of(leg)).contains(leg.getId());
+    }
+
+    private Set<UUID> faultHeld(Collection<OrderLeg> list) {
+        Set<UUID> result = new HashSet<>();
+        if (list.isEmpty()) return result;
+        Set<String> held = new HashSet<>();
+        String sql = "select distinct on (order_id, data->>'legNo', data->>'machineId')\n"
+                + "       order_id, data->>'legNo', data->>'machineId', event_type from order_events\n"
+                + "where order_id in (:orders) and event_type in (:types)\n"
+                + "order by order_id, data->>'legNo', data->>'machineId', id desc\n";
+        MapSqlParameterSource p = new MapSqlParameterSource("orders", list.stream().map(OrderLeg::getOrderId).distinct().toList())
+                .addValue("types", List.of(FaultHold.HELD, FaultHold.OVER));
+        jdbc.query(sql, p, (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+            if (FaultHold.HELD.equals(rs.getString(4))) held.add(rs.getString(1) + "/" + rs.getString(2) + "/" + rs.getString(3));
+        });
+        for (OrderLeg leg : list) {
+            if (held.contains(leg.getOrderId() + "/" + leg.getLegNo() + "/" + leg.getMachineId())) result.add(leg.getId());
+        }
+        return result;
+    }
+
+    /** Đọc sẵn khoảng giữ máy của nhiều lượt một lần: trong cùng giao dịch, {@link #reservation} sau đó không đọc lại từng cái. */
+    void loadReservations(Collection<OrderLeg> list) {
+        reservations.findAllById(list.stream().map(OrderLeg::getReservationId).toList());
     }
 
     /** Nhắc lịch tới giờ gửi thì làm gì: gửi, chờ (chưa biết đơn còn hay mất), hay bỏ. */
@@ -75,13 +113,22 @@ public class BookingSupport {
     /** Câu cho khách khi lượt đang được giữ vì máy lỗi; null = không giữ. */
     public String faultHoldNote(Order o, OrderLeg leg, String machineCode) {
         Instant until = faultHoldUntil(leg);
+        return until == null ? null : faultHoldNote(o, leg, legs(o.getId()), until, machineCode);
+    }
+
+    /** Như trên khi đã có sẵn mọi lượt của đơn và mốc giữ ({@link #faultHolds}). */
+    String faultHoldNote(Order o, OrderLeg leg, List<OrderLeg> all, Instant until, String machineCode) {
         if (until == null) return null;
-        return FaultHold.note(machineCode, comboDryer(o, leg) && washRan(o), until, clock.instant());
+        return FaultHold.note(machineCode, comboDryer(o, leg) && washRan(all), until, clock.instant());
     }
 
     /** Đơn giặt + sấy mà lượt giặt đã chạy hoặc đã kết thúc: mất máy sấy thì chỉ mất lượt sấy. */
     boolean washRan(Order o) {
-        for (OrderLeg l : legs(o.getId())) {
+        return washRan(legs(o.getId()));
+    }
+
+    private static boolean washRan(List<OrderLeg> all) {
+        for (OrderLeg l : all) {
             if (l.getLegNo() == 1) return !l.notStarted() && l.getStatus() != OrderLeg.Status.CANCELLED;
         }
         return false;

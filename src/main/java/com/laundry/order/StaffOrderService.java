@@ -314,14 +314,9 @@ public class StaffOrderService {
         return o;
     }
 
-    /** Chặng số legNo của đơn, đã khóa. */
+    /** Chặng số legNo của đơn, khóa thẳng (không đọc thường trước): tránh 409 khi bo vừa ghi giờ xong của lượt (F10, KIO-18). */
     private OrderLeg leg(Order o, int legNo) {
-        OrderLeg match = findLeg(o, legNo);
-        Optional<OrderLeg> locked = legs.lock(match.getId());
-        if (!locked.isPresent()) {
-            throw BusinessException.notFound("chặng");
-        }
-        return locked.get();
+        return legs.lockByOrderAndLegNo(o.getId(), legNo).orElseThrow(() -> BusinessException.notFound("chặng"));
     }
 
     /** Chặng số legNo của đơn (không khóa); không có thì báo không tìm thấy. */

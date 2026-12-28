@@ -24,7 +24,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -113,9 +116,24 @@ public class FoundItemLocker {
 
     /** Ngăn khách mở được ở kiosk ("L-02-1"); null khi món ở kệ, đang cất hoặc đã xử lý xong. */
     String readyCompartment(FoundItem f) {
-        if (f.getStatus() != FoundItem.Status.STORED || f.getLockerStoredAt() == null) return null;
-        LockerAssignment a = holding(f);
-        return a == null ? null : label(a);
+        return readyCompartments(List.of(f)).get(f.getId());
+    }
+
+    /** Như {@link #readyCompartment} cho nhiều món, theo mã món: đọc ngăn một lần. */
+    Map<UUID, String> readyCompartments(Collection<FoundItem> list) {
+        List<FoundItem> stored = list.stream().filter(f -> f.getStatus() == FoundItem.Status.STORED && f.getLockerStoredAt() != null
+                && f.getLockerAssignmentId() != null).toList();
+        Map<UUID, UUID> compartments = new HashMap<>();
+        for (LockerAssignment a : assignments.findAllById(stored.stream().map(FoundItem::getLockerAssignmentId).toList())) {
+            if (a.isActive()) compartments.put(a.getId(), a.getCompartmentId());
+        }
+        Map<UUID, String> labels = allocator.labels(compartments.values());
+        Map<UUID, String> result = new HashMap<>();
+        for (FoundItem f : stored) {
+            String label = labels.get(compartments.get(f.getLockerAssignmentId()));
+            if (label != null) result.put(f.getId(), label);
+        }
+        return result;
     }
 
     /** Món của đơn đang nằm trong tủ chờ khách mở; null khi không có (mỗi đơn nhiều nhất một ngăn). */

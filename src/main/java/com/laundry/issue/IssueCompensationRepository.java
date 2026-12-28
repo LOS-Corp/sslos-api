@@ -16,9 +16,16 @@ public interface IssueCompensationRepository extends JpaRepository<IssueCompensa
 
     boolean existsByIssueId(UUID issueId);
 
-    /** Các khoản đã hoàn / bồi thường của một đơn, cũ trước. */
-    @Query("select c from IssueCompensation c, IssueReport r where r.id = c.issueId and r.orderId = :orderId order by c.decidedAt")
-    List<IssueCompensation> findByOrderId(UUID orderId);
+    interface OfOrder {
+        UUID getOrderId();
+
+        IssueCompensation getCompensation();
+    }
+
+    /** Các khoản đã hoàn / bồi thường của nhiều đơn, cũ trước. */
+    @Query("select r.orderId as orderId, c as compensation from IssueCompensation c, IssueReport r"
+            + " where r.id = c.issueId and r.orderId in :orderIds order by c.decidedAt")
+    List<OfOrder> findByOrderIds(Collection<UUID> orderIds);
 
     /** Đã hoàn / bồi thường cho một đơn qua các phiếu khác (một đơn có thể có nhiều phiếu). */
     @Query("select coalesce(sum(c.amount), 0) from IssueCompensation c, IssueReport r where r.id = c.issueId and r.orderId = :orderId")

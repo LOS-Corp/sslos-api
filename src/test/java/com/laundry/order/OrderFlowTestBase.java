@@ -1,5 +1,9 @@
 package com.laundry.order;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.laundry.device.DeviceCommandService;
 import com.laundry.machine.Machine;
 import com.laundry.machine.MachineRepository;
@@ -8,6 +12,7 @@ import com.laundry.machine.MachineReservationRepository;
 import com.laundry.user.User;
 import com.laundry.user.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,7 +23,12 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -84,6 +94,12 @@ abstract class OrderFlowTestBase {
         when(devices.isOnline(any())).thenAnswer(i -> ownMachines.contains(i.<UUID>getArgument(0)));
         when(devices.link(any())).thenAnswer(i -> ownMachines.contains(i.<UUID>getArgument(0))
                 ? DeviceCommandService.Link.ONLINE : DeviceCommandService.Link.LOST);
+        // Đọc gộp theo đúng những gì từng test đặt cho link().
+        org.mockito.Mockito.doAnswer(i -> {
+            Map<UUID, DeviceCommandService.Link> links = new HashMap<>();
+            for (UUID id : i.<Collection<UUID>>getArgument(0)) links.put(id, devices.link(id));
+            return links;
+        }).when(devices).links(any());
     }
 
     UUID anotherCustomer() {
@@ -151,5 +167,34 @@ abstract class OrderFlowTestBase {
     Boolean violation(Order o) {
         orders.flush();
         return jdbc.queryForObject("select counts_as_violation from orders where id = ?", Boolean.class, o.getId());
+    }
+
+    /** Các câu SQL chạy trong {@code work}, của cả Hibernate lẫn JdbcTemplate, đọc qua log DEBUG của chúng. */
+    static List<String> sqlOf(Runnable work) {
+        ListAppender<ILoggingEvent> log = new ListAppender<>();
+        log.start();
+        List<Logger> loggers = List.of((Logger) LoggerFactory.getLogger("org.hibernate.SQL"),
+                (Logger) LoggerFactory.getLogger(JdbcTemplate.class));
+        List<Level> before = new ArrayList<>();
+        for (Logger l : loggers) {
+            before.add(l.getLevel());
+            l.setLevel(Level.DEBUG);
+            l.addAppender(log);
+        }
+        try {
+            work.run();
+        } finally {
+            for (int i = 0; i < loggers.size(); i++) {
+                loggers.get(i).detachAppender(log);
+                loggers.get(i).setLevel(before.get(i));
+            }
+        }
+        // JdbcTemplate ghi hai dòng cho một câu có tham số ("Executing prepared SQL query", "... statement [...]").
+        List<String> sql = new ArrayList<>();
+        for (ILoggingEvent e : log.list) {
+            if (e.getLoggerName().equals("org.hibernate.SQL") || e.getFormattedMessage().contains("[")) sql.add(e.getFormattedMessage());
+        }
+        if (sql.isEmpty()) throw new AssertionError("không đếm được câu SQL nào");
+        return sql;
     }
 }

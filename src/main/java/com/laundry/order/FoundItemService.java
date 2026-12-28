@@ -493,19 +493,26 @@ public class FoundItemService {
 
     @Transactional(readOnly = true)
     public List<CustomerView> ofOrder(UUID orderId) {
+        return ofOrders(List.of(orderId)).getOrDefault(orderId, List.of());
+    }
+
+    /** Như {@link #ofOrder} cho nhiều đơn, theo mã đơn; đơn không có món nào thì không có trong kết quả. */
+    @Transactional(readOnly = true)
+    public Map<UUID, List<CustomerView>> ofOrders(Collection<UUID> orderIds) {
         List<FoundItem> list = new ArrayList<>();
-        for (FoundItem f : items.findByOrderIdOrderByFoundAt(orderId)) {
+        for (FoundItem f : items.findByOrderIdInOrderByFoundAt(orderIds)) {
             if (f.getStatus() != FoundItem.Status.DISPOSED) {
                 list.add(f);
             }
         }
-        if (list.isEmpty()) return List.of();
+        if (list.isEmpty()) return Map.of();
         Map<UUID, String> codes = machineCodes(list);
-        List<CustomerView> out = new ArrayList<>();
+        Map<UUID, String> compartments = locker.readyCompartments(list);
+        Map<UUID, List<CustomerView>> out = new HashMap<>();
         for (FoundItem f : list) {
-            out.add(new CustomerView(f.getId(), f.getStatus(), f.getDescription(),
+            out.computeIfAbsent(f.getOrderId(), k -> new ArrayList<>()).add(new CustomerView(f.getId(), f.getStatus(), f.getDescription(),
                     codes.get(f.getMachineId()), f.getFoundAt(), f.getDisposeAfter(), f.getReturnedAt(),
-                    locker.readyCompartment(f)));
+                    compartments.get(f.getId())));
         }
         return out;
     }

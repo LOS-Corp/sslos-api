@@ -331,8 +331,8 @@ class LockerOtpTest {
         LaundryJob job = new LaundryJob();
         job.setOrderId(order.getId());
         job.setStage(LaundryJob.Stage.READY);
-        when(jobs.findById(order.getId())).thenReturn(Optional.of(job));
-        when(assignments.findByOrderIdOrderByCreatedAt(order.getId())).thenReturn(List.of(ticket));
+        when(jobs.findAllById(List.of(order.getId()))).thenReturn(List.of(job));
+        when(assignments.findByOrderIdInOrderByCreatedAt(List.of(order.getId()))).thenReturn(List.of(ticket));
         LaundryViews views = new LaundryViews(jobs, assignments, allocator, qr, mock(JdbcTemplate.class),
                 mock(com.laundry.attachment.AttachmentService.class), mock(UserRepository.class),
                 mock(LaundryMachineRunRepository.class), mock(com.laundry.machine.MachineRepository.class),

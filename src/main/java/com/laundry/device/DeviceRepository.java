@@ -15,6 +15,8 @@ public interface DeviceRepository extends JpaRepository<Device, String> {
 
     Optional<Device> findByMachineId(UUID machineId);
 
+    List<Device> findByMachineIdIn(java.util.Collection<UUID> machineIds);
+
     Optional<Device> findByLockerId(UUID lockerId);
 
     long countByLinkState(Device.LinkState state);

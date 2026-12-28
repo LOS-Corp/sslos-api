@@ -52,6 +52,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -296,11 +297,27 @@ public class VoucherService {
      */
     @Transactional(readOnly = true)
     public boolean rewardable(Order o) {
-        if (o.getService() == Order.Service.LAUNDRY || !o.isOpen()) return false;
-        Voucher existing = vouchers.findBySourceOrderId(o.getId()).orElse(null);
-        if (existing != null && existing.getStatus() == Voucher.Status.REVOKED) return false;
-        if (existing == null && !store.settings().isCheckoutRewardEnabled()) return false;
-        return foundItems.findByOrderIdOrderByFoundAt(o.getId()).isEmpty();
+        return rewardable(List.of(o)).contains(o.getId());
+    }
+
+    /** Như {@link #rewardable(Order)} cho nhiều đơn: mã các đơn được thưởng. */
+    @Transactional(readOnly = true)
+    public Set<UUID> rewardable(Collection<Order> list) {
+        Set<UUID> result = new HashSet<>();
+        for (Order o : list) {
+            if (o.getService() != Order.Service.LAUNDRY && o.isOpen()) result.add(o.getId());
+        }
+        if (result.isEmpty()) return result;
+        Map<UUID, Voucher> bySource = new HashMap<>();
+        for (Voucher v : vouchers.findBySourceOrderIdIn(result)) bySource.put(v.getSourceOrderId(), v);
+        boolean enabled = store.settings().isCheckoutRewardEnabled();
+        result.removeIf(id -> {
+            Voucher existing = bySource.get(id);
+            return existing == null ? !enabled : existing.getStatus() == Voucher.Status.REVOKED;
+        });
+        if (result.isEmpty()) return result;
+        for (FoundItem f : foundItems.findByOrderIdInOrderByFoundAt(new ArrayList<>(result))) result.remove(f.getOrderId());
+        return result;
     }
 
     /**
@@ -698,6 +715,20 @@ public class VoucherService {
             return null;
         }
         return display(found.get().getCode());
+    }
+
+    /** Như {@link #codeOf(Order)} cho nhiều đơn, theo mã đơn; đơn không dùng mã thì không có trong kết quả. */
+    @Transactional(readOnly = true)
+    public Map<UUID, String> codesOf(Collection<Order> list) {
+        // Đọc gộp trước: trong cùng giao dịch, codeOf sau đó không đọc lại từng mã.
+        vouchers.findAllById(list.stream().map(Order::getVoucherId).filter(Objects::nonNull).distinct().toList());
+        promotions.load(list.stream().map(Order::getPromotionId).filter(Objects::nonNull).distinct().toList());
+        Map<UUID, String> result = new HashMap<>();
+        for (Order o : list) {
+            String code = codeOf(o);
+            if (code != null) result.put(o.getId(), code);
+        }
+        return result;
     }
 
     /** "SACH7K3Q9X" → "SACH-7K3Q9X". */

@@ -150,6 +150,11 @@ public class AttachmentService {
         return repository.findByOwnerTypeAndOwnerIdOrderByCreatedAt(ownerType, ownerId);
     }
 
+    /** Như {@link #of(String, UUID)} cho nhiều đối tượng. */
+    public List<Attachment> of(String ownerType, java.util.Collection<UUID> ownerIds) {
+        return repository.findByOwnerTypeAndOwnerIdInOrderByCreatedAt(ownerType, ownerIds);
+    }
+
     /** Tệp phải thuộc đúng đối tượng (ví dụ chứng từ của đúng yêu cầu rút). */
     public void requireOwned(UUID attachmentId, String ownerType, UUID ownerId) {
         Attachment a = get(attachmentId);

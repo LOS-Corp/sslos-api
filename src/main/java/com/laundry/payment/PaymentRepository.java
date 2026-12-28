@@ -11,7 +11,7 @@ import java.util.UUID;
 
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
-    List<Payment> findByOrderIdOrderByReceivedAt(UUID orderId);
+    List<Payment> findByOrderIdInOrderByReceivedAt(java.util.Collection<UUID> orderIds);
 
     @Query("select p from Payment p where p.orderId = :orderId and p.paymentIntentId = :intentId\n"
             + "  and p.status = com.laundry.payment.Payment.Status.CAPTURED\n")

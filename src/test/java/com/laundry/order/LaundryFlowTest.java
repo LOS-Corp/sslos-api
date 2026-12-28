@@ -937,6 +937,79 @@ class LaundryFlowTest extends OrderFlowTestBase {
         assertThat(views.kiosk(r.getOrder()).getTrackToken()).isNotBlank();
     }
 
+    /** Lô 10 (F1): dòng danh sách gọn của nhân viên phải cho đúng giá trị mà màn chi tiết của cùng đơn trả. */
+    @Test
+    void aStaffListRowSaysTheSameAsTheDetail() {
+        moreCompartments();
+        Order waiting = paidOrder();
+        Order accepted = paidOrder();
+        received(accepted);
+        Order guest = paidOrder();
+        guest.setChannel(Order.Channel.KIOSK);
+        guest.setKioskId(kiosk);
+        guest.setCustomerId(null);
+        guest.setGuestPhone("+84901234567");
+        orders.saveAndFlush(guest);
+        Order cancelled = paidOrder();
+        booking.cancelByCustomer(customer, cancelled.getId());
+        Order returned = ready("7", 1);
+
+        String phone = users.findById(customer).get().getPhone();
+        java.util.Map<UUID, Object> seen = new java.util.HashMap<>();
+        for (String q : List.of(phone, guest.getCode())) {
+            em.flush();
+            em.clear();
+            for (var row : staffApi.list(null, q, 0, 30).getItems()) {
+                var detail = staffApi.get(row.getOrder().getId());
+                seen.put(row.getOrder().getId(), row);
+                assertThat(row.getOrder().getCode()).isEqualTo(detail.getOrder().getCode());
+                assertThat(row.getOrder().getStatus()).isEqualTo(detail.getOrder().getStatus());
+                assertThat(row.getOrder().getCustomer()).isEqualTo(detail.getOrder().getCustomer());
+                assertThat(row.getOrder().getPaidAmount()).isEqualTo(detail.getOrder().getPaidAmount());
+                assertThat(row.getOrder().getTotalAmount()).isEqualTo(detail.getOrder().getTotalAmount());
+                assertThat(row.getLaundry().getStage()).isEqualTo(detail.getLaundry().getStage());
+                assertThat(row.getLaundry().getAcceptedByName()).isEqualTo(detail.getLaundry().getAcceptedByName());
+                assertThat(row.getLaundry().getDroppedOffAt()).isEqualTo(detail.getLaundry().getDroppedOffAt());
+                assertThat(row.getLaundry().getDueAt()).isEqualTo(detail.getLaundry().getDueAt());
+                assertThat(row.getLaundry().getTickets().stream()
+                        .map(t -> t.isActive() + " " + t.getPurpose() + " " + t.getCompartment()).toList())
+                        .isEqualTo(detail.getLaundry().getTickets().stream()
+                                .map(t -> t.isActive() + " " + t.getPurpose() + " " + t.getCompartment()).toList());
+            }
+        }
+        assertThat(seen).containsOnlyKeys(waiting.getId(), accepted.getId(), guest.getId(), cancelled.getId(), returned.getId());
+        // Dữ liệu trên thật sự có đủ các trường hợp cần so.
+        var returnedRow = staffApi.get(returned.getId());
+        assertThat(returnedRow.getLaundry().getTickets()).hasSize(2);
+        assertThat(returnedRow.getLaundry().getAcceptedByName()).isEqualTo("Khách G1");
+        assertThat(returnedRow.getOrder().getPaidAmount()).isEqualTo(60_000);
+        assertThat(staffApi.get(guest.getId()).getOrder().getCustomer().isRegistered()).isFalse();
+    }
+
+    /** Lô 10 (F1): số câu SQL của một lần đọc danh sách không tăng theo số đơn. */
+    @Test
+    void theStaffListReadsAPageWithAFixedNumberOfQueries() {
+        moreCompartments();
+        String phone = users.findById(customer).get().getPhone();
+        for (int i = 0; i < 2; i++) received(paidOrder());
+        int two = queriesOfList(phone, 2);
+        assertThat(two).as("số câu SQL của một trang").isLessThanOrEqualTo(8);
+        for (int i = 0; i < 4; i++) received(paidOrder());
+        assertThat(queriesOfList(phone, 6)).as("6 đơn so với 2 đơn (%d câu)", two).isEqualTo(two);
+    }
+
+    private void moreCompartments() {
+        for (int no = 3; no <= 8; no++) {
+            jdbc.update("insert into locker_compartments (locker_id, compartment_no) values (?, ?)", lockerId, no);
+        }
+    }
+
+    private int queriesOfList(String q, int rows) {
+        em.flush();
+        em.clear();
+        return sqlOf(() -> assertThat(staffApi.list(null, q, 0, rows).getItems()).hasSize(rows)).size();
+    }
+
     @Test
     void theSelfServiceScannerRecognisesLaundryTickets() {
         Order o = paidOrder();

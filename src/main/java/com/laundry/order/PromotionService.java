@@ -158,6 +158,11 @@ public class PromotionService {
         return true;
     }
 
+    /** Đọc sẵn nhiều khuyến mãi một lần: trong cùng giao dịch, {@link #codeOf} sau đó không đọc lại từng cái. */
+    void load(java.util.Collection<UUID> promotionIds) {
+        promotions.findAllById(promotionIds);
+    }
+
     /** Mã hiển thị (null nếu không có). */
     @Transactional(readOnly = true)
     public String codeOf(UUID promotionId) {

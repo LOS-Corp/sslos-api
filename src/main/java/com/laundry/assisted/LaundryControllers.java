@@ -50,11 +50,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.function.Function;
 
 /** API giặt hộ qua tủ locker cho khách, kiosk, nhân viên và chủ cửa hàng. */
 public final class LaundryControllers {
@@ -509,6 +509,42 @@ public final class LaundryControllers {
             }
         }
 
+        /** Phần đơn của một dòng danh sách: cùng tên và giá trị với {@link OrderViews.OrderView}. */
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class OrderRow {
+            private final UUID id;
+            private final String code;
+            private final Order.Status status;
+            private final OrderViews.CustomerView customer;
+            private final long paidAmount;
+            private final long totalAmount;
+
+            public OrderRow(UUID id, String code, Order.Status status, OrderViews.CustomerView customer, long paidAmount, long totalAmount) {
+                this.id = id;
+                this.code = code;
+                this.status = status;
+                this.customer = customer;
+                this.paidAmount = paidAmount;
+                this.totalAmount = totalAmount;
+            }
+        }
+
+        /** Một dòng danh sách, chỉ các trường danh sách hiện; đủ dữ liệu của đơn thì đọc GET /api/staff/laundry-jobs/{orderId}. */
+        @Getter
+        @EqualsAndHashCode
+        @ToString
+        public static final class JobRow {
+            private final OrderRow order;
+            private final LaundryViews.LaundryRow laundry;
+
+            public JobRow(OrderRow order, LaundryViews.LaundryRow laundry) {
+                this.order = order;
+                this.laundry = laundry;
+            }
+        }
+
         @Getter
         @EqualsAndHashCode
         @ToString
@@ -561,8 +597,10 @@ public final class LaundryControllers {
         }
 
         @GetMapping("/api/staff/laundry-jobs")
-        @Operation(summary = "Đơn giặt hộ, lọc theo giai đoạn (bỏ trống = mọi đơn); q = mã đơn hoặc số điện thoại khách, đúng 4 chữ số là 4 số cuối")
-        public PageResponse<JobView> list(@RequestParam(required = false) List<LaundryJob.Stage> stage,
+        @Operation(summary = "Đơn giặt hộ, lọc theo giai đoạn (bỏ trống = mọi đơn); q = mã đơn hoặc số điện thoại khách, đúng 4 chữ số là 4 số cuối. "
+                + "Mỗi dòng chỉ có các trường danh sách hiện")
+        @Transactional(readOnly = true)
+        public PageResponse<JobRow> list(@RequestParam(required = false) List<LaundryJob.Stage> stage,
                                           @RequestParam(required = false) String q,
                                           @RequestParam(defaultValue = "0") int page,
                                           @RequestParam(defaultValue = "30") int size) {
@@ -571,12 +609,15 @@ public final class LaundryControllers {
             Page<LaundryJob> result = q != null && !q.isBlank()
                     ? jobs.search(everyStage ? EnumSet.allOf(LaundryJob.Stage.class) : stage, Search.code(q), Search.phoneLike(q), req)
                     : everyStage ? jobs.findAllByOrderByCreatedAtDesc(req) : jobs.findByStageInOrderByCreatedAtDesc(stage, req);
-            return PageResponse.of(result, new Function<LaundryJob, JobView>() {
-                @Override
-                public JobView apply(LaundryJob j) {
-                    return StaffLaundryController.this.job(j.getOrderId());
-                }
-            });
+            Map<UUID, LaundryViews.LaundryRow> laundryRows = laundryViews.rows(result.getContent());
+            List<Order> found = orders.findAllById(laundryRows.keySet());
+            Map<UUID, OrderViews.CustomerView> customers = views.customers(found);
+            Map<UUID, OrderRow> orderRows = new HashMap<>();
+            for (Order o : found) {
+                orderRows.put(o.getId(), new OrderRow(o.getId(), o.getCode(), o.getStatus(), customers.get(o.getId()),
+                        o.getPaidAmount(), o.getTotalAmount()));
+            }
+            return PageResponse.of(result, j -> new JobRow(orderRows.get(j.getOrderId()), laundryRows.get(j.getOrderId())));
         }
 
         @GetMapping("/api/staff/laundry-jobs/attention")

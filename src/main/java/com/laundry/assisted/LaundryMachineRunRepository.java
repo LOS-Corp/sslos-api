@@ -21,6 +21,8 @@ public interface LaundryMachineRunRepository extends JpaRepository<LaundryMachin
 
     List<LaundryMachineRun> findByOrderIdOrderByCreatedAt(UUID orderId);
 
+    List<LaundryMachineRun> findByOrderIdInOrderByCreatedAt(java.util.Collection<UUID> orderIds);
+
     boolean existsByOrderIdAndStepAndStatus(UUID orderId, LaundryJob.Step step, LaundryMachineRun.Status status);
 
     List<LaundryMachineRun> findByOrderIdAndStatusIn(UUID orderId, Collection<LaundryMachineRun.Status> statuses);

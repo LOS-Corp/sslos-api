@@ -1,5 +1,9 @@
 package com.laundry.attachment;
 
+import com.laundry.common.error.BusinessException;
+import com.laundry.common.error.ErrorCode;
+import com.laundry.security.Actor;
+import com.laundry.security.Role;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.EqualsAndHashCode;
@@ -23,7 +27,10 @@ import org.springframework.web.multipart.MultipartFile;
 import java.time.Instant;
 import java.util.UUID;
 
-/** Nhân viên / chủ cửa hàng tải ảnh kiểm đồ, ảnh đồ bỏ quên, chứng từ chuyển khoản. */
+/**
+ * Tệp đính kèm chung, chỉ cho Chủ cửa hàng: tệp mở theo id gồm cả chứng từ hoàn tiền và rút ví. Ảnh đồ giặt hộ và biên lai
+ * rút ví của khách có đường riêng, tự kiểm quyền rồi gọi {@link #stream}.
+ */
 @RestController
 @RequiredArgsConstructor
 @Tag(name = "Tệp đính kèm")
@@ -66,16 +73,23 @@ public class AttachmentController {
 
     @PostMapping(value = "/api/staff/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "Tải tệp lên (ảnh ≤ 10 MB hoặc PDF) cho một đối tượng")
+    @Operation(summary = "Chủ cửa hàng tải tệp lên (ảnh ≤ 10 MB hoặc PDF) cho một đối tượng")
     public AttachmentView upload(@RequestParam String ownerType, @RequestParam UUID ownerId,
                                  @RequestParam String purpose, @RequestParam MultipartFile file) {
+        requireOwner();
         Attachment a = service.store(ownerType, ownerId, purpose, file);
         return AttachmentView.of(a, service.directUrl(a));
     }
 
     @GetMapping("/api/staff/attachments/{id}")
+    @Operation(summary = "Chủ cửa hàng mở một tệp đã lưu (chứng từ hoàn tiền, bồi thường, rút ví)")
     public ResponseEntity<Resource> download(@PathVariable UUID id) {
+        requireOwner();
         return stream(service, service.get(id));
+    }
+
+    private static void requireOwner() {
+        if (!Actor.user().has(Role.OWNER)) throw new BusinessException(ErrorCode.FORBIDDEN);
     }
 
     /** Trả nội dung tệp (đĩa hoặc R2) qua API, đã kiểm quyền ở tầng gọi. */

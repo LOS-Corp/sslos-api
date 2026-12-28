@@ -210,10 +210,23 @@ public class DeviceCommandService {
     public static final java.time.Duration RECONNECT_GRACE = java.time.Duration.ofMinutes(2);
 
     public Link link(UUID machineId) {
-        if (isOnline(machineId)) return Link.ONLINE;
-        Optional<Device> found = devices.findByMachineId(machineId);
-        if (!found.isPresent() || found.get().getLinkState() != Device.LinkState.BOUND) return Link.LOST;
-        Instant seen = found.get().getLastSeenAt();
+        return link(devices.findByMachineId(machineId).orElse(null));
+    }
+
+    /** Như {@link #link(UUID)} cho nhiều máy: đọc bo một lần. */
+    public Map<UUID, Link> links(java.util.Collection<UUID> machineIds) {
+        Map<UUID, Link> result = new java.util.HashMap<>();
+        if (machineIds.isEmpty()) return result;
+        for (UUID id : machineIds) result.put(id, link((Device) null));
+        for (Device d : devices.findByMachineIdIn(machineIds)) result.put(d.getMachineId(), link(d));
+        return result;
+    }
+
+    /** {@code d}: bo gắn máy, null = máy chưa gắn bo. */
+    private Link link(Device d) {
+        if (d == null || d.getLinkState() != Device.LinkState.BOUND) return Link.LOST;
+        if (hub.isConnected(d.getId())) return Link.ONLINE;
+        Instant seen = d.getLastSeenAt();
         boolean recent = seen != null && seen.isAfter(clock.instant().minus(RECONNECT_GRACE));
         return recent || hub.settling(RECONNECT_GRACE) ? Link.RECONNECTING : Link.LOST;
     }

@@ -42,6 +42,8 @@ public interface FoundItemRepository extends JpaRepository<FoundItem, UUID> {
 
     List<FoundItem> findByOrderIdOrderByFoundAt(UUID orderId);
 
+    List<FoundItem> findByOrderIdInOrderByFoundAt(java.util.Collection<UUID> orderIds);
+
     List<FoundItem> findByStatus(FoundItem.Status status);
 
     long countByStatus(FoundItem.Status status);

@@ -33,7 +33,7 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
     @Query("select i.orderId from PaymentIntent i where i.id = :id")
     Optional<UUID> orderIdOf(UUID id);
 
-    List<PaymentIntent> findByOrderIdOrderByCreatedAt(UUID orderId);
+    List<PaymentIntent> findByOrderIdInOrderByCreatedAt(java.util.Collection<UUID> orderIds);
 
     @Query("select i from PaymentIntent i where i.orderId = :orderId\n"
             + "  and i.status = com.laundry.payment.PaymentIntent.Status.PENDING\n")

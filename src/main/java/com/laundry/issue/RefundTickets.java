@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -245,15 +246,39 @@ public class RefundTickets {
     /** Tình trạng hoàn tiền; null khi đơn chưa thu đồng nào. {@code captured}: tổng khoản CAPTURED người gọi đã có sẵn. */
     @Transactional(readOnly = true)
     public RefundView view(UUID orderId, long captured) {
-        if (captured <= 0) return null;
+        return views(Map.of(orderId, captured)).get(orderId);
+    }
+
+    /** Như trên cho nhiều đơn: {@code captured} là tổng khoản CAPTURED theo mã đơn. Đơn chưa thu đồng nào thì không có trong kết quả. */
+    @Transactional(readOnly = true)
+    public Map<UUID, RefundView> views(Map<UUID, Long> captured) {
+        Map<UUID, RefundView> result = new HashMap<>();
+        List<UUID> paid = captured.entrySet().stream().filter(e -> e.getValue() > 0).map(Map.Entry::getKey).toList();
+        if (paid.isEmpty()) return result;
+        Map<UUID, List<IssueCompensation>> given = new HashMap<>();
+        for (IssueCompensationRepository.OfOrder c : compensations.findByOrderIds(paid)) {
+            given.computeIfAbsent(c.getOrderId(), k -> new ArrayList<>()).add(c.getCompensation());
+        }
+        Map<UUID, List<IssueReport>> requests = new HashMap<>();
+        for (IssueReport r : issues.findByOrderIdInAndCategoryOrderByCreatedAtDesc(paid, IssueReport.Category.REFUND)) {
+            requests.computeIfAbsent(r.getOrderId(), k -> new ArrayList<>()).add(r);
+        }
+        for (UUID id : paid) {
+            result.put(id, view(captured.get(id), given.getOrDefault(id, List.of()), requests.getOrDefault(id, List.of())));
+        }
+        return result;
+    }
+
+    /** {@code given} cũ trước, {@code requests} mới trước. */
+    private static RefundView view(long captured, List<IssueCompensation> given, List<IssueReport> requests) {
         long refunded = 0;
         List<RefundItem> items = new ArrayList<>();
-        for (IssueCompensation c : compensations.findByOrderId(orderId)) {
+        for (IssueCompensation c : given) {
             refunded += c.getAmount();
             items.add(new RefundItem(c.getAmount(), c.getMethod(), c.getDecidedAt()));
         }
         IssueReport current = null;
-        for (IssueReport r : issues.findByOrderIdAndCategoryOrderByCreatedAtDesc(orderId, IssueReport.Category.REFUND)) {
+        for (IssueReport r : requests) {
             if (current == null || (current.getStatus().closed() && !r.getStatus().closed())) current = r;
         }
         if (current == null) return new RefundView(captured, refunded, items, null, false, null);

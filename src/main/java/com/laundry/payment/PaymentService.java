@@ -410,12 +410,14 @@ public class PaymentService {
         return intents.expired(clock.instant().minusSeconds(LATE_TOLERANCE_SECONDS));
     }
 
-    public List<PaymentIntent> intentsOf(UUID orderId) {
-        return intents.findByOrderIdOrderByCreatedAt(orderId);
+    /** Phiếu thu của nhiều đơn, mỗi đơn cũ trước. */
+    public List<PaymentIntent> intentsOf(java.util.Collection<UUID> orderIds) {
+        return intents.findByOrderIdInOrderByCreatedAt(orderIds);
     }
 
-    public List<Payment> paymentsOf(UUID orderId) {
-        return payments.findByOrderIdOrderByReceivedAt(orderId);
+    /** Khoản thu của nhiều đơn, mỗi đơn cũ trước. */
+    public List<Payment> paymentsOf(java.util.Collection<UUID> orderIds) {
+        return payments.findByOrderIdInOrderByReceivedAt(orderIds);
     }
 
     public PaymentIntent intent(UUID id) {

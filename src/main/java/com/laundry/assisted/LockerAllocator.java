@@ -20,7 +20,11 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -248,5 +252,16 @@ public class LockerAllocator {
                 return new Place(lockerId, lockerCode, compartmentNo);
             }
         }, compartmentId);
+    }
+
+    /** Nhãn ngăn ({@link Place#label}) của nhiều ngăn, đọc một lần cho màn danh sách. */
+    public Map<UUID, String> labels(Collection<UUID> compartmentIds) {
+        Map<UUID, String> result = new HashMap<>();
+        if (compartmentIds.isEmpty()) return result;
+        String sql = "select c.id, l.id, l.code, c.compartment_no from locker_compartments c join lockers l on l.id = c.locker_id\n"
+                + "where c.id in (" + String.join(",", Collections.nCopies(compartmentIds.size(), "?")) + ")\n";
+        jdbc.query(sql, (RowCallbackHandler) rs -> result.put(rs.getObject(1, UUID.class),
+                new Place(rs.getObject(2, UUID.class), rs.getString(3), rs.getInt(4)).label()), compartmentIds.toArray());
+        return result;
     }
 }

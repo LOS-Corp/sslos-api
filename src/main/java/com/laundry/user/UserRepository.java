@@ -14,6 +14,10 @@ import java.util.UUID;
 
 public interface UserRepository extends JpaRepository<User, UUID> {
 
+    /** Như findAllById nhưng quyền đọc cùng câu; findAllById đọc quyền riêng cho từng tài khoản. */
+    @Query("select distinct u from User u left join fetch u.roles where u.id in :ids")
+    List<User> findAllWithRoles(java.util.Collection<UUID> ids);
+
     /** Tài khoản đã xóa không tìm thấy được: đăng nhập, quên mật khẩu coi như email chưa có tài khoản. */
     @Query("select u from User u where lower(u.email) = lower(:email) and u.deletedAt is null")
     Optional<User> findByEmail(String email);

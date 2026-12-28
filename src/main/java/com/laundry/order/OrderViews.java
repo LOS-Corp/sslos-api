@@ -318,7 +318,7 @@ public class OrderViews {
     /** {@code withQr}: chỉ chủ đơn (app) và kiosk vừa bán (biên nhận) mới thấy mã QR. */
     @Transactional(readOnly = true)
     public OrderView view(Order o, boolean withQr) {
-        return view(o, withQr, withQr, null);
+        return view(o, withQr, withQr);
     }
 
     /**
@@ -327,37 +327,19 @@ public class OrderViews {
      */
     @Transactional(readOnly = true)
     public OrderView kiosk(Order o) {
-        return view(o, false, true, null);
+        return view(o, false, true);
     }
 
     /** Màn nhân viên / chủ cửa hàng: như {@link #view(Order, boolean)} không có mã QR, kèm khách của đơn. */
     @Transactional(readOnly = true)
     public OrderView staff(Order o) {
-        List<Order> one = new ArrayList<>();
-        one.add(o);
-        List<OrderView> result = staff(one);
-        return result.get(0);
+        return staff(List.of(o)).get(0);
     }
 
-    /** Như {@link #staff(Order)} cho cả danh sách: đọc tài khoản khách một lần. */
+    /** Như {@link #staff(Order)} cho cả danh sách, cùng thứ tự. */
     @Transactional(readOnly = true)
     public List<OrderView> staff(List<Order> list) {
-        List<UUID> customerIds = new ArrayList<>();
-        for (Order o : list) {
-            if (o.getCustomerId() != null) {
-                customerIds.add(o.getCustomerId());
-            }
-        }
-        Map<UUID, User> people = new HashMap<>();
-        for (User u : users.findAllById(customerIds)) {
-            people.put(u.getId(), u);
-        }
-        List<OrderView> result = new ArrayList<>();
-        for (Order o : list) {
-            CustomerView customer = customerOf(o, people);
-            result.add(view(o, false, false, customer));
-        }
-        return result;
+        return views(list, false, false, customers(list));
     }
 
     /** Khách của một đơn, cho danh sách của nhân viên không cần cả {@link OrderView}. */
@@ -368,6 +350,18 @@ public class OrderViews {
             users.findById(o.getCustomerId()).ifPresent(u -> people.put(u.getId(), u));
         }
         return customerOf(o, people);
+    }
+
+    /** Như {@link #customer(Order)} cho cả danh sách, theo mã đơn: đọc tài khoản khách một lần. */
+    @Transactional(readOnly = true)
+    public Map<UUID, CustomerView> customers(List<Order> list) {
+        Map<UUID, User> people = new HashMap<>();
+        for (User u : users.findAllWithRoles(list.stream().map(Order::getCustomerId).filter(java.util.Objects::nonNull).distinct().toList())) {
+            people.put(u.getId(), u);
+        }
+        Map<UUID, CustomerView> result = new HashMap<>();
+        for (Order o : list) result.put(o.getId(), customerOf(o, people));
+        return result;
     }
 
     /** Đơn gắn tài khoản: tên và số của tài khoản. Không gắn: khách vãng lai, số khách nhập ở kiosk. */
@@ -386,67 +380,103 @@ public class OrderViews {
         return new CustomerView(u.getFullName(), phone, true);
     }
 
-    private OrderView view(Order o, boolean withQr, boolean withTrack, CustomerView customer) {
-        List<OrderLeg> ls = legs.findByOrderIdOrderByLegNo(o.getId());
-        List<UUID> machineIds = new ArrayList<>();
-        for (OrderLeg l : ls) {
-            machineIds.add(l.getMachineId());
+    private OrderView view(Order o, boolean withQr, boolean withTrack) {
+        return views(List.of(o), withQr, withTrack, Map.of()).get(0);
+    }
+
+    /** Nơi duy nhất dựng {@link OrderView}, cho một đơn lẫn danh sách: mỗi loại dữ liệu đọc một lần cho mọi đơn. */
+    private List<OrderView> views(List<Order> list, boolean withQr, boolean withTrack, Map<UUID, CustomerView> customers) {
+        if (list.isEmpty()) return new ArrayList<>();
+        Read read = read(list, withQr);
+        List<OrderView> result = new ArrayList<>();
+        for (Order o : list) result.add(view(o, withQr, withTrack, customers.get(o.getId()), read));
+        return result;
+    }
+
+    /** Dữ liệu đã đọc của các đơn: theo mã đơn, mã máy hoặc mã lượt. */
+    private record Read(Map<UUID, List<OrderLeg>> legs, Map<UUID, Machine> machines,
+                        Map<UUID, com.laundry.device.DeviceCommandService.Link> links, Map<UUID, Instant> faultHolds,
+                        Map<UUID, List<DryerExtension>> extensions, Map<UUID, List<PaymentIntent>> intents,
+                        Map<UUID, List<Payment>> payments, Map<UUID, com.laundry.issue.RefundTickets.RefundView> refunds,
+                        Map<UUID, com.laundry.assisted.LaundryViews.LaundryView> laundry,
+                        Map<UUID, List<FoundItemService.CustomerView>> foundItems, Map<UUID, String> voucherCodes,
+                        java.util.Set<UUID> rewardable) {
+    }
+
+    private Read read(List<Order> list, boolean withQr) {
+        List<UUID> ids = list.stream().map(Order::getId).toList();
+        List<OrderLeg> allLegs = legs.findByOrderIdInOrderByLegNo(ids);
+        Map<UUID, Machine> machineOf = new HashMap<>();
+        for (Machine m : machines.findAllById(allLegs.stream().map(OrderLeg::getMachineId).distinct().toList())) machineOf.put(m.getId(), m);
+        // Chỉ hai loại lượt này xem tới khoảng giữ máy: chờ lấy đồ, và chưa chạy trên máy đang ngừng.
+        support.loadReservations(allLegs.stream().filter(l -> l.getStatus() == OrderLeg.Status.AWAITING_UNLOAD
+                || l.notStarted() && machineOf.containsKey(l.getMachineId()) && !machineOf.get(l.getMachineId()).inService()).toList());
+        List<UUID> dryers = allLegs.stream().filter(OrderViews::mayHaveExtras).map(OrderLeg::getId).toList();
+        List<Payment> paid = payments.paymentsOf(ids);
+        Map<UUID, Long> captured = new HashMap<>();
+        for (Payment p : paid) {
+            if (p.getStatus() == Payment.Status.CAPTURED) captured.merge(p.getOrderId(), p.getAmount(), Long::sum);
         }
-        Map<UUID, String> codes = new HashMap<>();
-        Map<UUID, String> names = new HashMap<>();
-        java.util.Set<UUID> blocked = new java.util.HashSet<>();
-        for (Machine m : machines.findAllById(machineIds)) {
-            if (m.drumBlocked()) blocked.add(m.getId());
-            codes.put(m.getId(), m.getCode());
-            names.put(m.getId(), m.getDisplayName());
-        }
+        return new Read(byKey(allLegs, OrderLeg::getOrderId), machineOf,
+                devices.links(allLegs.stream().filter(OrderLeg::notStarted).map(OrderLeg::getMachineId).distinct().toList()),
+                support.faultHolds(allLegs),
+                dryers.isEmpty() ? Map.of() : byKey(extensions.findByOrderLegIdInOrderByCreatedAt(dryers), DryerExtension::getOrderLegId),
+                byKey(payments.intentsOf(ids), PaymentIntent::getOrderId), byKey(paid, Payment::getOrderId), refunds.views(captured),
+                laundryViews.views(list.stream().filter(o -> o.getService() == Order.Service.LAUNDRY).map(Order::getId).toList(), withQr, false),
+                foundItems.ofOrders(ids), vouchers.codesOf(list), vouchers.rewardable(list));
+    }
+
+    /** Gom theo khóa, giữ thứ tự đã đọc. */
+    private static <T> Map<UUID, List<T>> byKey(List<T> list, java.util.function.Function<T, UUID> key) {
+        Map<UUID, List<T>> result = new HashMap<>();
+        for (T x : list) result.computeIfAbsent(key.apply(x), k -> new ArrayList<>()).add(x);
+        return result;
+    }
+
+    private OrderView view(Order o, boolean withQr, boolean withTrack, CustomerView customer, Read read) {
+        List<OrderLeg> ls = read.legs().getOrDefault(o.getId(), List.of());
         // Phiếu thu đang chờ trả: lấy phiếu cuối cùng trong danh sách.
         PaymentIntent pending = null;
-        for (PaymentIntent i : payments.intentsOf(o.getId())) {
+        for (PaymentIntent i : read.intents().getOrDefault(o.getId(), List.of())) {
             // Phiếu đang chờ cổng tạo link (dưới vài giây) chưa trả được nên chưa hiện.
             if (i.getStatus() == PaymentIntent.Status.PENDING && i.getCheckoutUrl() != null) {
                 pending = i;
             }
         }
-        // Tính từng phần theo đúng thứ tự cũ của các tham số.
-        String qrToken = withQr ? qr.orderToken(o.getId()) : null;
         List<LegView> legViews = new ArrayList<>();
         for (OrderLeg l : ls) {
+            Machine m = read.machines().get(l.getMachineId());
+            String code = m == null ? null : m.getCode();
+            Instant faultHold = read.faultHolds().get(l.getId());
             legViews.add(new LegView(l.getLegNo(), l.getMachineType(), l.getMachineId(),
-                    codes.get(l.getMachineId()), names.get(l.getMachineId()), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
+                    code, m == null ? null : m.getDisplayName(), l.getPriceAmount(), l.getCycleMinutes(), l.getCapacityKg(),
                     l.getStatus(), l.getPlannedStartAt(), l.getStartDeadlineAt(), l.getActivationExpiresAt(),
                     l.getStartedAt(), l.getExpectedEndAt(), l.getFinishedAt(), l.getExtraMinutes(),
                     com.laundry.device.BoardErrors.reason(l.getInterruptionReason()), support.unloadDeadline(o, l, ls), drumCheckPending(l),
-                    l.notStarted() && blocked.contains(l.getMachineId()),
-                    l.notStarted() && com.laundry.device.DeviceCommandService.Link.down(devices.link(l.getMachineId())),
-                    extrasOf(l), support.nextCustomerAt(o, l, ls), support.minutesAfterEnd(o, l, ls), l.skipped(),
+                    l.notStarted() && m != null && m.drumBlocked(),
+                    l.notStarted() && com.laundry.device.DeviceCommandService.Link.down(read.links().get(l.getMachineId())),
+                    extrasOf(read.extensions().getOrDefault(l.getId(), List.of())), support.nextCustomerAt(o, l, ls),
+                    support.minutesAfterEnd(o, l, ls), l.skipped(),
                     l.getMachineType() == Machine.Type.DRYER && l.getStatus() == OrderLeg.Status.RUNNING
                             ? DryerExtensionService.EXTENSION_MIN_REMAINING_SECONDS : null,
-                    CancellationRules.dryerNote(o, l, codes.get(l.getMachineId())), l.relocked(o.getService()),
-                    support.faultHoldUntil(l), support.faultHoldNote(o, l, codes.get(l.getMachineId()))));
+                    CancellationRules.dryerNote(o, l, code), l.relocked(o.getService()),
+                    faultHold, support.faultHoldNote(o, l, ls, faultHold, code)));
         }
-        IntentView pendingView = IntentView.of(pending);
         List<ReceiptView> receipts = new ArrayList<>();
-        long captured = 0;
-        for (Payment p : payments.paymentsOf(o.getId())) {
-            if (p.getStatus() == Payment.Status.CAPTURED) captured += p.getAmount();
+        for (Payment p : read.payments().getOrDefault(o.getId(), List.of())) {
             receipts.add(new ReceiptView(p.getReceiptNo(), p.getMethod(), p.getAmount(), p.getStatus(),
                     p.getRejectReason(), p.getReceivedAt(), p.getSettledAt()));
         }
-        boolean laundry = o.getService() == Order.Service.LAUNDRY;
-        com.laundry.assisted.LaundryViews.LaundryView laundryView = laundry ? laundryViews.view(o.getId(), withQr, false)
-                : null;
-        String trackToken = withTrack ? qr.trackToken(o.getId()) : null;
-        // Đơn giặt hộ cũng có thể có đồ để quên (vd. sót trong ngăn tủ sau khi nhận đồ, HT5-22).
-        List<FoundItemService.CustomerView> found = foundItems.ofOrder(o.getId());
-        String voucherCode = vouchers.codeOf(o);
-        return new OrderView(o.getId(), o.getCode(), qrToken, o.getChannel(),
+        return new OrderView(o.getId(), o.getCode(), withQr ? qr.orderToken(o.getId()) : null, o.getChannel(),
                 o.getService(), o.getStatus(), o.getScheduledStartAt(), o.getHoldExpiresAt(), o.getCheckinOpensAt(),
                 o.getCheckinDeadlineAt(), o.getTotalAmount(), o.getDepositAmount(), o.getPaidAmount(),
                 o.remainingAmount(), o.getRescheduleCount(),
                 o.getCancellationKind(), o.getCancelReason(), o.getCreatedAt(), o.getCompletedAt(), o.getCancelledAt(),
-                legViews, pendingView, receipts, laundryView, trackToken, found,
-                o.getDiscountAmount(), voucherCode, customer, refunds.view(o.getId(), captured), vouchers.rewardable(o));
+                legViews, IntentView.of(pending), receipts, read.laundry().get(o.getId()), withTrack ? qr.trackToken(o.getId()) : null,
+                // Đơn giặt hộ cũng có thể có đồ để quên (vd. sót trong ngăn tủ sau khi nhận đồ, HT5-22).
+                read.foundItems().getOrDefault(o.getId(), List.of()),
+                o.getDiscountAmount(), read.voucherCodes().get(o.getId()), customer, read.refunds().get(o.getId()),
+                read.rewardable().contains(o.getId()));
     }
 
     /** Lượt đã hết giờ lấy đồ mà nhân viên chưa xem lồng ({@link DrumCheckService}). */
@@ -454,10 +484,13 @@ public class OrderViews {
         return l.getDrumCheckDueAt() != null && l.getDrumCheckedAt() == null;
     }
 
-    private List<ExtraMinutesView> extrasOf(OrderLeg l) {
+    private static boolean mayHaveExtras(OrderLeg l) {
+        return l.getMachineType() == Machine.Type.DRYER && l.getStartedAt() != null;
+    }
+
+    private static List<ExtraMinutesView> extrasOf(List<DryerExtension> extensions) {
         List<ExtraMinutesView> result = new ArrayList<>();
-        if (l.getMachineType() != Machine.Type.DRYER || l.getStartedAt() == null) return result;
-        for (DryerExtension e : extensions.findByOrderLegIdOrderByCreatedAt(l.getId())) {
+        for (DryerExtension e : extensions) {
             // FAILED: tiền đã thu và đã cộng vào tổng đơn, chỉ là máy không cộng được phút.
             if (e.getStatus() == DryerExtension.Status.PENDING_PAYMENT || e.getStatus() == DryerExtension.Status.EXPIRED) continue;
             result.add(new ExtraMinutesView(e.getMinutes(), e.getPriceAmount(), e.getStatus() == DryerExtension.Status.APPLIED));

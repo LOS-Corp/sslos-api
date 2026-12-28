@@ -16,7 +16,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.util.Map;
-import java.util.Optional;
 
 /**
  * Bo đang báo lỗi thì từ chối mọi khách cho tới khi được khởi động lại, nên máy phải ngừng bán dù lỗi xảy ra lúc nào
@@ -39,9 +38,10 @@ public class BoardFaultListener {
     @Transactional
     public void onSnapshot(DeviceEvents.Snapshot e) {
         if (e.getMachineId() == null || !"ERROR".equalsIgnoreCase(e.getBody().path("status").asString(""))) return;
-        // Bo lặp lại trạng thái vài giây một lần: xem trước khi khóa.
-        Optional<Machine> seen = machines.findById(e.getMachineId());
-        if (!seen.isPresent() || !seen.get().inService()) return;
+        // Bo lặp lại trạng thái vài giây một lần: xem trước khi khóa. Chỉ hỏi có / không, không nạp máy: nạp rồi thì MachineRunService
+        // khóa máy sau đó trong cùng giao dịch sẽ báo lệch version nếu nhân viên vừa đổi trạng thái máy, và tin của bo bị bỏ (F10).
+        if (!machines.existsByIdAndAdminStatusAndDeploymentStatus(e.getMachineId(), Machine.AdminStatus.ACTIVE,
+                Machine.DeploymentStatus.ACTIVE)) return;
         Machine m = machines.lock(e.getMachineId()).get();
         if (!m.inService()) return;
         String error = BoardErrors.text(e.getBody().path("error").asString(""));

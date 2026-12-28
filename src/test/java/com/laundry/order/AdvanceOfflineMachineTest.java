@@ -105,6 +105,18 @@ class AdvanceOfflineMachineTest {
         assertThat(devices.link(noBoard.getId())).isEqualTo(DeviceCommandService.Link.LOST);
     }
 
+    /** Lô 10 (F9): đọc nhiều máy một lần, kết quả từng máy như {@code link}. */
+    @Test
+    void linksOfManyMachinesAreReadOnce() {
+        List<UUID> ids = List.of(online.getId(), offline.getId(), blip.getId(), noBoard.getId());
+        when(deviceRepo.findByMachineIdIn(ids)).thenReturn(List.of(board("ESP-ON", online, NOW),
+                board("ESP-OFF", offline, NOW.minus(Duration.ofHours(9))), board("ESP-BLIP", blip, NOW.minusSeconds(60))));
+        assertThat(devices.links(ids)).isEqualTo(java.util.Map.of(online.getId(), DeviceCommandService.Link.ONLINE,
+                offline.getId(), DeviceCommandService.Link.LOST, blip.getId(), DeviceCommandService.Link.RECONNECTING,
+                noBoard.getId(), DeviceCommandService.Link.LOST));
+        org.mockito.Mockito.verify(deviceRepo, org.mockito.Mockito.never()).findByMachineId(any());
+    }
+
     AvailabilityService availability() {
         MachineRepository machines = mock(MachineRepository.class);
         when(machines.listInService()).thenReturn(List.of(online, offline));

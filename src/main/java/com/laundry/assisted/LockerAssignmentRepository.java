@@ -27,6 +27,8 @@ public interface LockerAssignmentRepository extends JpaRepository<LockerAssignme
 
     List<LockerAssignment> findByOrderIdOrderByCreatedAt(UUID orderId);
 
+    List<LockerAssignment> findByOrderIdInOrderByCreatedAt(java.util.Collection<UUID> orderIds);
+
     Optional<LockerAssignment> findFirstByOrderIdAndPurposeAndActiveTrue(UUID orderId, LockerAssignment.Purpose purpose);
 
     List<LockerAssignment> findByOrderIdAndActiveTrue(UUID orderId);
