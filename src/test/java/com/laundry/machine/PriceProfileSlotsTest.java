@@ -117,4 +117,28 @@ class PriceProfileSlotsTest {
         own.setPriceVnd(35_000L);
         assertThat(service.priceAt(own, mondayMorning)).isEqualTo(35_000L);
     }
+
+    @Test
+    void percentIsAcceptedFrom50To200Only() {
+        for (int percent : new int[]{50, 200}) {
+            assertThat(PriceProfileService.validSlots(List.of(slot(null, "09:00", "10:00", percent, null))))
+                    .extracting(TimePricing.Slot::getPercent).containsExactly(percent);
+        }
+        for (int percent : new int[]{49, 201}) {
+            assertThat(catchThrowableOfType(BusinessException.class,
+                    () -> PriceProfileService.validSlots(List.of(slot(null, "09:00", "10:00", percent, null)))).getMessage())
+                    .isEqualTo("Hệ số giá từ 50% đến 200%");
+        }
+    }
+
+    @Test
+    void weekdayIsAcceptedFrom1To7Only() {
+        for (int day : new int[]{1, 7}) {
+            assertThat(PriceProfileService.validSlots(List.of(slot(day, "09:00", "10:00", 80, null))))
+                    .extracting(TimePricing.Slot::getDayOfWeek).containsExactly(day);
+        }
+        assertThat(catchThrowableOfType(BusinessException.class,
+                () -> PriceProfileService.validSlots(List.of(slot(0, "09:00", "10:00", 80, null)))).getMessage())
+                .isEqualTo("Thứ của khung giờ không hợp lệ");
+    }
 }

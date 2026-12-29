@@ -101,4 +101,12 @@ class TimePricingTest {
         assertThat(TimePricing.parse("6:30")).isNull();
         assertThat(TimePricing.parse("25:00")).isNull();
     }
+
+    @Test
+    void parseAcceptsTheFirstAndLastMinuteOfTheDayAndRefusesTheNextValue() {
+        assertThat(TimePricing.parse("00:00")).isEqualTo(LocalTime.MIDNIGHT);
+        assertThat(TimePricing.parse("23:59")).isEqualTo(LocalTime.of(23, 59));
+        assertThat(TimePricing.parse("23:60")).isNull();
+        assertThat(TimePricing.parse("24:01")).isNull();
+    }
 }

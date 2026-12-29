@@ -204,4 +204,24 @@ class LaundryPricingTest {
         assertThat(LaundryPricing.storageFee(free, free.plusSeconds(86_400 + 1), 10_000)).isEqualTo(20_000);
         assertThat(LaundryPricing.storageFee(free, free.plusSeconds(86_400 * 3), 0)).isZero();
     }
+
+    @Test
+    void billableWeightRefusesZeroNegativeAndMissingWeight() {
+        for (BigDecimal bad : new BigDecimal[]{BigDecimal.ZERO, new BigDecimal("-0.5"), null}) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> LaundryPricing.billableWeight(bad, STEP))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Khối lượng phải lớn hơn 0");
+        }
+    }
+
+    @Test
+    void minimumWashIsNeverNegative() {
+        assertThat(LaundryPricing.minimumWash(20_000, 20_000, 0, MIN, 18_000)).isZero();
+        assertThat(LaundryPricing.minimumWash(19_999, 20_000, 0, MIN, 18_000)).isZero();
+    }
+
+    @Test
+    void storageFeeIsZeroBeforeTheFreePeriodIsSet() {
+        assertThat(LaundryPricing.storageFee(null, java.time.Instant.parse("2026-12-01T00:00:00Z"), 10_000)).isZero();
+    }
 }

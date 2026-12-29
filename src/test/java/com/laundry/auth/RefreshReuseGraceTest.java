@@ -284,4 +284,16 @@ class RefreshReuseGraceTest {
         assertThat(codeOf(() -> refresh(a))).isEqualTo(ErrorCode.ACCOUNT_LOCKED);
         assertThatThrownBy(() -> refresh(a)).isInstanceOf(BusinessException.class);
     }
+
+    @Test
+    void replayingExactlyThirtySecondsAfterTheRotationStillReissues() {
+        String a = login();
+        refresh(a);
+        clock.advance(Duration.ofSeconds(30));
+
+        String c = refresh(a);
+
+        assertThat(row(c).getRevokedAt()).isNull();
+        assertThat(row(c).getFamilyId()).isEqualTo(row(a).getFamilyId());
+    }
 }

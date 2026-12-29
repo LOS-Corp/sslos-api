@@ -31,4 +31,12 @@ class LaundryQuoteWeightTest {
         assertThatCode(() -> LaundryService.ensureGroupsWithinWeight(new BigDecimal("4"), new BigDecimal("3.5"))).doesNotThrowAnyException();
         assertThatCode(() -> LaundryService.ensureGroupsWithinWeight(null, new BigDecimal("7"))).doesNotThrowAnyException();
     }
+
+    @Test
+    void groupsMayExceedTheMeasuredWeightByOneGramOnly() {
+        assertThatCode(() -> LaundryService.ensureGroupsWithinWeight(new BigDecimal("4"), new BigDecimal("4.001"))).doesNotThrowAnyException();
+        assertThatThrownBy(() -> LaundryService.ensureGroupsWithinWeight(new BigDecimal("4"), new BigDecimal("4.002")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("nhiều hơn số đã cân 4 kg");
+    }
 }

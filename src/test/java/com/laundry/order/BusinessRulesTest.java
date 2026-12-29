@@ -102,6 +102,12 @@ class BusinessRulesTest {
             o.setRescheduleCount(1);
             assertThat(CancellationRules.canReschedule(o, P, T.minus(Duration.ofHours(5)))).isFalse();
         }
+
+        @Test
+        void rescheduleIsRefusedExactlySixtyMinutesBeforeTheStart() {
+            Order o = order(Order.Channel.APP, T.minus(Duration.ofDays(1)), 11_000);
+            assertThat(CancellationRules.canReschedule(o, P, T.minus(Duration.ofMinutes(60)))).isFalse();
+        }
     }
 
     @Nested
@@ -120,6 +126,27 @@ class BusinessRulesTest {
         void violationsSpreadOverMoreThanNinetyDaysDoNotCount() {
             List<Instant> v = List.of(now.minus(Duration.ofDays(120)), now.minus(Duration.ofDays(40)),
                     now.minus(Duration.ofDays(10)));
+            assertThat(ViolationPolicy.penaltyActive(v, now, 3, 90, 30)).isFalse();
+        }
+
+        @Test
+        void threeViolationsCountUpToExactlyNinetyDaysApart() {
+            Instant last = now.minus(Duration.ofDays(1));
+            Instant middle = now.minus(Duration.ofDays(40));
+            assertThat(ViolationPolicy.penaltyActive(List.of(last.minus(Duration.ofDays(90)), middle, last), now, 3, 90, 30)).isTrue();
+            assertThat(ViolationPolicy.penaltyActive(List.of(last.minus(Duration.ofDays(91)), middle, last), now, 3, 90, 30)).isFalse();
+        }
+
+        @Test
+        void penaltyStillAppliesOnDayThirtyAndEndsOnDayThirtyOne() {
+            List<Instant> v = List.of(now.minus(Duration.ofDays(20)), now.minus(Duration.ofDays(10)), now);
+            assertThat(ViolationPolicy.penaltyActive(v, now.plus(Duration.ofDays(30)), 3, 90, 30)).isTrue();
+            assertThat(ViolationPolicy.penaltyActive(v, now.plus(Duration.ofDays(31)), 3, 90, 30)).isFalse();
+        }
+
+        @Test
+        void twoViolationsDoNotTriggerThePenalty() {
+            List<Instant> v = List.of(now.minus(Duration.ofDays(10)), now.minus(Duration.ofDays(1)));
             assertThat(ViolationPolicy.penaltyActive(v, now, 3, 90, 30)).isFalse();
         }
     }

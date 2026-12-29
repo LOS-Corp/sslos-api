@@ -50,6 +50,7 @@ class VoucherServiceTest {
     final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     final StoreSettings settings = new StoreSettings();
     VoucherService service;
+    PromotionService promotions;
 
     @BeforeEach
     void setUp() {
@@ -73,7 +74,7 @@ class VoucherServiceTest {
         });
         when(support.policy(any())).thenReturn(BusinessRulesTest.P);   // tiền giữ chỗ 20%, làm tròn 1.000
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-        PromotionService promotions = new PromotionService(promotionRepo, redemptions, mock(UserRepository.class), store,
+        promotions = new PromotionService(promotionRepo, redemptions, mock(UserRepository.class), store,
                 mock(AuditService.class), jdbc, new QrCodes("secret"), clock);
         service = new VoucherService(vouchers, orders, legs, foundItems, mock(UserRepository.class), store, payments,
                 notifications, mock(OrderEventLog.class), support, promotions, jdbc, clock);
@@ -542,5 +543,20 @@ class VoucherServiceTest {
         }).hasMessageContaining("đã dùng một mã");
         service.apply(o, "KHAITRUONG");   // nhập lại đúng mã đang dùng: không đổi gì
         assertThat(o.getDiscountAmount()).isEqualTo(6000);
+    }
+
+    @Test
+    void promotionIsAcceptedAtTheLastUseTheExactMinimumAndTheStartInstant() {
+        Promotion p = promotion("KHAITRUONG");
+        Order o = order(Order.Channel.KIOSK, 30_000);
+        o.setGuestPhone("+84901234567");
+        when(redemptions.countByPromotionId(p.getId())).thenReturn(99L);
+        assertThat(promotions.discountFor(o, p)).isEqualTo(6_000);
+        p.setMinOrderVnd(30_000);
+        assertThat(promotions.discountFor(o, p)).isEqualTo(6_000);
+        p.setStartsAt(NOW);
+        assertThat(promotions.discountFor(o, p)).isEqualTo(6_000);
+        p.setMinOrderVnd(30_001);
+        assertThatThrownBy(() -> promotions.discountFor(o, p)).hasMessageContaining("đơn từ 30.001");
     }
 }

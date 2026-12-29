@@ -41,4 +41,11 @@ class ApprovalWarrantyTest {
         assertThatThrownBy(() -> service.approve("ESP-1", "fp", input)).isInstanceOf(BusinessException.class);
         verify(devices, never()).approve(any(), any());
     }
+
+    @Test
+    void warrantyThatEndedYesterdayIsRefused() {
+        assertThatThrownBy(() -> DeviceAssetService.requireWarrantyNotPast(TODAY.minusDays(1), TODAY))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("Ngày hết bảo hành đã qua");
+    }
 }
